@@ -1,0 +1,15 @@
+
+venv/
+.venv/
+.env
+*.db
+
+*.err
+*.out
+skills-lock.json
+*.err
+*.out
+skills-lock.json
+*.err
+*.out
+skills-lock.json
