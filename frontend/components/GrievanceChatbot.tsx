@@ -1,203 +1,336 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Send, Bot, User } from "lucide-react"; // Make sure to install lucide-react if not present
+import { Send, Mic, MicOff, CheckCircle2, XCircle } from "lucide-react";
 import api from "@/lib/api";
+import { useLanguage } from "@/components/LanguageContext";
+import type { Grievance } from "@/components/GrievanceList";
 
 interface ChatMessage {
   sender: "bot" | "user";
   text: string;
 }
 
+interface DraftAnalysis {
+  category?: string;
+  priority?: string;
+  region?: string;
+  original: string;
+}
+
+interface SpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface SpeechRecognitionResult {
+  0: SpeechRecognitionAlternative;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResult>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+const STARTER_CHIPS = [
+  { label: "Water Supply", text: "No water supply in my locality since morning near " },
+  { label: "Road / Pothole", text: "Deep potholes causing traffic hazard on the main road near " },
+  { label: "Streetlight", text: "Streetlights are not working at night near " },
+  { label: "Sanitation", text: "Overflowing garbage and blocked drain near " },
+];
+
 export default function GrievanceChatbot({
   onSubmitted,
 }: {
-  onSubmitted: (g: any) => void;
+  onSubmitted: (g: Grievance) => void;
 }) {
+  const { locale, t } = useLanguage();
   const scrollRef = useRef<HTMLDivElement>(null);
-  
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
   const [chat, setChat] = useState<ChatMessage[]>([
-    { sender: "bot", text: "Hello! I am your AI Grievance Assistant." },
-    { sender: "bot", text: "Please describe the issue you are facing (e.g., 'Water supply broken in Kanpur')." },
+    {
+      sender: "bot",
+      text: "Describe your civic issue and include a street, ward, or landmark (e.g., **'Broken water pipe near Shivaji Nagar, Nanded'**).",
+    },
   ]);
 
   const [description, setDescription] = useState("");
-  const [step, setStep] = useState<"ask" | "confirm" | "done">("ask");
-  const [analysis, setAnalysis] = useState<any>(null);
+  const [step, setStep] = useState<"ask" | "confirm">("ask");
+  const [analysis, setAnalysis] = useState<DraftAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceSupported, setVoiceSupported] = useState(false);
 
-  // Auto-scroll to bottom
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+          .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
+      setVoiceSupported(Boolean(SpeechRec));
+    }
+  }, []);
+
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+      scrollRef.current.scrollTo({
+        top: scrollRef.current.scrollHeight,
+        behavior: "smooth",
+      });
     }
-  }, [chat, loading]);
+  }, [chat, loading, step]);
+
+  const toggleVoice = () => {
+    if (typeof window === "undefined") return;
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+
+    const SpeechRecCtor =
+      (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike })
+        .SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
+        .webkitSpeechRecognition;
+
+    if (!SpeechRecCtor) return;
+
+    const recognition = new SpeechRecCtor();
+    recognition.lang = locale === "hi" ? "hi-IN" : locale === "mr" ? "mr-IN" : "en-IN";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setDescription((prev) => (prev ? `${prev.trim()} ${transcript}` : transcript));
+      }
+    };
+    recognition.onerror = () => setListening(false);
+    recognition.onend = () => setListening(false);
+
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  };
+
+  const submitConfirmedDraft = async () => {
+    if (!analysis || loading) return;
+    setChat((prev) => [...prev, { sender: "bot", text: "Filing ticket to municipal queue..." }]);
+    setLoading(true);
+
+    try {
+      const res = await api.post<Grievance>("/grievance/submit", {
+        description: analysis.original,
+      });
+
+      onSubmitted(res.data);
+
+      setChat((prev) => [
+        ...prev,
+        {
+          sender: "bot",
+          text: `Filed successfully. Ticket **#${res.data?.id ?? "New"}** has been added to your ledger.`,
+        },
+      ]);
+      setAnalysis(null);
+      setStep("ask");
+    } catch (err) {
+      console.error(err);
+      setChat((prev) => [
+        ...prev,
+        {
+          sender: "bot",
+          text: "Could not submit your ticket. Please verify you are signed in and try again.",
+        },
+      ]);
+      setAnalysis(null);
+      setStep("ask");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const cancelDraft = () => {
+    setChat((prev) => [
+      ...prev,
+      { sender: "bot", text: "Submission cancelled. Edit your description below to try again." },
+    ]);
+    if (analysis?.original) {
+      setDescription(analysis.original);
+    }
+    setAnalysis(null);
+    setStep("ask");
+  };
 
   const sendMessage = async () => {
-    if (!description.trim()) return;
+    const userText = description.trim();
+    if (!userText || loading) return;
 
-    // Add user's message
-    setChat((prev) => [...prev, { sender: "user", text: description }]);
-    const userText = description;
+    setChat((prev) => [...prev, { sender: "user", text: userText }]);
     setDescription("");
 
-    // --- STEP 1: ANALYZE ---
-    if (step === "ask") {
-      setLoading(true);
-      // Simulate a small delay for "thinking" feel
-      setTimeout(() => {
-        setChat((prev) => [...prev, { sender: "bot", text: "Analyzing your issue..." }]);
-      }, 500);
-
-      try {
-        const res = await api.post("/ai/classify", { text: userText }); //
-        const parsed = res.data;
-        setAnalysis({ ...parsed, original: userText });
-
-        setTimeout(() => {
-            setChat((prev) => [
-            ...prev,
-            {
-                sender: "bot",
-                text: `I've detected the following:\n\n📂 **Category:** ${parsed.category}\n⚡ **Priority:** ${parsed.priority}\n📍 **Region:** ${parsed.region}`,
-            },
-            {
-                sender: "bot",
-                text: "Should I submit this grievance now? (Type **Yes** or **No**)",
-            },
-            ]);
-            setStep("confirm");
-            setLoading(false);
-        }, 1500);
-
-      } catch (e) {
-        console.error("Chatbot Error:", e);
-        setChat((prev) => [
-          ...prev,
-          { sender: "bot", text: "I couldn't analyze that. Could you try describing it differently?" },
-        ]);
-        setLoading(false);
+    if (step === "confirm") {
+      const normalized = userText.toLowerCase();
+      if (
+        normalized.startsWith("y") ||
+        normalized === "ok" ||
+        normalized === "confirm" ||
+        normalized === "हाँ"
+      ) {
+        await submitConfirmedDraft();
+      } else {
+        cancelDraft();
       }
       return;
     }
 
-    // --- STEP 2: CONFIRM ---
-    if (step === "confirm") {
-      if (description.toLowerCase().startsWith("y")) {
-        setChat((prev) => [...prev, { sender: "bot", text: "Submitting your grievance..." }]);
-        setLoading(true);
-
-        try {
-          const res = await api.post("/grievance/submit", { //
-            description: analysis.original,
-          });
-
-          onSubmitted(res.data);
-
-          setChat((prev) => [
-            ...prev,
-            { sender: "bot", text: "✅ **Success!** Your grievance has been submitted." },
-            {
-              sender: "bot",
-              text: "You can see it in the list on the right. Would you like to report another issue?",
-            },
-          ]);
-          setStep("ask");
-        } catch (err) {
-            console.error(err);
-          setChat((prev) => [
-            ...prev,
-            { sender: "bot", text: "❌ Something went wrong while submitting. Please try again." },
-          ]);
-          setStep("ask");
-        }
-        setLoading(false);
-      } else {
-        setChat((prev) => [
-          ...prev,
-          { sender: "bot", text: "Okay, submission cancelled. Please describe the issue again." },
-        ]);
-        setStep("ask");
-      }
+    setLoading(true);
+    try {
+      const res = await api.post("/ai/classify", { text: userText });
+      const parsed = res.data;
+      setAnalysis({ ...parsed, original: userText });
+      setChat((prev) => [
+        ...prev,
+        {
+          sender: "bot",
+          text: "Review the extracted routing record below and confirm to file (or type **Yes**).",
+        },
+      ]);
+      setStep("confirm");
+    } catch (e) {
+      console.error("Chatbot Error:", e);
+      setChat((prev) => [
+        ...prev,
+        {
+          sender: "bot",
+          text: "I could not classify that clearly. Please include the issue and your area/landmark.",
+        },
+      ]);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="w-full bg-white dark:bg-gray-800 rounded-2xl shadow-xl border border-gray-100 dark:border-gray-700 h-[600px] flex flex-col overflow-hidden">
-      
+    <div className="w-full bg-white rounded-[4px] border border-[#DCD9D0] h-[590px] flex flex-col overflow-hidden">
       {/* Header */}
-      <div className="bg-blue-600 p-4 flex items-center gap-3 shadow-md">
-        <div className="bg-white/20 p-2 rounded-full">
-            <Bot className="text-white w-6 h-6" />
-        </div>
+      <div className="bg-[#14171A] px-5 py-3.5 flex items-center justify-between text-white">
         <div>
-            <h3 className="text-white font-semibold text-lg">AI Assistant</h3>
-            <p className="text-blue-100 text-xs">Powered by IGRS Team</p>
+          <h3 className="text-sm font-semibold">Intake Assistant</h3>
+          <p className="font-mono text-[11px] text-[#A1A9B2]">
+            Voice & text classification via /ai/classify
+          </p>
         </div>
+        <span className="font-mono text-[11px] text-[#A7F3D0] border border-[#2A3036] px-2 py-0.5 rounded-[4px]">
+          READY
+        </span>
       </div>
 
-      {/* Chat Area */}
-      <div 
-        ref={scrollRef} 
-        className="flex-1 overflow-y-auto p-4 space-y-4 bg-gray-50 dark:bg-gray-900 scroll-smooth"
-      >
-        <AnimatePresence>
-            {chat.map((msg, index) => (
-            <motion.div
-                key={index}
-                initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.3 }}
-                className={`flex gap-3 ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
+      {/* Starter Buttons */}
+      <div className="px-4 py-2.5 bg-[#FAF9F6] border-b border-[#DCD9D0] flex items-center gap-1.5 overflow-x-auto">
+        <span className="font-mono text-[11px] uppercase text-[#525860] shrink-0 mr-1">
+          Templates:
+        </span>
+        {STARTER_CHIPS.map((chip) => (
+          <button
+            key={chip.label}
+            type="button"
+            disabled={loading || step === "confirm"}
+            onClick={() => setDescription(chip.text)}
+            className="shrink-0 rounded-[4px] border border-[#CBC7BC] bg-white px-2.5 py-1 text-xs font-medium text-[#14171A] hover:border-[#154D3E] hover:bg-[#ECEAE3] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Chat Log */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#FAF9F6]">
+        {chat.map((msg, index) => (
+          <div
+            key={index}
+            className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
+          >
+            <div
+              className={`max-w-[85%] px-3.5 py-2.5 rounded-[4px] text-sm leading-relaxed border ${
+                msg.sender === "bot"
+                  ? "bg-white text-[#14171A] border-[#DCD9D0]"
+                  : "bg-[#154D3E] text-white border-[#154D3E]"
+              }`}
             >
-                {msg.sender === "bot" && (
-                    <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
-                        <Bot size={18} className="text-blue-600" />
-                    </div>
-                )}
+              <p
+                dangerouslySetInnerHTML={{
+                  __html: msg.text
+                    .replace(/\n/g, "<br/>")
+                    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>"),
+                }}
+              />
+            </div>
+          </div>
+        ))}
 
-                <div
-                className={`max-w-[80%] px-5 py-3 rounded-2xl text-sm leading-relaxed shadow-sm ${
-                    msg.sender === "bot"
-                    ? "bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 rounded-tl-none"
-                    : "bg-blue-600 text-white rounded-tr-none"
-                }`}
-                >
-                <p dangerouslySetInnerHTML={{ 
-                    __html: msg.text.replace(/\n/g, "<br/>").replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') 
-                }} />
-                </div>
-
-                {msg.sender === "user" && (
-                    <div className="w-8 h-8 bg-blue-600 rounded-full flex items-center justify-center flex-shrink-0">
-                        <User size={18} className="text-white" />
-                    </div>
-                )}
-            </motion.div>
-            ))}
-        </AnimatePresence>
+        {step === "confirm" && analysis && !loading && (
+          <div className="border border-[#154D3E]/40 bg-white rounded-[4px] p-4 space-y-3">
+            <div className="font-mono text-[11px] uppercase tracking-wider text-[#154D3E] font-semibold">
+              Confirmation Summary
+            </div>
+            <div className="grid grid-cols-3 border border-[#DCD9D0] rounded-[4px] divide-x divide-[#DCD9D0] bg-[#FAF9F6] text-xs">
+              <div className="p-2.5">
+                <span className="block font-mono text-[10px] uppercase text-[#525860]">Dept</span>
+                <span className="font-semibold text-[#14171A]">{analysis.category || "General"}</span>
+              </div>
+              <div className="p-2.5">
+                <span className="block font-mono text-[10px] uppercase text-[#525860]">Priority</span>
+                <span className="font-semibold text-[#14171A]">{analysis.priority || "Medium"}</span>
+              </div>
+              <div className="p-2.5">
+                <span className="block font-mono text-[10px] uppercase text-[#525860]">Locality</span>
+                <span className="font-semibold text-[#14171A]">{analysis.region || "Auto"}</span>
+              </div>
+            </div>
+            <p className="text-xs text-[#525860] border-l-2 border-[#154D3E] pl-2.5">
+              “{analysis.original}”
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={submitConfirmedDraft}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[4px] bg-[#154D3E] hover:bg-[#0F3A2F] text-white text-xs font-semibold cursor-pointer"
+              >
+                <CheckCircle2 size={14} /> Confirm & Submit
+              </button>
+              <button
+                type="button"
+                onClick={cancelDraft}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[4px] border border-[#CBC7BC] bg-white hover:bg-[#ECEAE3] text-[#14171A] text-xs font-medium cursor-pointer"
+              >
+                <XCircle size={14} /> Edit / Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         {loading && (
-          <motion.div 
-            initial={{ opacity: 0 }} 
-            animate={{ opacity: 1 }}
-            className="flex gap-3 items-center"
-          >
-             <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                <Bot size={18} className="text-blue-600" />
-            </div>
-            <div className="bg-white dark:bg-gray-800 px-4 py-3 rounded-2xl rounded-tl-none border border-gray-200 dark:border-gray-700 flex gap-2">
-                <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce"></span>
-                <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce delay-100"></span>
-                <span className="w-2 h-2 bg-gray-400 rounded-full animate-bounce delay-200"></span>
-            </div>
-          </motion.div>
+          <div className="inline-block border border-[#DCD9D0] bg-white rounded-[4px] px-3.5 py-2 text-xs font-mono text-[#525860]">
+            Processing...
+          </div>
         )}
       </div>
 
-      {/* Input Section */}
-      <div className="p-4 bg-white dark:bg-gray-800 border-t border-gray-100 dark:border-gray-700">
+      {/* Input */}
+      <div className="p-3 bg-white border-t border-[#DCD9D0]">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -205,19 +338,43 @@ export default function GrievanceChatbot({
           }}
           className="flex gap-2 items-center"
         >
+          {voiceSupported && (
+            <button
+              type="button"
+              onClick={toggleVoice}
+              title={listening ? "Stop voice input" : "Speak Instead of Typing"}
+              aria-label={listening ? "Stop voice input" : "Speak Instead of Typing"}
+              className={`h-10 w-10 inline-flex items-center justify-center rounded-[4px] border shrink-0 cursor-pointer ${
+                listening
+                  ? "border-[#9F1239] bg-[#FFE4E6] text-[#9F1239]"
+                  : "border-[#CBC7BC] bg-[#FAF9F6] text-[#14171A] hover:bg-[#ECEAE3]"
+              }`}
+            >
+              {listening ? <MicOff size={16} /> : <Mic size={16} />}
+            </button>
+          )}
+
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="flex-1 bg-gray-100 dark:bg-gray-900 text-gray-800 dark:text-gray-100 px-4 py-3 rounded-xl border-none focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder-gray-400"
-            placeholder="Type your message..."
+            className="flex-1 h-10 bg-[#FAF9F6] text-[#14171A] px-3 rounded-[4px] border border-[#CBC7BC] focus:border-[#154D3E] focus:bg-white outline-none text-sm placeholder-[#525860]/70"
+            placeholder={
+              listening
+                ? "Listening..."
+                : step === "confirm"
+                ? "Type 'Yes' to submit or 'No' to edit..."
+                : t.speakOrType
+            }
             disabled={loading}
           />
+
           <button
             type="submit"
             disabled={loading || !description.trim()}
-            className="p-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+            aria-label="Send message"
+            className="h-10 px-4 bg-[#154D3E] hover:bg-[#0F3A2F] disabled:opacity-40 text-white rounded-[4px] inline-flex items-center justify-center cursor-pointer shrink-0"
           >
-            <Send size={20} />
+            <Send size={15} />
           </button>
         </form>
       </div>

@@ -1,12 +1,16 @@
-import { MapPin, AlertTriangle, Calendar, CheckCircle, Clock, AlertCircle } from "lucide-react";
+"use client";
 
-interface Grievance {
+import { useState } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
+
+export interface Grievance {
   id: number;
   description: string;
   status: string;
   category?: string;
   priority?: string;
   region?: string;
+  solution?: string;
   created_at?: string;
 }
 
@@ -15,83 +19,97 @@ interface GrievanceListProps {
 }
 
 export default function GrievanceList({ grievances }: GrievanceListProps) {
-  
-  // Helper to get status color
-  const getStatusColor = (status: string) => {
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const getStatusStyle = (status: string) => {
     switch (status.toLowerCase()) {
       case "resolved":
-        return "bg-green-100 text-green-700 border-green-200";
+        return "bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]";
       case "in progress":
-        return "bg-blue-100 text-blue-700 border-blue-200";
+        return "bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]";
       case "pending":
-        return "bg-yellow-100 text-yellow-700 border-yellow-200";
+        return "bg-[#F6F5F1] text-[#14171A] border-[#CBC7BC]";
       default:
-        return "bg-gray-100 text-gray-700 border-gray-200";
+        return "bg-[#FFE4E6] text-[#9F1239] border-[#FECDD3]";
     }
   };
 
-  // Helper to get Status Icon
-  const getStatusIcon = (status: string) => {
-    switch (status.toLowerCase()) {
-      case "resolved": return <CheckCircle size={14} />;
-      case "pending": return <Clock size={14} />;
-      default: return <AlertCircle size={14} />;
-    }
+  const getProgressPercent = (status: string) => {
+    const s = status.toLowerCase();
+    if (s === "resolved") return 100;
+    if (s === "in progress") return 60;
+    return 25;
   };
 
   return (
-    <ul className="space-y-4">
-      {grievances.map((g) => (
-        <li 
-          key={g.id} 
-          className="bg-white dark:bg-gray-800 p-5 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm hover:shadow-md transition-shadow"
-        >
-          {/* Top Row: Category Badge + Status */}
-          <div className="flex justify-between items-start mb-3">
-            <span className="px-3 py-1 text-xs font-semibold bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-full uppercase tracking-wider">
-              {g.category || "General"}
-            </span>
-            
-            <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-medium ${getStatusColor(g.status)}`}>
-              {getStatusIcon(g.status)}
-              <span>{g.status}</span>
-            </div>
-          </div>
+    <div className="border border-[#DCD9D0] bg-white rounded-[4px] divide-y divide-[#DCD9D0] max-h-[540px] overflow-y-auto">
+      {grievances.map((g) => {
+        const isExpanded = expandedId === g.id;
+        const pct = getProgressPercent(g.status);
+        const urgent = g.priority === "High" || g.priority === "Critical";
 
-          {/* Description */}
-          <p className="text-gray-800 dark:text-gray-200 font-medium leading-relaxed mb-4">
-            {g.description}
-          </p>
+        return (
+          <article key={g.id} className="p-4 sm:p-5 hover:bg-[#FAF9F6] transition-colors">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="font-mono font-semibold text-[#14171A]">#{g.id}</span>
+                <span className="text-[#525860]">/ {g.category || "General"}</span>
+                {g.region && <span className="text-[#525860]">• {g.region}</span>}
+              </div>
 
-          {/* Bottom Row: Metadata (Priority, Region, Date) */}
-          <div className="flex flex-wrap items-center gap-4 text-xs text-gray-500 dark:text-gray-400 border-t border-gray-100 dark:border-gray-700 pt-3">
-            
-            {/* Priority */}
-            <div className={`flex items-center gap-1.5 ${
-              g.priority === 'High' || g.priority === 'Critical' ? 'text-red-500 font-semibold' : ''
-            }`}>
-              <AlertTriangle size={14} />
-              <span>{g.priority || "Normal"} Priority</span>
+              <span
+                className={`font-mono text-[11px] font-medium px-2 py-0.5 rounded-[4px] border ${getStatusStyle(
+                  g.status
+                )}`}
+              >
+                {g.status}
+              </span>
             </div>
 
-            {/* Region */}
-            {g.region && (
-              <div className="flex items-center gap-1.5">
-                <MapPin size={14} />
-                <span>{g.region}</span>
-              </div>
-            )}
+            <p className="text-sm text-[#14171A] leading-relaxed mb-3">{g.description}</p>
 
-            {/* Date (Optional) */}
-            {g.created_at && (
-              <div className="flex items-center gap-1.5 ml-auto">
-                <Calendar size={14} />
-                <span>{new Date(g.created_at).toLocaleDateString()}</span>
+            {/* Minimal 2px SLA rule */}
+            <div className="h-0.5 w-full bg-[#ECEAE3] mb-3">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  pct === 100 ? "bg-[#154D3E]" : pct >= 60 ? "bg-[#B45309]" : "bg-[#14171A]"
+                }`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#525860]">
+              <div className="flex items-center gap-4">
+                <span className={urgent ? "text-[#9F1239] font-semibold" : ""}>
+                  Priority: {g.priority || "Normal"}
+                </span>
+                {g.created_at && (
+                  <span className="font-mono">
+                    {new Date(g.created_at).toLocaleDateString()}
+                  </span>
+                )}
+              </div>
+
+              {g.solution && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedId(isExpanded ? null : g.id)}
+                  className="inline-flex items-center gap-1 font-medium text-[#154D3E] hover:underline cursor-pointer"
+                >
+                  {isExpanded ? "Hide Action Plan" : "Action Plan"}
+                  {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              )}
+            </div>
+
+            {g.solution && isExpanded && (
+              <div className="mt-3 rounded-[4px] border border-[#DCD9D0] bg-[#FAF9F6] p-3 text-xs text-[#14171A] whitespace-pre-line leading-relaxed">
+                {g.solution.replace(/\*\*/g, "")}
               </div>
             )}
-          </div>
-        </li>
-      ))}
-    </ul>
+          </article>
+        );
+      })}
+    </div>
   );
 }

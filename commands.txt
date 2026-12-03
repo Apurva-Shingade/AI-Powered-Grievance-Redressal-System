@@ -1,1 +1,3 @@
 uvicorn app.main:app --reload
+ADMIN_EMAIL=admin@grievance.gov.in
+ADMIN_PASSWORD=admin123
