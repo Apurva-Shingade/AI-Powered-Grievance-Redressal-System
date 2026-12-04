@@ -3,12 +3,17 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-def generate_forecast(db: Session = None, days_ahead: int = 7):
+def generate_forecast(db: Session = None, days_ahead: int = 7, category: str = None):
     """Pure-Python grievance volume & category forecast with zero model-path or pandas dependencies."""
     rows = []
     if db is not None:
         try:
-            rows = db.execute(text("SELECT category, created_at FROM grievances")).fetchall()
+            query = "SELECT category, created_at FROM grievances"
+            params = {}
+            if category:
+                query += " WHERE lower(category) = lower(:category)"
+                params["category"] = category
+            rows = db.execute(text(query), params).fetchall()
         except Exception:
             rows = []
 
@@ -18,7 +23,7 @@ def generate_forecast(db: Session = None, days_ahead: int = 7):
     if total_count > 0:
         categories = [r[0] or "General" for r in rows]
         category_counts = Counter(categories)
-        daily_avg = max(round(total_count / 7.0, 2), 1.0)
+        daily_avg = round(total_count / 7.0, 2)
     else:
         daily_avg = 2.0
         category_counts = Counter({"Water Supply": 3, "Roads & Infrastructure": 2, "Electricity": 1})

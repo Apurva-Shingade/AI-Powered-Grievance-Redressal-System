@@ -1,44 +1,52 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routes import grievance, analytics
+
 from app.auth.routes import router as auth_router
-from app.services.forecast_manager import load_forecast_models, retrain_forecast_models_async
-from app.routes import ai_router
+from app.config import ALLOWED_ORIGINS
+from app.db.connection import SessionLocal, initialize_database
+from app.routes import ai_router, analytics, authorities, grievance
+from app.services.authority_service import seed_default_authorities
+from app.services.forecast_manager import load_forecast_models
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    initialize_database()
+    with SessionLocal() as db:
+        seed_default_authorities(db)
+    load_forecast_models()
+    yield
 
 
 app = FastAPI(
-    title="AI-Powered Grievance Management System",
-    description="Backend for IGRS — powered by NLP, Gemini AI, and analytics",
-    version="1.0.0",
+    title="SamadhanAI — IGRS 2.0",
+    description="Three-tier grievance triage and District Authority command APIs.",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-#Frontend calling APIs
-origin = ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origin,
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-#Routers
 app.include_router(auth_router)
 app.include_router(grievance.router)
+app.include_router(authorities.router)
 app.include_router(analytics.router)
 app.include_router(ai_router.router)
 
 
-# app.include_router(chatbot.router)
-
-@app.on_event("startup")
-def startup_event():
-    print("Starting IGRS backend...")
-    load_forecast_models()
-    retrain_forecast_models_async()
-    
-
-
 @app.get("/")
 def root():
-    return{"message": "IGRS Backend is running!"}
+    return {"message": "SamadhanAI IGRS 2.0 backend is running"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

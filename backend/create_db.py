@@ -3,15 +3,18 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from app.db.connection import Base, engine
-from app.db.models import Grievance
+from app.db.connection import SessionLocal, initialize_database
+from app.services.authority_service import seed_default_authorities
 
-print("Creating database tables.... on Neon Postgress...")
+print("Creating SamadhanAI database tables...")
 
 try:
-    Base.metadata.create_all(bind=engine)
-    print("Tables created successfully")
+    initialize_database()
+    with SessionLocal() as db:
+        seed_default_authorities(db)
+    print("Tables and default authorities are ready.")
 except Exception as e:
-    print("Error creating tables:", e)
+    print(f"Database setup failed: {e}")
+    raise
 
 

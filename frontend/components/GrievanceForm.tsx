@@ -21,14 +21,10 @@ import StarBorder from "@/components/StarBorder";
 import DecryptedText from "@/components/DecryptedText";
 import ClickSpark from "@/components/ClickSpark";
 import { useLanguage } from "@/components/LanguageContext";
+import api from "@/lib/api";
+import { mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
 import {
-  classifyCitizenGrievance,
   DEMO_PRESETS,
-  DISTRICT_LOCATIONS,
-  loadAuthorities,
-  loadGrievances,
-  saveGrievances,
-  type AuthorityNode,
   type SimulatedGrievance,
   type TriageEvaluationResult,
 } from "@/lib/grievance-store";
@@ -36,7 +32,6 @@ import {
 interface GrievanceFormProps {
   onSubmitted?: (grievance: SimulatedGrievance) => void;
   defaultDescription?: string;
-  defaultLocId?: string;
   defaultSource?: "Web Portal" | "Voice Dictation";
 }
 
@@ -77,19 +72,23 @@ const QUICK_CHIPS = [
 export default function GrievanceForm({
   onSubmitted,
   defaultDescription = "",
-  defaultLocId = DISTRICT_LOCATIONS[0].id,
   defaultSource = "Web Portal",
 }: GrievanceFormProps) {
   const { locale } = useLanguage();
   const [step, setStep] = useState<number>(1);
   const [description, setDescription] = useState(defaultDescription);
-  const [selectedLocId, setSelectedLocId] = useState<string>(defaultLocId);
+  const [deviceCoordinates, setDeviceCoordinates] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+  const [locationError, setLocationError] = useState("");
+  const [locating, setLocating] = useState(false);
   const [sourceMode, setSourceMode] = useState<"Web Portal" | "Voice Dictation">(defaultSource);
   const [evaluation, setEvaluation] = useState<TriageEvaluationResult | null>(null);
-  const [draftTicketId, setDraftTicketId] = useState<string>("GRV-2408");
   const [submittedGrievance, setSubmittedGrievance] = useState<SimulatedGrievance | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [evaluating, setEvaluating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [listening, setListening] = useState(false);
   const voiceSupported = useSyncExternalStore(
@@ -102,8 +101,33 @@ export default function GrievanceForm({
   );
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
-  const selectedLocation =
-    DISTRICT_LOCATIONS.find((loc) => loc.id === selectedLocId) ?? DISTRICT_LOCATIONS[0];
+  const handleUseCurrentLocation = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocationError("This browser does not support device location. Try a current version of Chrome or Edge.");
+      return;
+    }
+
+    setLocating(true);
+    setLocationError("");
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setDeviceCoordinates({ latitude: coords.latitude, longitude: coords.longitude });
+        setLocationError("");
+        setLocating(false);
+      },
+      (error) => {
+        setLocationError(
+          error.code === 1
+            ? "Location permission was denied. Allow location access for this site, then try again."
+            : error.code === 2
+            ? "Your device could not determine its location. Check that location services are enabled, then try again."
+            : "The location request timed out. Check your location services and try again."
+        );
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
 
   const handleVoiceToggle = () => {
     if (typeof window === "undefined") return;
@@ -147,7 +171,8 @@ export default function GrievanceForm({
     const preset = DEMO_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     setDescription(preset.description);
-    setSelectedLocId(preset.locationId);
+    setDeviceCoordinates(null);
+    setLocationError("");
     setSourceMode("Web Portal");
     setErrorMsg("");
     setEvaluation(null);
@@ -155,76 +180,59 @@ export default function GrievanceForm({
     setStep(1);
   };
 
-  const handleRunTriage = () => {
+  const handleRunTriage = async () => {
     if (!description.trim()) {
       setErrorMsg("Please describe your grievance or select one of the quick demo presets above.");
+      return;
+    }
+    if (!deviceCoordinates) {
+      setErrorMsg("Use My Current Location to capture your GPS location before running AI triage.");
       return;
     }
     setErrorMsg("");
     setEvaluating(true);
 
-    const authorities = loadAuthorities();
-    const existing = loadGrievances();
-    const nextNumeric =
-      existing.reduce((max, g) => Math.max(max, g.numericId), 2407) + 1;
-    setDraftTicketId(`GRV-${nextNumeric}`);
-
-    setTimeout(() => {
-      const result = classifyCitizenGrievance(description, authorities);
-      setEvaluation(result);
-      setEvaluating(false);
+    try {
+      const { data } = await api.post("/ai/classify", { text: description.trim() });
+      setEvaluation(mapEvaluationFromApi(data));
       setStep(2);
-    }, 320);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setErrorMsg(detail || "AI triage could not reach the server. Please try again.");
+    } finally {
+      setEvaluating(false);
+    }
   };
 
-  const commitGrievance = (overrideArchive = false) => {
-    if (!evaluation) return;
-    const authorities: AuthorityNode[] = loadAuthorities();
-    const existing = loadGrievances();
-    const nextNumeric =
-      existing.reduce((max, g) => Math.max(max, g.numericId), 2407) + 1;
-
-    const assignedAuthority =
-      evaluation.tier === "TYPE_3_INVALID"
-        ? null
-        : authorities.find((a) => a.id === evaluation.suggestedAuthorityId) ?? authorities[0];
-
-    const record: SimulatedGrievance = {
-      id: `GRV-${nextNumeric}`,
-      numericId: nextNumeric,
-      title: evaluation.title,
-      description: description.trim(),
-      tier: evaluation.tier,
-      tierLabel: evaluation.tierLabel,
-      category: evaluation.category,
-      priority: evaluation.priority,
-      status: overrideArchive ? "Filtered / Archived" : evaluation.status,
-      assignedAuthorityId: assignedAuthority ? assignedAuthority.id : "none",
-      assignedAuthorityName: assignedAuthority
-        ? assignedAuthority.name
-        : "AI Noise Filter (Archived)",
-      assignedRank: assignedAuthority ? assignedAuthority.rank : 0,
-      transferHistory: [],
-      ward: selectedLocation.ward,
-      landmark: selectedLocation.landmark,
-      pinCode: selectedLocation.pinCode,
-      latitude: selectedLocation.latitude,
-      longitude: selectedLocation.longitude,
-      source: sourceMode,
-      language: locale,
-      aiReasoning: evaluation.aiReasoning,
-      confidence: evaluation.confidence,
-      actionPlan: evaluation.actionPlan,
-      workOrderId: evaluation.workOrderId,
-      slaEta: evaluation.slaEta,
-      createdAt: new Date().toISOString(),
-    };
-
-    const updated = [record, ...existing];
-    saveGrievances(updated);
-    setSubmittedGrievance(record);
-    onSubmitted?.(record);
-    setStep(3);
+  const commitGrievance = async () => {
+    if (!evaluation || submitting) return;
+    if (!deviceCoordinates) {
+      setStep(1);
+      setErrorMsg("Use My Current Location to capture your GPS location before submitting.");
+      return;
+    }
+    setSubmitting(true);
+    setErrorMsg("");
+    try {
+      const record = await submitGrievance({
+        description: description.trim(),
+        ward: "Current GPS location",
+        landmark: `GPS coordinates ${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)}`,
+        pin_code: "",
+        latitude: deviceCoordinates.latitude,
+        longitude: deviceCoordinates.longitude,
+        source: sourceMode,
+        language: locale,
+      });
+      setSubmittedGrievance(record);
+      onSubmitted?.(record);
+      setStep(3);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setErrorMsg(detail || "Could not submit the grievance. Please sign in and retry.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleReset = () => {
@@ -232,6 +240,8 @@ export default function GrievanceForm({
     setEvaluation(null);
     setSubmittedGrievance(null);
     setErrorMsg("");
+    setDeviceCoordinates(null);
+    setLocationError("");
     setSourceMode("Web Portal");
     setStep(1);
   };
@@ -350,30 +360,42 @@ export default function GrievanceForm({
 
               <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="ward-select"
-                    className="inline-flex items-center gap-2 text-sm font-bold text-[#18181B]"
-                  >
+                  <span className="inline-flex items-center gap-2 text-sm font-bold text-[#18181B]">
                     <MapPin size={15} className="text-[#1D4ED8]" />
-                    Location Pin & Municipal Ward
-                  </label>
+                    Current Device Location
+                  </span>
                   <span className="font-mono text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-1 rounded-md">
-                    {selectedLocation.latitude.toFixed(4)}° N, {selectedLocation.longitude.toFixed(4)}° E
+                    {deviceCoordinates
+                      ? `${deviceCoordinates.latitude.toFixed(6)}° N, ${deviceCoordinates.longitude.toFixed(6)}° E`
+                      : "GPS location required"}
                   </span>
                 </div>
 
-                <select
-                  id="ward-select"
-                  value={selectedLocId}
-                  onChange={(e) => setSelectedLocId(e.target.value)}
-                  className="w-full h-11 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-[15px] font-medium text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
+                <button
+                  type="button"
+                  onClick={handleUseCurrentLocation}
+                  disabled={locating}
+                  className="h-11 w-full px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] disabled:opacity-60"
                 >
-                  {DISTRICT_LOCATIONS.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.ward} — {loc.landmark} (PIN {loc.pinCode})
-                    </option>
-                  ))}
-                </select>
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <MapPin size={15} className="text-[#1D4ED8]" />
+                    {locating
+                      ? "Finding your location…"
+                      : deviceCoordinates
+                      ? "Refresh Current Location"
+                      : "Use My Current Location"}
+                  </span>
+                </button>
+                <p className="text-xs text-[#52525B]">
+                  {deviceCoordinates
+                    ? "Your device GPS coordinates will be attached to this grievance."
+                    : "Allow location access when your browser asks. You must capture your current location before continuing."}
+                </p>
+                {locationError && (
+                  <div role="alert" className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">
+                    {locationError}
+                  </div>
+                )}
               </div>
 
               {errorMsg && (
@@ -404,6 +426,11 @@ export default function GrievanceForm({
 
           <Step title="AI Triage Check">
             <div className="space-y-5 pt-3">
+              {errorMsg && (
+                <div role="alert" className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]">
+                  {errorMsg}
+                </div>
+              )}
               {evaluation?.tier === "TYPE_1_SENSITIVE" && (
                 <StarBorder
                   as="div"
@@ -422,7 +449,7 @@ export default function GrievanceForm({
                         TYPE 1 · SENSITIVE ESCALATION
                       </span>
                       <span className="font-mono text-sm font-bold text-[#B91C1C]">
-                        {draftTicketId} · {evaluation.confidence}% Match
+                        Preview only · {evaluation.confidence}% Match
                       </span>
                     </div>
 
@@ -452,7 +479,9 @@ export default function GrievanceForm({
                           GPS Coordinates
                         </span>
                         <span className="font-mono font-semibold text-[#1D4ED8]">
-                          {selectedLocation.latitude.toFixed(4)}° N, {selectedLocation.longitude.toFixed(4)}° E
+                          {deviceCoordinates
+                            ? `${deviceCoordinates.latitude.toFixed(6)}° N, ${deviceCoordinates.longitude.toFixed(6)}° E`
+                            : "GPS location not captured"}
                         </span>
                       </div>
                       <div className="rounded-md bg-white border border-[#FECACA] p-3">
@@ -474,7 +503,7 @@ export default function GrievanceForm({
                       TYPE 2 · AI SELF-AUTOMATED RESOLUTION
                     </span>
                     <span className="font-mono text-sm font-bold text-[#047857]">
-                      {evaluation.workOrderId} · {draftTicketId}
+                      Work order issued on submission
                     </span>
                   </div>
 
@@ -500,10 +529,12 @@ export default function GrievanceForm({
                     </div>
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
                       <span className="text-xs font-mono uppercase text-[#047857] block">
-                        GPS Ward Pin
+                          GPS Coordinates
                       </span>
                       <span className="font-mono font-semibold text-[#18181B]">
-                        {selectedLocation.ward.split("—")[0].trim()} ({selectedLocation.pinCode})
+                        {deviceCoordinates
+                          ? `${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)}`
+                          : "GPS location not captured"}
                       </span>
                     </div>
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
@@ -521,15 +552,15 @@ export default function GrievanceForm({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#B45309] text-white text-xs font-bold">
                       <AlertTriangle size={14} />
-                      TYPE 3 · NO-ACTION / FILTERED NOTICE
+                      TYPE 3 · DISTRICT MANUAL REVIEW
                     </span>
                     <span className="font-mono text-xs font-bold text-[#B45309]">
-                      Zero Queue Clutter
+                      No Auto-Rejection
                     </span>
                   </div>
 
                   <h3 className="text-lg sm:text-xl font-extrabold text-[#18181B]">
-                    Unconscious, Test, or Non-Actionable Input Detected
+                    The system needs a District officer to review this report
                   </h3>
 
                   <p className="text-[15px] text-[#52525B] leading-relaxed">
@@ -537,9 +568,8 @@ export default function GrievanceForm({
                   </p>
 
                   <div className="rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#52525B]">
-                    <strong className="text-[#18181B]">Did you submit by mistake?</strong> Click{" "}
-                    <span className="font-bold text-[#1D4ED8]">Edit & Resubmit</span> below to
-                    provide clear civic details, or archive cleanly.
+                    This report stays open in the District queue. An officer can request clarification,
+                    assign it to an authority, or take another documented action.
                   </div>
                 </div>
               )}
@@ -551,27 +581,31 @@ export default function GrievanceForm({
                   className="inline-flex items-center gap-2 h-11 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-bold text-[#18181B] cursor-pointer"
                 >
                   <ArrowLeft size={15} />
-                  {evaluation?.tier === "TYPE_3_INVALID" ? "Edit & Resubmit" : "Back to Edit"}
+                  Back to Edit
                 </button>
 
                 {evaluation?.tier === "TYPE_3_INVALID" ? (
                   <button
                     type="button"
-                    onClick={() => commitGrievance(true)}
-                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-bold cursor-pointer"
+                    onClick={commitGrievance}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
                   >
-                    Archive Filtered Notice
+                    {submitting ? "Submitting…" : "Submit for District Review"}
                   </button>
                 ) : (
                   <ClickSpark sparkColor={["#18181B", "#1D4ED8", "#059669"]} sparkCount={12}>
                     <button
                       type="button"
-                      onClick={() => commitGrievance(false)}
-                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-[15px] font-bold transition-colors cursor-pointer"
+                      onClick={commitGrievance}
+                      disabled={submitting}
+                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
                     >
                       <CheckCircle2 size={17} />
                       <span>
-                        {evaluation?.tier === "TYPE_1_SENSITIVE"
+                        {submitting
+                          ? "Submitting grievance…"
+                          : evaluation?.tier === "TYPE_1_SENSITIVE"
                           ? "Escalate to District Authority (Rank #1)"
                           : "Confirm AI Auto-Dispatch"}
                       </span>

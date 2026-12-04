@@ -4,13 +4,34 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, LockKey, ShieldCheck, UserCheck } from "@phosphor-icons/react";
 import api from "@/lib/api";
-import { createDemoSession, setAuthSession, useAuthSession } from "@/lib/auth-session";
+import { setAuthSession, useAuthSession } from "@/lib/auth-session";
 import SpotlightCard from "@/components/SpotlightCard";
 
 interface CitizenAuthGateProps {
   pageTitle: string;
   pageSubtitle: string;
   children: React.ReactNode;
+}
+
+function getAuthErrorMessage(requestError: unknown): string {
+  const detail = (requestError as {
+    response?: { data?: { detail?: unknown } };
+  })?.response?.data?.detail;
+
+  if (typeof detail === "string") return detail;
+
+  const validationIssues = Array.isArray(detail) ? detail : [detail];
+  const messages = validationIssues.flatMap((issue) => {
+    if (typeof issue === "object" && issue !== null && "msg" in issue && typeof issue.msg === "string") {
+      return [issue.msg];
+    }
+    return [];
+  });
+
+  if (messages.length > 0) return messages.join(" ");
+  return requestError instanceof Error
+    ? requestError.message
+    : "Could not connect to the SamadhanAI server.";
 }
 
 export default function CitizenAuthGate({
@@ -24,7 +45,7 @@ export default function CitizenAuthGate({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  if (session) {
+  if (session?.role === "user") {
     return <>{children}</>;
   }
 
@@ -39,18 +60,18 @@ export default function CitizenAuthGate({
           ? { name: form.name, email: form.email, password: form.password, role: "user" }
           : { email: form.email, password: form.password };
       const res = await api.post(endpoint, payload);
-      if (res.data?.access_token) {
+      if (res.data?.access_token && res.data?.user?.role === "user") {
         setAuthSession({
           token: res.data.access_token,
           role: "user",
-          name: form.name.trim() || "Citizen Resident",
-          email: form.email.trim(),
+          name: res.data.user.name,
+          email: res.data.user.email,
         });
         return;
       }
       throw new Error("Invalid auth response");
-    } catch {
-      createDemoSession("user", form.name, form.email);
+    } catch (requestError) {
+      setError(getAuthErrorMessage(requestError));
     } finally {
       setLoading(false);
     }
@@ -166,13 +187,6 @@ export default function CitizenAuthGate({
             <ArrowRight size={16} weight="regular" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => createDemoSession("user")}
-            className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] button-sm transition-colors cursor-pointer"
-          >
-            Continue instantly with Demo Citizen account
-          </button>
         </form>
       </SpotlightCard>
     </main>

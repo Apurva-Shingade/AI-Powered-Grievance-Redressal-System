@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, Eye, EyeSlash, ShieldCheck, UserCheck } from "@phosphor-icons/react";
 import api from "@/lib/api";
-import { createDemoSession, setAuthSession, type UserRole } from "@/lib/auth-session";
+import { setAuthSession, type UserRole } from "@/lib/auth-session";
 import Navbar from "@/components/Navbar";
 import SpotlightCard from "@/components/SpotlightCard";
 import { Link000 } from "@/components/ui/skiper-ui/skiper40";
@@ -40,35 +40,24 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
 
       const res = await api.post(endpoint, payload);
       const { access_token } = res.data;
-      if (access_token) {
+      if (access_token && res.data?.user?.role === "user") {
         setAuthSession({
           token: access_token,
           role: "user",
-          name: form.name.trim() || "Citizen Resident",
-          email: form.email.trim(),
+          name: res.data.user.name,
+          email: res.data.user.email,
         });
         setSuccess("Signed in cleanly. Redirecting to Citizen Dashboard...");
         setTimeout(() => router.push("/user/dashboard"), 400);
         return;
       }
-      throw new Error("Invalid response");
-    } catch {
-      createDemoSession("user", form.name, form.email);
-      setSuccess(
-        type === "register"
-          ? "Citizen account created locally. Redirecting to Citizen Dashboard..."
-          : "Signed in cleanly. Redirecting to Citizen Dashboard..."
-      );
-      setTimeout(() => router.push("/user/dashboard"), 400);
+      throw new Error("The server returned an invalid citizen session.");
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setError(detail || (requestError instanceof Error ? requestError.message : "Could not connect to the SamadhanAI server."));
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleQuickCitizenDemo = () => {
-    createDemoSession("user");
-    setSuccess("Signed in as Demo Citizen. Redirecting...");
-    setTimeout(() => router.push("/user/dashboard"), 300);
   };
 
   return (
@@ -244,13 +233,6 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
                   {!loading && <ArrowRight size={16} weight="regular" />}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={handleQuickCitizenDemo}
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] button-sm transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer"
-                >
-                  Continue instantly with demo Citizen account
-                </button>
               </form>
 
               <div className="h-px w-full bg-[#E4E4E7] my-6" aria-hidden="true" />

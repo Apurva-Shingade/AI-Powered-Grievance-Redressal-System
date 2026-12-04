@@ -36,6 +36,10 @@ function getSerializedAuth(): string {
   const token = localStorage.getItem(KEYS.token);
   const roleRaw = localStorage.getItem(KEYS.role);
   if (!token || (roleRaw !== "user" && roleRaw !== "admin")) return "";
+  if (token.startsWith("demo.") || token.startsWith("admin.")) {
+    clearAuthSession();
+    return "";
+  }
 
   const payload = decodeJwtPayload(token);
   const exp = typeof payload?.exp === "number" ? payload.exp : null;
@@ -77,23 +81,6 @@ export function setAuthSession(session: AuthSession) {
   localStorage.setItem(KEYS.name, session.name);
   localStorage.setItem(KEYS.email, session.email);
   window.dispatchEvent(new Event(AUTH_EVENT));
-}
-
-export function createDemoSession(role: UserRole, name?: string, email?: string): AuthSession {
-  const finalEmail =
-    email?.trim() ||
-    (role === "admin" ? "collector.apex@district.gov.in" : "resident@samadhan.in");
-  const finalName =
-    name?.trim() || (role === "admin" ? "District Collector" : "Aarav Kulkarni");
-  const payload = btoa(JSON.stringify({ sub: finalEmail, role, name: finalName }));
-  const session: AuthSession = {
-    token: `demo.${payload}.sig`,
-    role,
-    name: finalName,
-    email: finalEmail,
-  };
-  setAuthSession(session);
-  return session;
 }
 
 export function clearAuthSession() {

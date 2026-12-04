@@ -1,40 +1,69 @@
 import re
-from pydantic import BaseModel, field_validator
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-def _validate_email_format(value: str) -> str:
-    cleaned = value.strip()
-    if not _EMAIL_RE.match(cleaned):
+def _normalize_email(value: str) -> str:
+    cleaned = value.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", cleaned):
         raise ValueError("Invalid email address")
     return cleaned
 
 
-# Schema for registration
 class UserRegister(BaseModel):
-    name: str
-    email: str
-    password: str
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=8, max_length=72)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Name cannot be blank")
+        return cleaned
 
     @field_validator("email")
     @classmethod
     def check_email(cls, value: str) -> str:
-        return _validate_email_format(value)
+        return _normalize_email(value)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be 72 bytes or fewer")
+        return value
 
 
-# Schema for Login
 class UserLogin(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=1, max_length=72)
 
     @field_validator("email")
     @classmethod
     def check_email(cls, value: str) -> str:
-        return _validate_email_format(value)
+        return _normalize_email(value)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Invalid email or password")
+        return value
 
 
-# Schema for Token Response
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+    user: dict
+
+
+class UserResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    role: str
+    authority: dict | None = None
+
+    model_config = ConfigDict(from_attributes=True)

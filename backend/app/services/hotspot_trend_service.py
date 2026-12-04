@@ -9,7 +9,7 @@ def detect_hotspot_trends(db: Session = None, window_days: int = 7):
     if db is not None:
         try:
             rows = db.execute(
-                text("SELECT location, category, created_at FROM grievances")
+                text("SELECT region, category, created_at FROM grievances")
             ).fetchall()
         except Exception:
             rows = []
@@ -49,7 +49,7 @@ def detect_hotspot_trends(db: Session = None, window_days: int = 7):
             "prior_count": data["prior"],
             "delta": diff,
             "trend": trend_label,
-            "categories": list(data["categories"]),
+            "categories": sorted(data["categories"]),
         })
 
     return sorted(trends, key=lambda x: x["recent_count"], reverse=True)

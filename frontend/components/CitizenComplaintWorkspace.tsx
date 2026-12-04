@@ -11,26 +11,23 @@ import CitizenAuthGate from "@/components/CitizenAuthGate";
 import VoiceOrbAssistant from "@/components/VoiceOrbAssistant";
 import GrievanceForm from "@/components/GrievanceForm";
 import { useLanguage } from "@/components/LanguageContext";
-import { DISTRICT_LOCATIONS, type SimulatedGrievance } from "@/lib/grievance-store";
+import type { SimulatedGrievance } from "@/lib/grievance-store";
 
 export default function CitizenComplaintWorkspace() {
   const { locale } = useLanguage();
   const [voiceDraft, setVoiceDraft] = useState<{
     key: number;
     text: string;
-    locId: string;
   }>({
     key: 0,
     text: "",
-    locId: DISTRICT_LOCATIONS[0].id,
   });
   const [lastSubmitted, setLastSubmitted] = useState<SimulatedGrievance | null>(null);
 
-  const handleVoiceCaptured = (text: string, locId?: string) => {
+  const handleVoiceCaptured = (text: string) => {
     setVoiceDraft((prev) => ({
       key: prev.key + 1,
       text,
-      locId: locId ?? prev.locId,
     }));
   };
 
@@ -127,7 +124,6 @@ export default function CitizenComplaintWorkspace() {
             <GrievanceForm
               key={voiceDraft.key}
               defaultDescription={voiceDraft.text}
-              defaultLocId={voiceDraft.locId}
               defaultSource={voiceDraft.key > 0 ? "Voice Dictation" : "Web Portal"}
               onSubmitted={(g) => setLastSubmitted(g)}
             />

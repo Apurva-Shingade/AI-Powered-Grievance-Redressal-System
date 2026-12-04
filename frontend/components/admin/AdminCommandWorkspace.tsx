@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -53,14 +53,18 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { useAdminSession } from "@/lib/admin-auth";
+import api from "@/lib/api";
+import {
+  fetchAdminGrievances,
+  fetchAuthorities,
+  replaceCachedGrievance,
+  sendAdminStatusUpdate,
+  sendChecklistUpdate,
+  sendGrievanceTransfer,
+} from "@/lib/grievance-api";
 import {
   formatCivicDate,
   getChecklistForGrievance,
-  resetSimulationStore,
-  saveAuthorities,
-  saveGrievances,
-  setGrievanceSolvedState,
-  toggleGrievanceChecklistItem,
   useAuthoritiesStore,
   useGrievancesStore,
   type AuthorityNode,
@@ -76,12 +80,12 @@ interface AdminCommandWorkspaceProps {
 }
 
 const ALL_STATUSES: GrievanceStatus[] = [
+  "Pending",
   "Escalated to Rank #1",
   "Transferred",
   "AI Auto-Dispatched",
   "In Progress",
   "Resolved",
-  "Filtered / Archived",
 ];
 
 const forecastConfig = {
@@ -98,7 +102,7 @@ const statusPieConfig = {
   Escalated: { label: "Rank #1 Escalated", color: "#DC2626" },
   Automated: { label: "In Progress / Routed", color: "#059669" },
   Resolved: { label: "Resolved", color: "#18181B" },
-  Filtered: { label: "Filtered Logs", color: "#D97706" },
+  Review: { label: "Manual Review", color: "#D97706" },
 } satisfies ChartConfig;
 
 export default function AdminCommandWorkspace({
@@ -115,6 +119,8 @@ export default function AdminCommandWorkspace({
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [forecastDept, setForecastDept] = useState("All Municipal Categories");
   const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
+  const [workflowError, setWorkflowError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
   const [showAddAuthority, setShowAddAuthority] = useState(false);
   const [newAuth, setNewAuth] = useState({
@@ -128,6 +134,23 @@ export default function AdminCommandWorkspace({
   });
   const [editingAuthId, setEditingAuthId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<AuthorityNode | null>(null);
+
+  const refreshBackend = useCallback(async () => {
+    setRefreshing(true);
+    setWorkflowError("");
+    try {
+      await Promise.all([fetchAdminGrievances(), fetchAuthorities()]);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not load the command desk data from the server.");
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (session?.token) void refreshBackend();
+  }, [session?.token, refreshBackend]);
 
   const tierLevel = session?.level ?? "DISTRICT";
   const currentAuthority = useMemo(
@@ -214,96 +237,91 @@ export default function AdminCommandWorkspace({
     });
   }, [scopedGrievances, tierFilter, searchQuery]);
 
-  const handleTransferTicket = (grievanceId: string, targetAuthId: string) => {
+  const handleTransferTicket = async (grievanceId: string, targetAuthId: string) => {
     if (!targetAuthId) return;
-    const target = authorities.find((a) => a.id === targetAuthId);
-    if (!target) return;
-
-    const now = new Date().toISOString();
-    const actorLabel =
-      tierLevel === "DISTRICT"
-        ? "District Collectorate Apex (Level 1)"
-        : "Nanded Urban Tahsil Authority (Level 2)";
-
-    const updated = grievances.map((g) => {
-      if (g.id !== grievanceId) return g;
-      const fromLabel = `${g.assignedAuthorityName} (Rank #${g.assignedRank})`;
-      const toLabel = `${target.name} (${target.tierLevel === "TAHSIL" ? "Tahsil" : "Local Body"} · Rank #${target.rank})`;
-      const due = new Date(Date.now() + target.slaHours * 3600 * 1000).toISOString();
-      return {
-        ...g,
-        assignedAuthorityId: target.id,
-        assignedAuthorityName: target.name,
-        assignedRank: target.rank,
-        status: "Transferred" as GrievanceStatus,
-        slaEta: `${target.slaHours}h ${target.tierLevel === "TAHSIL" ? "Tahsil" : "Local Body"} SLA`,
-        transferredAt: now,
-        slaDueAt: due,
-        transferHistory: [
-          {
-            from: fromLabel,
-            to: toLabel,
-            note: `${actorLabel} transferred grievance to ${target.name} for specialized execution.`,
-            at: now,
-          },
-          ...g.transferHistory,
-        ],
-      };
-    });
-
-    saveGrievances(updated);
+    const grievance = grievances.find((item) => item.id === grievanceId);
+    if (!grievance) return;
+    setWorkflowError("");
+    try {
+      const updated = await sendGrievanceTransfer(
+        grievance,
+        targetAuthId,
+        `Transferred by ${session?.bodyName || "authority officer"} for specialist handling.`
+      );
+      replaceCachedGrievance(updated);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not transfer this grievance.");
+    }
   };
 
-  const handleStatusChange = (grievanceId: string, nextStatus: GrievanceStatus) => {
-    const now = new Date().toISOString();
-    const updated = grievances.map((g) => {
-      if (g.id !== grievanceId) return g;
-      return {
-        ...g,
-        status: nextStatus,
-        resolvedAt: nextStatus === "Resolved" ? g.resolvedAt ?? now : undefined,
-        solvedByLocalBody: nextStatus === "Resolved",
-      };
-    });
-    saveGrievances(updated);
+  const handleStatusChange = async (
+    grievanceId: string,
+    nextStatus: GrievanceStatus,
+    resolutionNote?: string,
+  ) => {
+    const grievance = grievances.find((item) => item.id === grievanceId);
+    if (!grievance) return;
+    if (nextStatus === "Resolved" && grievance.tier === "TYPE_1_SENSITIVE" && !resolutionNote?.trim()) {
+      setWorkflowError("Sensitive grievances require a human resolution note before they can be closed.");
+      setInspectedId(grievance.id);
+      setResolutionNoteDraft(grievance.resolutionNote ?? "");
+      return;
+    }
+    setWorkflowError("");
+    try {
+      const updated = await sendAdminStatusUpdate(grievance, nextStatus, resolutionNote);
+      replaceCachedGrievance(updated);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not update grievance status.");
+    }
   };
 
-  const handleAddAuthority = (e: React.FormEvent) => {
+  const handleChecklistToggle = async (grievanceId: string, itemId: string, completed: boolean) => {
+    const grievance = grievances.find((item) => item.id === grievanceId);
+    if (!grievance) return;
+    setWorkflowError("");
+    try {
+      const updated = await sendChecklistUpdate(grievance, itemId, completed);
+      replaceCachedGrievance(updated);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not update the field checklist.");
+    }
+  };
+
+  const handleAddAuthority = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAuth.name.trim() || !newAuth.department.trim()) return;
-
-    const id = `auth-custom-${Date.now()}`;
-    const insertRank = Math.max(3, newAuth.rank);
-    const created: AuthorityNode = {
-      id,
-      rank: insertRank - 0.5,
-      tierLevel: "LOCAL_BODY",
-      parentAuthorityId: "auth-tahsil-nanded",
-      name: newAuth.name.trim(),
-      department: newAuth.department.trim(),
-      jurisdiction: newAuth.jurisdiction.trim() || "Municipal Sub-Division",
-      headTitle: newAuth.headTitle.trim() || "Department Nodal Officer",
-      contactEmail: newAuth.contactEmail.trim() || "nodal.officer@nanded.gov.in",
-      slaHours: Number(newAuth.slaHours) || 24,
-      equipmentStatus: "Active Standby • Field Unit Provisioned",
-      isApex: false,
-      active: true,
-    };
-
-    const nextList = saveAuthorities([...authorities, created]);
-    setShowAddAuthority(false);
-    setNewAuth({
-      name: "",
-      department: "",
-      jurisdiction: "",
-      headTitle: "",
-      contactEmail: "",
-      slaHours: 24,
-      rank: nextList.length + 1,
-    });
+    setWorkflowError("");
+    try {
+      const parent = authorities.find((authority) => authority.tierLevel === "TAHSIL" && authority.active);
+      if (!parent) throw new Error("Create an active Tahsil authority before adding a Local Body.");
+      await api.post("/authorities", {
+        rank: Math.max(3, newAuth.rank),
+        tier_level: "LOCAL_BODY",
+        parent_authority_id: parent.id,
+        name: newAuth.name.trim(),
+        department: newAuth.department.trim(),
+        jurisdiction: newAuth.jurisdiction.trim() || "Municipal Sub-Division",
+        head_title: newAuth.headTitle.trim() || "Department Nodal Officer",
+        contact_email: newAuth.contactEmail.trim() || "nodal.officer@nanded.gov.in",
+        sla_hours: Number(newAuth.slaHours) || 24,
+        equipment_status: "Field unit provisioned",
+        is_apex: false,
+        active: true,
+      });
+      await fetchAuthorities();
+      setShowAddAuthority(false);
+      setNewAuth({ name: "", department: "", jurisdiction: "", headTitle: "", contactEmail: "", slaHours: 24, rank: authorities.length + 1 });
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || (requestError instanceof Error ? requestError.message : "Could not add this authority."));
+    }
   };
 
-  const handleMoveRank = (id: string, direction: "up" | "down") => {
+  const handleMoveRank = async (id: string, direction: "up" | "down") => {
     const subs = [...subordinateAuthorities];
     const index = subs.findIndex((a) => a.id === id);
     if (index < 0) return;
@@ -314,62 +332,72 @@ export default function AdminCommandWorkspace({
     subs[index] = subs[swapIndex];
     subs[swapIndex] = temp;
 
-    const apex = authorities.find((a) => a.isApex) ?? authorities[0];
-    saveAuthorities([apex, ...subs.map((item, idx) => ({ ...item, rank: idx + 2 }))]);
+    try {
+      await Promise.all(subs.map((item, idx) => api.put(`/authorities/${item.id}`, { rank: idx + 2 })));
+      await fetchAuthorities();
+      setWorkflowError("");
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not reorder authorities.");
+      await fetchAuthorities();
+    }
   };
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editDraft) return;
-    saveAuthorities(authorities.map((a) => (a.id === editDraft.id ? editDraft : a)));
-
-    const updatedGrievances = grievances.map((g) =>
-      g.assignedAuthorityId === editDraft.id
-        ? { ...g, assignedAuthorityName: editDraft.name }
-        : g
-    );
-    saveGrievances(updatedGrievances);
-    setEditingAuthId(null);
-    setEditDraft(null);
+    setWorkflowError("");
+    try {
+      await api.put(`/authorities/${editDraft.id}`, {
+        rank: editDraft.rank,
+        tier_level: editDraft.tierLevel,
+        parent_authority_id: editDraft.parentAuthorityId,
+        name: editDraft.name,
+        department: editDraft.department,
+        jurisdiction: editDraft.jurisdiction,
+        head_title: editDraft.headTitle,
+        contact_email: editDraft.contactEmail,
+        sla_hours: editDraft.slaHours,
+        equipment_status: editDraft.equipmentStatus,
+        active: editDraft.active,
+      });
+      await fetchAuthorities();
+      setEditingAuthId(null);
+      setEditDraft(null);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not save authority changes.");
+    }
   };
 
-  const handleToggleActive = (id: string) => {
-    saveAuthorities(
-      authorities.map((a) => (a.id === id && !a.isApex ? { ...a, active: !a.active } : a))
-    );
+  const handleToggleActive = async (id: string) => {
+    const authority = authorities.find((item) => item.id === id);
+    if (!authority || authority.isApex) return;
+    setWorkflowError("");
+    try {
+      await api.put(`/authorities/${id}`, { active: !authority.active });
+      await Promise.all([fetchAuthorities(), fetchAdminGrievances()]);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not change authority availability.");
+    }
   };
 
-  const handleDeleteAuthority = (id: string) => {
+  const handleDeleteAuthority = async (id: string) => {
     const target = authorities.find((a) => a.id === id);
     if (!target || target.isApex) return;
-
-    const apex = authorities.find((a) => a.isApex) ?? authorities[0];
-    saveAuthorities(authorities.filter((a) => a.id !== id));
-
-    const reassigned = grievances.map((g) => {
-      if (g.assignedAuthorityId !== id) return g;
-      return {
-        ...g,
-        assignedAuthorityId: apex.id,
-        assignedAuthorityName: apex.name,
-        assignedRank: 1,
-        status: "Escalated to Rank #1" as GrievanceStatus,
-        transferHistory: [
-          {
-            from: `${target.name} (Removed)`,
-            to: `${apex.name} (Rank #1)`,
-            note: "Automatically returned to Apex District Authority after subordinate department removal.",
-            at: new Date().toISOString(),
-          },
-          ...g.transferHistory,
-        ],
-      };
-    });
-    saveGrievances(reassigned);
+    setWorkflowError("");
+    try {
+      await api.delete(`/authorities/${id}`);
+      await Promise.all([fetchAuthorities(), fetchAdminGrievances()]);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setWorkflowError(detail || "Could not remove this authority.");
+    }
   };
 
   const handleResetDemo = () => {
-    resetSimulationStore();
     setInspectedId(null);
+    void refreshBackend();
   };
 
   const mapGrievances: MapGrievance[] = useMemo(
@@ -446,12 +474,12 @@ export default function AdminCommandWorkspace({
         g.status === "In Progress"
     ).length;
     const resolved = scopedGrievances.filter((g) => g.status === "Resolved").length;
-    const filtered = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID").length;
+    const review = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID").length;
     return [
       { status: "Escalated", value: escalated, fill: "var(--color-Escalated)" },
       { status: "Automated", value: automated, fill: "var(--color-Automated)" },
       { status: "Resolved", value: resolved, fill: "var(--color-Resolved)" },
-      { status: "Filtered", value: filtered, fill: "var(--color-Filtered)" },
+      { status: "Review", value: review, fill: "var(--color-Review)" },
     ].filter((d) => d.value > 0);
   }, [scopedGrievances]);
 
@@ -482,6 +510,11 @@ export default function AdminCommandWorkspace({
 
   return (
     <div className="flex flex-1 flex-col space-y-6 pb-10">
+      {workflowError && (
+        <div role="alert" className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]">
+          {workflowError}
+        </div>
+      )}
       {/* Role-Scoped Admin Command Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E4E7] pb-5">
         <div className="space-y-1.5">
@@ -511,10 +544,11 @@ export default function AdminCommandWorkspace({
         <button
           type="button"
           onClick={handleResetDemo}
+          disabled={refreshing}
           className="self-start lg:self-end inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] cursor-pointer shrink-0"
         >
           <RotateCcw size={14} />
-          Reset Simulation Data
+          {refreshing ? "Refreshing…" : "Refresh Live Data"}
         </button>
       </div>
 
@@ -634,7 +668,7 @@ export default function AdminCommandWorkspace({
                   { key: "TYPE_1_SENSITIVE", label: `Type 1 · Sensitive (${metrics.type1Count})` },
                   { key: "TYPE_2_AUTOMATED", label: `Type 2 · Automated (${metrics.type2Count})` },
                   ...(tierLevel === "DISTRICT"
-                    ? [{ key: "TYPE_3_INVALID" as const, label: `Type 3 · Filtered (${metrics.type3Count})` }]
+                    ? [{ key: "TYPE_3_INVALID" as const, label: `Type 3 · Manual Review (${metrics.type3Count})` }]
                     : []),
                 ] as const
               ).map((chip) => (
@@ -729,7 +763,9 @@ export default function AdminCommandWorkspace({
                     {/* Tier-Scoped Action Controls */}
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                       {/* Level 1 District can transfer to Tahsil OR directly to Local Bodies */}
-                      {tierLevel === "DISTRICT" && g.tier !== "TYPE_3_INVALID" && (
+                      {tierLevel === "DISTRICT" &&
+                        g.assignedAuthorityId === session?.authorityId &&
+                        g.status !== "Resolved" && (
                         <div className="flex items-center gap-1.5">
                           <ArrowRightLeft size={14} className="text-[#1D4ED8] shrink-0" />
                           <select
@@ -787,7 +823,11 @@ export default function AdminCommandWorkspace({
                         <button
                           type="button"
                           onClick={() =>
-                            setGrievanceSolvedState(g.id, g.status !== "Resolved")
+                            handleStatusChange(
+                              g.id,
+                              g.status === "Resolved" ? "In Progress" : "Resolved",
+                              g.resolutionNote
+                            )
                           }
                           className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
                             g.status === "Resolved"
@@ -1534,7 +1574,7 @@ export default function AdminCommandWorkspace({
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => toggleGrievanceChecklistItem(inspected.id, item.id)}
+                        onClick={() => handleChecklistToggle(inspected.id, item.id, !item.completed)}
                         className={`w-full flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
                           item.completed
                             ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#18181B]"
@@ -1568,13 +1608,11 @@ export default function AdminCommandWorkspace({
                     />
                     <button
                       type="button"
-                      onClick={() =>
-                        setGrievanceSolvedState(
-                          inspected.id,
-                          inspected.status !== "Resolved",
-                          resolutionNoteDraft.trim() || undefined
-                        )
-                      }
+                      onClick={() => handleStatusChange(
+                        inspected.id,
+                        inspected.status === "Resolved" ? "In Progress" : "Resolved",
+                        resolutionNoteDraft.trim() || undefined
+                      )}
                       className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold cursor-pointer ${
                         inspected.status === "Resolved"
                           ? "border border-[#D4D4D8] bg-white text-[#18181B] hover:bg-[#F4F4F5]"
@@ -1629,7 +1667,7 @@ export default function AdminCommandWorkspace({
                   <span className="font-mono font-bold text-[#047857]">{inspected.slaEta}</span>
                 </div>
 
-                {tierLevel !== "LOCAL_BODY" && inspected.tier !== "TYPE_3_INVALID" && (
+                {tierLevel !== "LOCAL_BODY" && inspected.assignedAuthorityId === session?.authorityId && inspected.status !== "Resolved" && (
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                     <label className="text-sm font-bold text-[#18181B] shrink-0">
                       {tierLevel === "DISTRICT"

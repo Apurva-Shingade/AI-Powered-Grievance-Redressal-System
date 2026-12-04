@@ -8,12 +8,12 @@ export type GrievanceTier =
   | "TYPE_3_INVALID";
 
 export type GrievanceStatus =
+  | "Pending"
   | "Escalated to Rank #1"
   | "Transferred"
   | "AI Auto-Dispatched"
   | "In Progress"
-  | "Resolved"
-  | "Filtered / Archived";
+  | "Resolved";
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
@@ -109,11 +109,12 @@ export interface TriageEvaluationResult {
 }
 
 export const STORAGE_KEYS = {
-  grievances: "samadhan_sim_grievances_v2",
-  authorities: "samadhan_sim_authorities_v2",
+  grievances: "samadhan_grievances_cache_v3",
+  authorities: "samadhan_authorities_cache_v3",
 } as const;
 
 export const STORE_EVENT = "samadhan_sim_updated";
+const EMPTY_GRIEVANCES: SimulatedGrievance[] = [];
 
 export const DISTRICT_LOCATIONS: LocationPreset[] = [
   {
@@ -634,16 +635,16 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
   {
     id: "GRV-2401",
     numericId: 2401,
-    title: "Filtered accidental input: 'asdf 1234 hello test check'",
+    title: "Manual review: 'asdf 1234 hello test check'",
     description: "asdf 1234 hello test check mic checking",
     tier: "TYPE_3_INVALID",
-    tierLabel: "Type 3 · Filtered / No-Action",
-    category: "Unconscious / Non-Actionable",
+    tierLabel: "Type 3 · Manual Review Required",
+    category: "Needs Manual Review",
     priority: "None",
-    status: "Filtered / Archived",
-    assignedAuthorityId: "none",
-    assignedAuthorityName: "AI Noise Filter (Archived)",
-    assignedRank: 0,
+    status: "Pending",
+    assignedAuthorityId: "auth-district-collector",
+    assignedAuthorityName: "District Collectorate Apex",
+    assignedRank: 1,
     transferHistory: [],
     ward: "Ward 14 — Vazirabad Central",
     landmark: "Near Vazirabad Main Chowk & Civic Dispensary",
@@ -653,10 +654,10 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Voice Dictation",
     language: "en",
     aiReasoning:
-      "Input lacks an identifiable civic issue, location defect, or actionable request ('test check', 'asdf 1234'). Filtered cleanly before entering any authority queue.",
-    confidence: 99.1,
-    actionPlan: "No administrative action required. Archived automatically.",
-    slaEta: "No Action Needed",
+      "Input could not be confidently classified and remains in the District queue for human review. No rejection or archive action was taken.",
+    confidence: 56.0,
+    actionPlan: "A District officer must review the report and decide the next action.",
+    slaEta: "6h Initial Review",
     createdAt: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
     slaDueAt: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
     checklist: [],
@@ -692,7 +693,7 @@ export const DEMO_PRESETS: {
   {
     id: "preset-invalid",
     label: "Test Invalid/Unconscious Case",
-    badge: "Type 3 · Filtered",
+    badge: "Type 3 · Manual Review",
     description: "asdfghjkl 12345 testing hello mic accidental pocket press",
     locationId: "loc-1",
     tierHint: "TYPE_3_INVALID",
@@ -706,7 +707,7 @@ function emitUpdate() {
 }
 
 let cachedGrievancesRaw: string | null = null;
-let cachedGrievancesData: SimulatedGrievance[] = SEED_GRIEVANCES;
+let cachedGrievancesData: SimulatedGrievance[] = [];
 
 let cachedAuthoritiesRaw: string | null = null;
 let cachedAuthoritiesData: AuthorityNode[] = DEFAULT_AUTHORITIES;
@@ -722,23 +723,23 @@ export function subscribeSimulationStore(onStoreChange: () => void): () => void 
 }
 
 export function getGrievancesSnapshot(): SimulatedGrievance[] {
-  if (typeof window === "undefined") return SEED_GRIEVANCES;
+  if (typeof window === "undefined") return EMPTY_GRIEVANCES;
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.grievances);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify(SEED_GRIEVANCES));
+      localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify([]));
       cachedGrievancesRaw = null;
-      cachedGrievancesData = SEED_GRIEVANCES;
-      return SEED_GRIEVANCES;
+      cachedGrievancesData = [];
+      return EMPTY_GRIEVANCES;
     }
     if (raw === cachedGrievancesRaw) return cachedGrievancesData;
     const parsed = JSON.parse(raw) as SimulatedGrievance[];
-    if (!Array.isArray(parsed)) return SEED_GRIEVANCES;
+    if (!Array.isArray(parsed)) return EMPTY_GRIEVANCES;
     cachedGrievancesRaw = raw;
     cachedGrievancesData = parsed;
     return cachedGrievancesData;
   } catch {
-    return SEED_GRIEVANCES;
+    return EMPTY_GRIEVANCES;
   }
 }
 
@@ -767,7 +768,7 @@ export function useGrievancesStore(): SimulatedGrievance[] {
   return useSyncExternalStore(
     subscribeSimulationStore,
     getGrievancesSnapshot,
-    () => SEED_GRIEVANCES
+    () => EMPTY_GRIEVANCES
   );
 }
 
@@ -819,18 +820,18 @@ export function saveAuthorities(list: AuthorityNode[]): AuthorityNode[] {
 }
 
 export function loadGrievances(): SimulatedGrievance[] {
-  if (typeof window === "undefined") return SEED_GRIEVANCES;
+  if (typeof window === "undefined") return [];
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.grievances);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify(SEED_GRIEVANCES));
-      return SEED_GRIEVANCES;
+      localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify([]));
+      return [];
     }
     const parsed = JSON.parse(raw) as SimulatedGrievance[];
-    if (!Array.isArray(parsed)) return SEED_GRIEVANCES;
+    if (!Array.isArray(parsed)) return [];
     return parsed;
   } catch {
-    return SEED_GRIEVANCES;
+    return [];
   }
 }
 
@@ -847,11 +848,11 @@ export function resetSimulationStore(): {
   authorities: AuthorityNode[];
 } {
   if (typeof window !== "undefined") {
-    localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify(SEED_GRIEVANCES));
+    localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify([]));
     localStorage.setItem(STORAGE_KEYS.authorities, JSON.stringify(DEFAULT_AUTHORITIES));
     emitUpdate();
   }
-  return { grievances: SEED_GRIEVANCES, authorities: DEFAULT_AUTHORITIES };
+  return { grievances: [], authorities: DEFAULT_AUTHORITIES };
 }
 
 export function classifyCitizenGrievance(
@@ -887,18 +888,18 @@ export function classifyCitizenGrievance(
   if (isGibberish) {
     return {
       tier: "TYPE_3_INVALID",
-      tierLabel: "Type 3 · Filtered / No-Action",
+      tierLabel: "Type 3 · Manual Review Required",
       category: "Unconscious / Invalid Submission",
       priority: "None",
-      status: "Filtered / Archived",
-      suggestedAuthorityId: "none",
+      status: "Pending",
+      suggestedAuthorityId: (authorities.find((a) => a.isApex) ?? authorities[0]).id,
       aiReasoning:
-        "AI Triage detected incomplete, accidental, or test phrasing without an actionable municipal defect. Filtered cleanly so District Authority bandwidth stays focused.",
+        "AI Triage could not reliably classify this submission. It remains Pending for District Authority review; no grievance is rejected or archived automatically.",
       confidence: 98.7,
       actionPlan:
-        "No field dispatch created. Resident can edit and resubmit if an actual issue occurred.",
+        "No automated field dispatch was created. A District officer must review the report and decide the next action.",
       slaEta: "No Action Required",
-      title: `Filtered notice: "${text.slice(0, 48)}${text.length > 48 ? "…" : ""}"`,
+      title: `Manual review: "${text.slice(0, 48)}${text.length > 48 ? "…" : ""}"`,
     };
   }
 
@@ -1029,80 +1030,6 @@ export function classifyCitizenGrievance(
     slaEta: `${targetAuthority.slaHours}h Automated SLA`,
     title: text.length > 74 ? `${text.slice(0, 74).trim()}…` : text,
   };
-}
-
-export function toggleGrievanceChecklistItem(
-  grievanceId: string,
-  itemId: string
-): SimulatedGrievance | null {
-  const list = loadGrievances();
-  let updatedItem: SimulatedGrievance | null = null;
-  const now = new Date().toISOString();
-
-  const next = list.map((g) => {
-    if (g.id !== grievanceId) return g;
-    const baseChecklist = getChecklistForGrievance(g);
-    const updatedChecklist = baseChecklist.map((item) =>
-      item.id === itemId
-        ? {
-            ...item,
-            completed: !item.completed,
-            completedAt: !item.completed ? now : undefined,
-          }
-        : item
-    );
-    const allCompleted =
-      updatedChecklist.length > 0 && updatedChecklist.every((item) => item.completed);
-    updatedItem = {
-      ...g,
-      checklist: updatedChecklist,
-      solvedByLocalBody: allCompleted ? true : g.solvedByLocalBody,
-      status: allCompleted
-        ? "Resolved"
-        : g.status === "Resolved"
-        ? "In Progress"
-        : g.status,
-      resolvedAt: allCompleted ? g.resolvedAt ?? now : undefined,
-    };
-    return updatedItem;
-  });
-
-  saveGrievances(next);
-  return updatedItem;
-}
-
-export function setGrievanceSolvedState(
-  grievanceId: string,
-  solved: boolean,
-  note?: string
-): SimulatedGrievance | null {
-  const list = loadGrievances();
-  let updatedItem: SimulatedGrievance | null = null;
-  const now = new Date().toISOString();
-
-  const next = list.map((g) => {
-    if (g.id !== grievanceId) return g;
-    const baseChecklist = getChecklistForGrievance(g);
-    const updatedChecklist = solved
-      ? baseChecklist.map((item) => ({
-          ...item,
-          completed: true,
-          completedAt: item.completedAt ?? now,
-        }))
-      : baseChecklist;
-    updatedItem = {
-      ...g,
-      solvedByLocalBody: solved,
-      status: solved ? "Resolved" : "In Progress",
-      resolvedAt: solved ? now : undefined,
-      resolutionNote: note !== undefined ? note : g.resolutionNote,
-      checklist: updatedChecklist,
-    };
-    return updatedItem;
-  });
-
-  saveGrievances(next);
-  return updatedItem;
 }
 
 export function formatCivicDate(iso?: string): string {

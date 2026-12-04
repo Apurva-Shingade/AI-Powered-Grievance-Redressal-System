@@ -28,7 +28,7 @@ const FILTER_TABS: { key: "ALL" | GrievanceTier; label: string }[] = [
   { key: "ALL", label: "All Records" },
   { key: "TYPE_1_SENSITIVE", label: "Type 1 · Sensitive (Rank #1)" },
   { key: "TYPE_2_AUTOMATED", label: "Type 2 · AI Auto-Dispatched" },
-  { key: "TYPE_3_INVALID", label: "Type 3 · Filtered Notice" },
+  { key: "TYPE_3_INVALID", label: "Type 3 · District Manual Review" },
 ];
 
 export default function CitizenPortalWorkspace() {
@@ -183,12 +183,12 @@ export default function CitizenPortalWorkspace() {
 
           <div className="p-5">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
-              Type 3 · Filtered
+              Type 3 · Manual Review
             </span>
             <div className="font-mono text-3xl font-extrabold text-[#B45309] mt-1 tabular-nums">
               <CountUp to={counts.type3} duration={0.8} />
             </div>
-            <p className="text-sm text-[#52525B] mt-1">Archived noise / accidental</p>
+            <p className="text-sm text-[#52525B] mt-1">Pending District assessment</p>
           </div>
         </div>
 

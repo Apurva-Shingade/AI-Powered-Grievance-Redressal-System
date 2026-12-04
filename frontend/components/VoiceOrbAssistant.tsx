@@ -4,14 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Orb, type OrbState, type OrbThemeName } from "orb-ui";
 import { Microphone, MicrophoneSlash, SpeakerHigh, Sparkle } from "@phosphor-icons/react";
 import { useLanguage, type Locale } from "@/components/LanguageContext";
-import {
-  classifyCitizenGrievance,
-  DISTRICT_LOCATIONS,
-  loadAuthorities,
-} from "@/lib/grievance-store";
+import api from "@/lib/api";
 
 interface VoiceOrbAssistantProps {
-  onTranscriptCaptured: (transcript: string, suggestedLocId?: string) => void;
+  onTranscriptCaptured: (transcript: string) => void;
 }
 
 interface SpeechRecognitionAlt {
@@ -38,21 +34,18 @@ interface SpeechWindow {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 }
 
-const VOICE_SAMPLES: Record<Locale, { label: string; text: string; locId: string }> = {
+const VOICE_SAMPLES: Record<Locale, { label: string; text: string }> = {
   en: {
     label: "English Sample",
     text: "Drinking water pipeline near Vazirabad Main Chowk is leaking sewage contamination since morning.",
-    locId: "loc-1",
   },
   hi: {
     label: "हिंदी नमूना",
     text: "सिविल अस्पताल रोड पर पिछले दो दिनों से कचरा और पानी की पाइपलाइन लीकेज की गंभीर समस्या है।",
-    locId: "loc-2",
   },
   mr: {
     label: "मराठी नमुना",
     text: "वजिराबाद चौकाजवळ पिण्याच्या पाण्याच्या पाइपलाइनमधून दुर्गंधीयुक्त पाणी गळती होत आहे.",
-    locId: "loc-1",
   },
 };
 
@@ -61,26 +54,26 @@ const REPLY_BY_LOCALE: Record<
   {
     listening: string;
     thinking: string;
-    buildReply: (category: string, ward: string) => string;
+    buildReply: (category: string) => string;
   }
 > = {
   en: {
     listening: "Listening in English. Describe your civic issue and area clearly.",
-    thinking: "Analyzing your grievance and matching municipal ward...",
-    buildReply: (category, ward) =>
-      `Got it. I detected ${category} for ${ward}. Review the draft below and run triage to submit.`,
+    thinking: "Analyzing your grievance...",
+    buildReply: (category) =>
+      `Got it. I detected ${category}. Review the draft below and capture your current location before triage.`,
   },
   hi: {
     listening: "हिंदी में सुन रहे हैं। कृपया अपनी समस्या और स्थान स्पष्ट बताएं।",
-    thinking: "आपकी शिकायत का विश्लेषण और वार्ड मिलान हो रहा है...",
-    buildReply: (category, ward) =>
-      `धन्यवाद। आपकी शिकायत ${category} (${ward}) में दर्ज करने के लिए नीचे तैयार है।`,
+    thinking: "आपकी शिकायत का विश्लेषण हो रहा है...",
+    buildReply: (category) =>
+      `धन्यवाद। आपकी शिकायत ${category} के रूप में पहचानी गई है। आगे बढ़ने से पहले नीचे अपना वर्तमान स्थान दर्ज करें।`,
   },
   mr: {
     listening: "मराठीत ऐकत आहोत. कृपया तुमची तक्रार आणि परिसर स्पष्ट सांगा.",
-    thinking: "तुमच्या तक्रारीचे विश्लेषण आणि प्रभाग निश्चित करत आहोत...",
-    buildReply: (category, ward) =>
-      `धन्यवाद. तुमची तक्रार ${category} (${ward}) साठी खालील फॉर्ममध्ये भरली आहे.`,
+    thinking: "तुमच्या तक्रारीचे विश्लेषण करत आहोत...",
+    buildReply: (category) =>
+      `धन्यवाद. तुमची तक्रार ${category} म्हणून ओळखली आहे. पुढे जाण्यापूर्वी खाली तुमचे सध्याचे स्थान नोंदवा.`,
   },
 };
 
@@ -184,7 +177,7 @@ export default function VoiceOrbAssistant({
   );
 
   const finalizeCapturedText = useCallback(
-    (rawText: string, explicitLocId?: string) => {
+    (rawText: string) => {
       const clean = rawText.trim();
       if (!clean) {
         setOrbState("idle");
@@ -195,27 +188,14 @@ export default function VoiceOrbAssistant({
       setAssistantNote(REPLY_BY_LOCALE[locale].thinking);
 
       window.setTimeout(() => {
-        const authorities = loadAuthorities();
-        const evalResult = classifyCitizenGrievance(clean, authorities);
-        const lower = clean.toLowerCase();
-        const detectedLoc =
-          (explicitLocId ? DISTRICT_LOCATIONS.find((l) => l.id === explicitLocId) : null) ??
-          DISTRICT_LOCATIONS.find(
-            (l) =>
-              lower.includes("vazirabad") || lower.includes("वजिराबाद")
-                ? l.id === "loc-1"
-                : lower.includes("hospital") || lower.includes("अस्पताल")
-                ? l.id === "loc-2"
-                : lower.includes("midc")
-                ? l.id === "loc-3"
-                : false
-          ) ??
-          DISTRICT_LOCATIONS[0];
-
-        onTranscriptCaptured(clean, detectedLoc.id);
-        speakResponse(
-          REPLY_BY_LOCALE[locale].buildReply(evalResult.category, detectedLoc.ward)
-        );
+        onTranscriptCaptured(clean);
+        api.post("/ai/classify", { text: clean })
+          .then(({ data }) => {
+            speakResponse(REPLY_BY_LOCALE[locale].buildReply(data.category || "Civic issue"));
+          })
+          .catch(() => {
+            speakResponse("Transcript captured. Review the details below and retry triage when the server is available.");
+          });
       }, 450);
     },
     [locale, onTranscriptCaptured, speakResponse]
@@ -275,7 +255,7 @@ export default function VoiceOrbAssistant({
         const sample = VOICE_SAMPLES[locale];
         transcriptRef.current = sample.text;
         setTranscript(sample.text);
-        finalizeCapturedText(sample.text, sample.locId);
+        finalizeCapturedText(sample.text);
       }, 1400);
       return;
     }
@@ -320,7 +300,7 @@ export default function VoiceOrbAssistant({
     setInputVolume(0.58);
     window.setTimeout(() => {
       setInputVolume(0);
-      finalizeCapturedText(sample.text, sample.locId);
+      finalizeCapturedText(sample.text);
     }, 650);
   };
 

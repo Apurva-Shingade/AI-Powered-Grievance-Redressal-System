@@ -1,80 +1,86 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+
+from app.auth.dependencies import get_current_user
+from app.auth.schemas import TokenResponse, UserLogin, UserRegister, UserResponse
+from app.auth.utils import create_access_token, hash_password, verify_password
 from app.db.connection import get_db
-from app.db.models import User, UserRole
-from app.auth.schemas import UserRegister, UserLogin, TokenResponse
-from app.auth.utils import hash_password, verify_password, create_access_token
+from app.db.models import Authority, User, UserAuthority, UserRole
+
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.get("/ping")
-def ping_test():
-    print("/auth router is working fine")
-    return {"message": "Auth route working fine!"}
-
-
-#Register New Citizen
-@router.post("/register", response_model=TokenResponse)
-def register_user(data: UserRegister, db: Session = Depends(get_db)):
-    """Register a new citizen user"""
-    print("Register request received:", data.dict())
-
-    # Check if email already exists
-    existing_user = db.query(User).filter(User.email == data.email).first()
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
-
-    #Hash password
-    hashed_pw = hash_password(data.password)
-
-    #Create new user with role = user
-    new_user = User(
-        name=data.name,
-        email=data.email,
-        password_hash=hashed_pw,
-        role=UserRole.user,
+def _user_payload(user: User, db: Session) -> dict:
+    authority = None
+    assignment = db.query(UserAuthority).filter(UserAuthority.user_id == user.id).first()
+    authority_id = assignment.authority_id if assignment else (
+        "auth-district-collector" if user.role == UserRole.admin else None
     )
+    if authority_id:
+        authority = db.query(Authority).filter(Authority.id == authority_id).first()
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "role": user.role.value,
+        "authority": {
+            "id": authority.id,
+            "rank": authority.rank,
+            "tier_level": authority.tier_level,
+            "name": authority.name,
+            "head_title": authority.head_title,
+        } if authority else None,
+    }
 
-    #Save to DB with error handling
+
+def _token_for(user: User, db: Session) -> dict:
+    token = create_access_token({"sub": user.email, "role": user.role.value})
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _user_payload(user, db),
+    }
+
+
+@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+def register_user(data: UserRegister, db: Session = Depends(get_db)):
+    if db.query(User.id).filter(User.email == data.email).first():
+        raise HTTPException(status_code=409, detail="Email already registered")
+
     try:
-        db.add(new_user)
+        user = User(
+            name=data.name,
+            email=data.email,
+            password_hash=hash_password(data.password),
+            role=UserRole.user,
+        )
+        db.add(user)
         db.commit()
-        db.refresh(new_user)
-        print(f"User created successfully: {new_user.email}")
-    except Exception as e:
+        db.refresh(user)
+    except IntegrityError:
         db.rollback()
-        print(f"Database error: {e}")
-        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+        raise HTTPException(status_code=409, detail="Email already registered")
+    except (SQLAlchemyError, ValueError):
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Could not create account")
 
-    # Generate JWT token
-    token = create_access_token({
-        "sub": new_user.email,
-        "role": new_user.role.value
-    })
-
-    return {"access_token": token, "token_type": "bearer"}
+    return _token_for(user, db)
 
 
-#Login User or Admin
 @router.post("/login", response_model=TokenResponse)
 def login_user(data: UserLogin, db: Session = Depends(get_db)):
-    """Login for both users and admin"""
-    print("Login attempt for:", data.email)
-
     user = db.query(User).filter(User.email == data.email).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not user or not verify_password(data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return _token_for(user, db)
 
-    if not verify_password(data.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
 
-    print(f"Login successful for {user.email} (role: {user.role.value})")
-
-    # Generate JWT token
-    token = create_access_token({
-        "sub": user.email,
-        "role": user.role.value
-    })
-
-    return {"access_token": token, "token_type": "bearer"}
+@router.get("/me", response_model=UserResponse)
+def get_profile(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _user_payload(current_user, db)

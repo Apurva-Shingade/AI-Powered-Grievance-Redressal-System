@@ -8,7 +8,7 @@ def detect_hotspots(db: Session = None, min_complaints: int = 2):
     if db is not None:
         try:
             rows = db.execute(
-                text("SELECT latitude, longitude, category, location FROM grievances")
+                text("SELECT latitude, longitude, category, region FROM grievances")
             ).fetchall()
         except Exception:
             rows = []
@@ -17,10 +17,15 @@ def detect_hotspots(db: Session = None, min_complaints: int = 2):
 
     for lat, lng, category, location in rows:
         # Group nearby coordinates (~1.1 km grid) or fallback to location text
-        if lat is not None and lng is not None:
-            key = (round(float(lat), 2), round(float(lng), 2))
-            clusters[key]["lat"] = float(lat)
-            clusters[key]["lng"] = float(lng)
+        try:
+            latitude = float(lat) if lat is not None else None
+            longitude = float(lng) if lng is not None else None
+        except (TypeError, ValueError):
+            latitude = longitude = None
+        if latitude is not None and longitude is not None:
+            key = (round(latitude, 2), round(longitude, 2))
+            clusters[key]["lat"] = latitude
+            clusters[key]["lng"] = longitude
         else:
             key = (location or "General Ward").strip().lower()
 

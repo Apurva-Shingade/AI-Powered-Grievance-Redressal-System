@@ -70,7 +70,7 @@ export default function OfficerKpiGrid({
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
-              Type 3 · Filtered Logs
+              Type 3 · Manual Review Queue
             </span>
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]">
               <Filter size={16} />

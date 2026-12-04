@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -21,8 +21,8 @@ import RotatingText from "@/components/RotatingText";
 import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
 import { useAuthSession } from "@/lib/auth-session";
+import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance } from "@/lib/grievance-api";
 import {
-  saveGrievances,
   useGrievancesStore,
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
@@ -41,9 +41,18 @@ export default function CitizenDashboardWorkspace() {
   const grievances = useGrievancesStore();
   const [statusTab, setStatusTab] = useState<StatusTab>("PENDING");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [dashboardError, setDashboardError] = useState("");
+
+  useEffect(() => {
+    if (!session || session.role !== "user") return;
+    fetchMyGrievances().catch((requestError) => {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setDashboardError(detail || "Could not load your grievances from the server.");
+    });
+  }, [session?.token, session?.role]);
 
   const isPendingTicket = (g: SimulatedGrievance) =>
-    g.status !== "Resolved" && g.status !== "Filtered / Archived";
+    g.status !== "Resolved";
 
   const counts = useMemo(
     () => ({
@@ -104,17 +113,17 @@ export default function CitizenDashboardWorkspace() {
     return "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]";
   };
 
-  const handleDisputeReopen = (grievanceId: string) => {
-    const updated = grievances.map((g) =>
-      g.id === grievanceId
-        ? {
-            ...g,
-            status: "Escalated to Rank #1" as const,
-            slaEta: "24h Priority Re-Audit",
-          }
-        : g
-    );
-    saveGrievances(updated);
+  const handleDisputeReopen = async (grievanceId: string) => {
+    const grievance = grievances.find((item) => item.id === grievanceId);
+    if (!grievance) return;
+    setDashboardError("");
+    try {
+      const updated = await reopenGrievance(grievance.numericId);
+      replaceCachedGrievance(updated);
+    } catch (requestError) {
+      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setDashboardError(detail || "Could not reopen this grievance. Please try again.");
+    }
   };
 
   return (
@@ -125,6 +134,11 @@ export default function CitizenDashboardWorkspace() {
         pageTitle="Sign in to view your pending grievances"
         pageSubtitle="Access your Citizen Dashboard to check pending resolution statuses, assigned department ranks, and SLA updates."
       >
+        {dashboardError && (
+          <div role="alert" className="mx-auto max-w-7xl px-4 pt-4 text-sm font-semibold text-[#B91C1C]">
+            {dashboardError}
+          </div>
+        )}
         <section className="relative border-b border-[#E4E4E7] bg-white overflow-hidden">
           <div className="pointer-events-none absolute inset-0 opacity-45">
             <DotGrid

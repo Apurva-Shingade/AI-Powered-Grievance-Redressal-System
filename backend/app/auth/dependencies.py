@@ -3,7 +3,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
 from sqlalchemy.orm import Session
 from app.db.connection import get_db
-from app.db.models import User
+from app.db.models import Authority, User, UserAuthority
 from app.auth.utils import SECRET_KEY, ALGORITHM
 
 # Define how we extract token from request headers
@@ -43,3 +43,19 @@ def require_admin(current_user: User = Depends(get_current_user)):
             detail="Admin access required"
         )
     return current_user
+
+
+def get_admin_authority(db: Session, admin: User) -> Authority:
+    assignment = db.query(UserAuthority).filter(UserAuthority.user_id == admin.id).first()
+    authority_id = assignment.authority_id if assignment else "auth-district-collector"
+    authority = db.query(Authority).filter(Authority.id == authority_id).first()
+    if not authority or not authority.active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin authority is unavailable")
+    return authority
+
+
+def require_district_admin(db: Session, admin: User) -> Authority:
+    authority = get_admin_authority(db, admin)
+    if authority.tier_level != "DISTRICT":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="District authority access required")
+    return authority
