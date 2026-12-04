@@ -12,55 +12,35 @@ import { cn } from "@/lib/utils";
 const Skiper52 = () => {
   const images = [
     {
-      src: "/images/x.com/13.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
+      src: "/pexels-dibakar-roy-2432543-26202097.jpg",
+      alt: "Drainage & road response",
+      code: "# 01",
     },
     {
-      src: "/images/x.com/32.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
+      src: "/pexels-tomfisk-5526877.jpg",
+      alt: "Water pollution audit",
+      code: "# 02",
     },
     {
-      src: "/images/x.com/20.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
+      src: "/pexels-francesco-ungaro-9953451.jpg",
+      alt: "Streetlight repair",
+      code: "# 03",
     },
     {
-      src: "/images/x.com/21.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
+      src: "/pexels-sametcolakoglu-12894972.jpg",
+      alt: "Transit bottleneck audit",
+      code: "# 04",
     },
     {
-      src: "/images/x.com/19.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
-    },
-    {
-      src: "/images/x.com/1.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
-    },
-    {
-      src: "/images/x.com/2.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
-    },
-    {
-      src: "/images/x.com/3.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
-    },
-    {
-      src: "/images/x.com/4.jpeg",
-      alt: "Illustrations by my fav AarzooAly",
-      code: "# 23",
+      src: "/pexels-tieugiang007-35298887.jpg",
+      alt: "Emissions monitoring",
+      code: "# 05",
     },
   ];
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-hidden bg-[#f5f4f3]">
-      <HoverExpand_001 className="" images={images} />{" "}
+    <div className="flex h-full w-full items-center justify-center overflow-hidden bg-[#F8FAFC]">
+      <HoverExpand_001 images={images} />
     </div>
   );
 };
@@ -74,89 +54,62 @@ const HoverExpand_001 = ({
   images: { src: string; alt: string; code: string }[];
   className?: string;
 }) => {
-  const [activeImage, setActiveImage] = useState<number | null>(1);
+  const [activeImage, setActiveImage] = useState<number>(0);
 
   return (
     <motion.div
-      initial={{ opacity: 0, translateY: 20 }}
+      initial={{ opacity: 0, translateY: 16 }}
       animate={{ opacity: 1, translateY: 0 }}
       transition={{
-        duration: 0.3,
-        delay: 0.5,
+        duration: 0.35,
+        delay: 0.15,
       }}
-      className={cn("relative w-full max-w-6xl px-5", className)}
+      className={cn("relative w-full", className)}
     >
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.3 }}
-        className="w-full"
-      >
-        <div className="flex w-full items-center justify-center gap-1">
-          {images.map((image, index) => (
+      <div className="flex w-full items-stretch justify-center gap-2 sm:gap-2.5 h-64 sm:h-80">
+        {images.map((image, index) => {
+          const isActive = activeImage === index;
+          return (
             <motion.div
               key={index}
-              className="relative cursor-pointer overflow-hidden rounded-3xl"
-              initial={{ width: "2.5rem", height: "20rem" }}
-              animate={{
-                width: activeImage === index ? "24rem" : "5rem",
-                height: activeImage === index ? "24rem" : "24rem",
+              layout
+              className="relative cursor-pointer overflow-hidden rounded-lg border border-[#E4E4E7] min-w-0"
+              style={{
+                flexGrow: isActive ? 4.5 : 1,
+                flexBasis: 0,
               }}
-              transition={{ duration: 0.3, ease: "easeInOut" }}
+              transition={{ duration: 0.35, ease: "easeInOut" }}
               onClick={() => setActiveImage(index)}
               onHoverStart={() => setActiveImage(index)}
             >
+              <img
+                src={image.src}
+                className="h-full w-full object-cover"
+                alt={image.alt}
+              />
               <AnimatePresence>
-                {activeImage === index && (
+                {isActive && (
                   <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="absolute h-full w-full bg-gradient-to-t from-black/40 to-transparent"
-                  />
-                )}
-              </AnimatePresence>
-              <AnimatePresence>
-                {activeImage === index && (
-                  <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="absolute flex h-full w-full flex-col items-end justify-end p-4"
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 8 }}
+                    className="absolute inset-x-0 bottom-0 bg-[#18181B] px-4 py-3 flex flex-col justify-end"
                   >
-                    <p className="text-left text-xs text-white/50">
+                    <p className="caption-4 font-mono uppercase tracking-wider text-[#93C5FD]">
                       {image.code}
+                    </p>
+                    <p className="title-3 text-white mt-1 line-clamp-1">
+                      {image.alt}
                     </p>
                   </motion.div>
                 )}
               </AnimatePresence>
-              <img
-                src={image.src}
-                className="size-full object-cover"
-                alt={image.alt}
-              />
             </motion.div>
-          ))}
-        </div>
-      </motion.div>
+          );
+        })}
+      </div>
     </motion.div>
   );
 };
 
 export { HoverExpand_001 };
-
-/**
- * Skiper 52 HoverExpand_001 — React + Framer Motion
- * Illustrations by AarzooAly - https://x.com/AarzooAly
- *
- * License & Usage:
- * - Free to use and modify in both personal and commercial projects.
- * - Attribution to Skiper UI is required when using the free version.
- * - No attribution required with Skiper UI Pro.
- *
- * Feedback and contributions are welcome.
- *
- * Author: @gurvinder-singh02
- * Website: https://gxuri.me
- * Twitter: https://x.com/gxuri__
- */

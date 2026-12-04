@@ -23,19 +23,19 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-rose-700">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
               Type 1 · Escalations
             </span>
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-600 border border-rose-200">
-              <ShieldAlert size={15} />
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]">
+              <ShieldAlert size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-slate-900 tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
               <CountUp to={type1Count} duration={0.9} />
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              District Authority Rank #1 priority queue
+            <p className="text-sm text-[#52525B] mt-1">
+              District Authority Rank #1 queue
             </p>
           </div>
         </div>
@@ -46,19 +46,19 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-indigo-700">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#047857]">
               Type 2 · AI Handled
             </span>
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 border border-indigo-200">
-              <Bot size={15} />
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+              <Bot size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-slate-900 tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
               <CountUp to={type2Count} duration={0.9} />
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Self-automated local field work orders
+            <p className="text-sm text-[#52525B] mt-1">
+              Self-automated local work orders
             </p>
           </div>
         </div>
@@ -69,19 +69,19 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-amber-700">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
               Type 3 · Filtered Logs
             </span>
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600 border border-amber-200">
-              <Filter size={15} />
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]">
+              <Filter size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-slate-900 tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
               <CountUp to={type3Count} duration={0.9} />
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Unconscious / accidental inputs archived
+            <p className="text-sm text-[#52525B] mt-1">
+              Unconscious / accidental inputs
             </p>
           </div>
         </div>
@@ -92,19 +92,19 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
               SLA Compliance
             </span>
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200">
-              <CheckCircle2 size={15} />
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+              <CheckCircle2 size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-emerald-700 tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
               <CountUp to={slaCompliancePct} suffix="%" duration={1} />
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              District & subordinate on-time resolution
+            <p className="text-sm text-[#52525B] mt-1">
+              District & subordinate on-time rate
             </p>
           </div>
         </div>
@@ -116,11 +116,11 @@ export default function OfficerKpiGrid({
     <MagicBento
       items={items}
       columns={4}
-      rowHeight={148}
+      rowHeight={156}
       gap={14}
-      radius={16}
+      radius={8}
       theme="light"
-      glowColor="#4F46E5"
+      glowColor="#1D4ED8"
       enableBorderGlow
       enableSpotlight
       enableStars={false}

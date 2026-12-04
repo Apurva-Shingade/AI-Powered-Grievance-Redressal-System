@@ -1,16 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Map as MapIcon,
   BarChart3,
   Home,
-  Users,
   ChevronsUpDown,
   ShieldCheck,
   Crown,
+  Building2,
+  MapPin,
+  LogOut,
 } from "lucide-react";
 import {
   Sidebar,
@@ -37,45 +39,68 @@ import {
 import { clearAdminSession, type AdminSession } from "@/lib/admin-auth";
 
 const itemClass =
-  "text-slate-600 rounded-xl hover:bg-indigo-50/80 hover:text-indigo-700 data-active:bg-white data-active:font-semibold data-active:text-indigo-700 data-active:border data-active:border-indigo-200/80 data-active:shadow-2xs [&>svg]:text-slate-500 data-active:[&>svg:first-child]:text-indigo-600";
+  "text-[14px] text-[#52525B] rounded-md hover:bg-white hover:text-[#18181B] data-active:bg-white data-active:font-bold data-active:text-[#1D4ED8] data-active:border data-active:border-[#E4E4E7] [&>svg]:text-[#52525B] data-active:[&>svg:first-child]:text-[#1D4ED8]";
 
 const railPadding = "group-data-[collapsible=icon]:px-1";
 
-const COMMAND_ITEMS = [
-  { title: "Authority Command", url: "/admin", icon: LayoutDashboard },
-  { title: "Spatial Hotspot Map", url: "/admin/map", icon: MapIcon },
-  { title: "Demand Forecasting", url: "/admin/analytics", icon: BarChart3 },
-];
-
-const PORTAL_ITEMS = [
-  { title: "Citizen Portal", url: "/user", icon: Users },
-  { title: "Public Landing", url: "/", icon: Home },
-];
-
-export default function AdminSidebar({ session }: { session: AdminSession | null }) {
+export default function AdminSidebar({ session }: { session: AdminSession }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { setOpenMobile } = useSidebar();
 
+  const commandItems = [
+    {
+      title:
+        session.level === "DISTRICT"
+          ? "Apex Command Queue"
+          : session.level === "TAHSIL"
+          ? "Tahsil Dispatch Queue"
+          : "Assigned Checklist",
+      url: "/admin",
+      icon: LayoutDashboard,
+    },
+    { title: "Spatial Hotspot Map", url: "/admin/map", icon: MapIcon },
+    ...(session.level !== "LOCAL_BODY"
+      ? [{ title: "Demand Forecasting", url: "/admin/analytics", icon: BarChart3 }]
+      : []),
+  ];
+
+  const TierIcon =
+    session.level === "DISTRICT" ? Crown : session.level === "TAHSIL" ? MapPin : Building2;
+
+  const tierIconClass =
+    session.level === "DISTRICT"
+      ? "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
+      : session.level === "TAHSIL"
+      ? "bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]"
+      : "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]";
+
+  const handleSwitchOrLogout = () => {
+    clearAdminSession();
+    setOpenMobile(false);
+    router.push("/auth/login/admin");
+  };
+
   return (
-    <Sidebar collapsible="icon" variant="inset" className="bg-white/80 backdrop-blur-xl border-r border-slate-200/80">
+    <Sidebar collapsible="icon" variant="inset" className="bg-[#F4F4F5]">
       <SidebarHeader className={railPadding}>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
               size="lg"
               render={<Link href="/admin" />}
-              tooltip="SamadhanAI Officer Command"
-              className="rounded-xl"
+              tooltip={`SamadhanAI · ${session.bodyName}`}
+              className="rounded-md"
             >
-              <div className="flex aspect-square size-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-cyan-500 text-white font-mono text-xs font-bold shrink-0 shadow-xs">
+              <div className="flex aspect-square size-9 items-center justify-center rounded-md bg-[#18181B] text-white font-mono text-sm font-bold shrink-0">
                 S
               </div>
-              <div className="grid flex-1 text-left text-sm leading-tight">
-                <span className="truncate font-extrabold bg-gradient-to-r from-indigo-600 to-violet-600 bg-clip-text text-transparent">
+              <div className="grid flex-1 text-left leading-tight">
+                <span className="truncate text-base font-extrabold text-[#18181B]">
                   SamadhanAI
                 </span>
-                <span className="truncate font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  District Authority
+                <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
+                  {session.levelLabel}
                 </span>
               </div>
             </SidebarMenuButton>
@@ -85,11 +110,11 @@ export default function AdminSidebar({ session }: { session: AdminSession | null
 
       <SidebarContent className="overflow-x-hidden">
         <SidebarGroup className={railPadding}>
-          <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Command Views
+          <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none font-mono text-[11px] font-bold uppercase tracking-wider text-[#52525B]">
+            Admin Command
           </SidebarGroupLabel>
           <SidebarMenu className="gap-1">
-            {COMMAND_ITEMS.map((item) => {
+            {commandItems.map((item) => {
               const Icon = item.icon;
               const active =
                 item.url === "/admin"
@@ -114,28 +139,32 @@ export default function AdminSidebar({ session }: { session: AdminSession | null
         </SidebarGroup>
 
         <SidebarGroup className={railPadding}>
-          <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Navigation
+          <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none font-mono text-[11px] font-bold uppercase tracking-wider text-[#52525B]">
+            System
           </SidebarGroupLabel>
           <SidebarMenu className="gap-1">
-            {PORTAL_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = pathname === item.url;
-              return (
-                <SidebarMenuItem key={item.url}>
-                  <SidebarMenuButton
-                    render={<Link href={item.url} aria-current={active ? "page" : undefined} />}
-                    tooltip={item.title}
-                    isActive={active}
-                    className={itemClass}
-                    onClick={() => setOpenMobile(false)}
-                  >
-                    <Icon />
-                    <span>{item.title}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              );
-            })}
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={<Link href="/" aria-current={pathname === "/" ? "page" : undefined} />}
+                tooltip="Public Overview"
+                isActive={pathname === "/"}
+                className={itemClass}
+                onClick={() => setOpenMobile(false)}
+              >
+                <Home />
+                <span>Public Overview</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={handleSwitchOrLogout}
+                tooltip="Switch Admin Body"
+                className={itemClass}
+              >
+                <LogOut />
+                <span>Switch Authority Body</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
@@ -148,35 +177,36 @@ export default function AdminSidebar({ session }: { session: AdminSession | null
                 render={
                   <SidebarMenuButton
                     size="lg"
-                    className="rounded-xl data-open:bg-indigo-50"
-                    tooltip={session?.subject ?? "District Collector"}
+                    className="rounded-md data-open:bg-white"
+                    tooltip={session.bodyName}
                   />
                 }
               >
-                <div className="flex aspect-square size-8 items-center justify-center rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-xs font-bold shrink-0">
-                  <Crown className="size-4" />
+                <div
+                  className={`flex aspect-square size-8 items-center justify-center rounded-md border shrink-0 ${tierIconClass}`}
+                >
+                  <TierIcon className="size-4" />
                 </div>
                 <div className="grid flex-1 text-left text-xs leading-tight">
-                  <span className="truncate font-bold text-slate-900">
-                    District Collector
+                  <span className="truncate text-sm font-bold text-[#18181B]">
+                    {session.bodyName}
                   </span>
-                  <span className="truncate font-mono text-[11px] text-slate-500">
-                    Rank #1 Apex Access
+                  <span className="truncate font-mono text-xs text-[#52525B]">
+                    @{session.username}
                   </span>
                 </div>
-                <ChevronsUpDown className="ml-auto size-4 text-slate-400" />
+                <ChevronsUpDown className="ml-auto size-4 text-[#52525B]" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="w-60 rounded-xl" side="right" align="end" sideOffset={8}>
+              <DropdownMenuContent className="w-72 rounded-lg" side="right" align="end" sideOffset={8}>
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="font-normal">
-                    <div className="flex items-center gap-2 text-xs">
-                      <ShieldCheck className="size-4 text-indigo-600" />
+                    <div className="flex items-start gap-2.5 text-sm">
+                      <ShieldCheck className="size-4 text-[#1D4ED8] mt-0.5 shrink-0" />
                       <div className="min-w-0">
-                        <p className="font-bold text-slate-900 truncate">
-                          District Authority (Rank #1)
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-500 truncate">
-                          {session?.subject ?? "collector.apex@district.gov.in"}
+                        <p className="font-bold text-[#18181B] truncate">{session.bodyName}</p>
+                        <p className="text-xs text-[#52525B] truncate">{session.roleTitle}</p>
+                        <p className="font-mono text-xs text-[#1D4ED8] truncate mt-0.5">
+                          {session.levelLabel} • @{session.username}
                         </p>
                       </div>
                     </div>
@@ -184,17 +214,17 @@ export default function AdminSidebar({ session }: { session: AdminSession | null
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  render={<Link href="/user" />}
-                  className="cursor-pointer"
+                  onClick={handleSwitchOrLogout}
+                  className="cursor-pointer text-[#B91C1C]"
                 >
-                  Switch to Citizen Portal
+                  Sign Out / Switch Officer Account
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   render={<Link href="/" />}
                   onClick={() => clearAdminSession()}
-                  className="cursor-pointer text-rose-700"
+                  className="cursor-pointer"
                 >
-                  Return to Landing Page
+                  Return to Public Overview
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>

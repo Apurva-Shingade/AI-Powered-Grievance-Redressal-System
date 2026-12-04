@@ -1,24 +1,29 @@
 import type { Metadata } from "next";
-import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { LanguageProvider } from "@/components/LanguageContext";
 
-const jakarta = Plus_Jakarta_Sans({
-  variable: "--font-jakarta",
+const geistSans = Geist({
+  variable: "--font-geist-sans",
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-jetbrains",
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
 });
 
 export const metadata: Metadata = {
-  title: "SamadhanAI — AI-Powered Public Grievance Redressal & Authority Command",
+  title: "SamadhanAI — Civic Grievance Redressal & District Authority Command",
   description:
-    "3-tier AI civic grievance triage, citizen intake portal, and District Authority rank hierarchy command center.",
+    "Public grievance intake, three tier AI routing, Rank 1 District Authority evaluation, and transparent neighborhood resolution.",
+  openGraph: {
+    title: "SamadhanAI — Civic Grievance Redressal & District Authority Command",
+    description:
+      "Speak or write in English, Hindi, or Marathi. Route critical civic hazards straight to Rank 1 authorities and automate routine municipal repairs.",
+    type: "website",
+    images: [{ url: "/civic-action-hero.jpg", width: 1408, height: 768, alt: "Municipal repair crew restoring neighborhood infrastructure" }],
+  },
 };
 
 export default function RootLayout({
@@ -29,7 +34,7 @@ export default function RootLayout({
   return (
     <html lang="en" style={{ colorScheme: "light" }}>
       <body
-        className={`${jakarta.variable} ${jetbrainsMono.variable} font-sans antialiased bg-[#F8FAFC] text-slate-900 selection:bg-indigo-600/15 selection:text-indigo-700`}
+        className={`${geistSans.variable} ${geistMono.variable} font-sans text-base antialiased bg-[#FAFAFA] text-[#18181B] selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]`}
       >
         <LanguageProvider>{children}</LanguageProvider>
       </body>

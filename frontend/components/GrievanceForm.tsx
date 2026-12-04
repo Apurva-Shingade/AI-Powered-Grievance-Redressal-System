@@ -12,7 +12,6 @@ import {
   MicOff,
   RotateCcw,
   ShieldAlert,
-  Sparkles,
   Volume2,
 } from "lucide-react";
 
@@ -36,6 +35,9 @@ import {
 
 interface GrievanceFormProps {
   onSubmitted?: (grievance: SimulatedGrievance) => void;
+  defaultDescription?: string;
+  defaultLocId?: string;
+  defaultSource?: "Web Portal" | "Voice Dictation";
 }
 
 interface SpeechRecognitionAlternative {
@@ -72,12 +74,17 @@ const QUICK_CHIPS = [
   "Hospital ICU backup oxygen alarm ringing with no duty doctor.",
 ];
 
-export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
+export default function GrievanceForm({
+  onSubmitted,
+  defaultDescription = "",
+  defaultLocId = DISTRICT_LOCATIONS[0].id,
+  defaultSource = "Web Portal",
+}: GrievanceFormProps) {
   const { locale } = useLanguage();
   const [step, setStep] = useState<number>(1);
-  const [description, setDescription] = useState("");
-  const [selectedLocId, setSelectedLocId] = useState<string>(DISTRICT_LOCATIONS[0].id);
-  const [sourceMode, setSourceMode] = useState<"Web Portal" | "Voice Dictation">("Web Portal");
+  const [description, setDescription] = useState(defaultDescription);
+  const [selectedLocId, setSelectedLocId] = useState<string>(defaultLocId);
+  const [sourceMode, setSourceMode] = useState<"Web Portal" | "Voice Dictation">(defaultSource);
   const [evaluation, setEvaluation] = useState<TriageEvaluationResult | null>(null);
   const [draftTicketId, setDraftTicketId] = useState<string>("GRV-2408");
   const [submittedGrievance, setSubmittedGrievance] = useState<SimulatedGrievance | null>(null);
@@ -167,7 +174,7 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
       setEvaluation(result);
       setEvaluating(false);
       setStep(2);
-    }, 360);
+    }, 320);
   };
 
   const commitGrievance = (overrideArchive = false) => {
@@ -231,48 +238,49 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-            <Sparkles size={14} className="text-indigo-600" />
-            <span>Demo Preset Switcher (1-Click 3-Tier Test)</span>
-          </div>
-          <span className="font-mono text-[11px] text-slate-500">
+      {/* Rectangular Demo Preset Switcher */}
+      <div className="rounded-lg bg-[#F4F4F5] border border-[#E4E4E7] p-4 sm:p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+          <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#18181B]">
+            1-Click Demo Presets · Test All 3 Triage Outcomes
+          </span>
+          <span className="font-mono text-xs text-[#52525B]">
             Syncs live with Officer Command
           </span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {DEMO_PRESETS.map((preset) => {
-            const colorClass =
+            const borderTone =
               preset.tierHint === "TYPE_1_SENSITIVE"
-                ? "border-rose-200 bg-rose-50/70 hover:bg-rose-50 text-rose-800"
+                ? "border-[#FECACA] bg-[#FEF2F2] hover:border-[#DC2626] text-[#B91C1C]"
                 : preset.tierHint === "TYPE_2_AUTOMATED"
-                ? "border-indigo-200 bg-indigo-50/70 hover:bg-indigo-50 text-indigo-800"
-                : "border-slate-200 bg-slate-50/90 hover:bg-slate-100 text-slate-700";
+                ? "border-[#A7F3D0] bg-[#ECFDF5] hover:border-[#059669] text-[#047857]"
+                : "border-[#FDE68A] bg-[#FFFBEB] hover:border-[#D97706] text-[#B45309]";
 
             return (
               <button
                 key={preset.id}
                 type="button"
                 onClick={() => applyDemoPreset(preset.id)}
-                className={`text-left px-3.5 py-2.5 rounded-xl border transition-all cursor-pointer ${colorClass}`}
+                className={`text-left px-4 py-3 rounded-md border transition-colors cursor-pointer ${borderTone}`}
               >
-                <div className="font-mono text-[10px] font-bold uppercase tracking-wider opacity-80">
+                <div className="font-mono text-xs font-bold uppercase tracking-wider opacity-85">
                   {preset.badge}
                 </div>
-                <div className="text-xs font-bold mt-0.5">{preset.label}</div>
+                <div className="text-[15px] font-bold mt-0.5">{preset.label}</div>
               </button>
             );
           })}
         </div>
       </div>
 
+      {/* Main Stepper Panel inside SpotlightCard */}
       <SpotlightCard
         theme="light"
-        spotlightColor="#4F46E5"
-        intensity={0.1}
-        borderGlow={0.35}
-        className="!rounded-2xl !p-5 sm:!p-7 border border-slate-200/85 !bg-white/85 backdrop-blur-xl"
+        spotlightColor="#1D4ED8"
+        intensity={0.05}
+        borderGlow={0.2}
+        className="!rounded-lg !p-6 sm:!p-8 border border-[#E4E4E7] !bg-white !shadow-xs"
       >
         <Stepper
           step={step}
@@ -280,16 +288,17 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
           theme="light"
           frame={false}
           width="100%"
-          accentColor="#4F46E5"
+          radius={8}
+          accentColor="#18181B"
           showFooter={false}
           linear={true}
         >
           <Step title="Describe & Locate">
-            <div className="space-y-4 pt-2">
+            <div className="space-y-5 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="grievance-input"
-                  className="text-xs font-bold uppercase tracking-wider text-slate-600"
+                  className="text-xs font-mono font-bold uppercase tracking-wider text-[#18181B]"
                 >
                   Complaint Description ({locale.toUpperCase()})
                 </label>
@@ -297,19 +306,19 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                 <button
                   type="button"
                   onClick={handleVoiceToggle}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-semibold border transition-colors cursor-pointer ${
                     listening
-                      ? "bg-rose-50 border-rose-300 text-rose-700 animate-pulse"
-                      : "bg-slate-50 border-slate-200 text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                      ? "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
+                      : "bg-[#FAFAFA] border-[#D4D4D8] text-[#18181B] hover:border-[#1D4ED8]"
                   }`}
                 >
-                  {listening ? <MicOff size={13} /> : voiceSupported ? <Mic size={13} /> : <Volume2 size={13} />}
+                  {listening ? <MicOff size={15} /> : voiceSupported ? <Mic size={15} /> : <Volume2 size={15} />}
                   <span>
                     {listening
                       ? "Stop Voice"
                       : voiceSupported
-                      ? "Voice Input"
-                      : "Simulate Voice Dictation"}
+                      ? "Voice Dictation"
+                      : "Simulate Voice Input"}
                   </span>
                 </button>
               </div>
@@ -320,10 +329,10 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Describe your neighborhood issue, hospital emergency, contamination, streetlight fault, or sanitation delay..."
-                className="w-full rounded-xl border border-slate-200 bg-white/95 p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                className="w-full rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-4 text-base text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none leading-relaxed"
               />
 
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-2">
                 {QUICK_CHIPS.map((chip) => (
                   <button
                     key={chip}
@@ -332,23 +341,23 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                       setDescription(chip);
                       setErrorMsg("");
                     }}
-                    className="text-[11px] px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 border border-slate-200/80 transition-colors cursor-pointer"
+                    className="text-[13px] px-3 py-1.5 rounded-md bg-[#F4F4F5] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] text-[#18181B] border border-[#E4E4E7] transition-colors cursor-pointer"
                   >
-                    + {chip.slice(0, 44)}...
+                    + {chip.slice(0, 46)}...
                   </button>
                 ))}
               </div>
 
-              <div className="rounded-xl border border-slate-200/85 bg-slate-50/80 p-3.5 space-y-2.5">
+              <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label
                     htmlFor="ward-select"
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    className="inline-flex items-center gap-2 text-sm font-bold text-[#18181B]"
                   >
-                    <MapPin size={14} className="text-indigo-600" />
+                    <MapPin size={15} className="text-[#1D4ED8]" />
                     Location Pin & Municipal Ward
                   </label>
-                  <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-md">
+                  <span className="font-mono text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-1 rounded-md">
                     {selectedLocation.latitude.toFixed(4)}° N, {selectedLocation.longitude.toFixed(4)}° E
                   </span>
                 </div>
@@ -357,7 +366,7 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                   id="ward-select"
                   value={selectedLocId}
                   onChange={(e) => setSelectedLocId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
+                  className="w-full h-11 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-[15px] font-medium text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
                 >
                   {DISTRICT_LOCATIONS.map((loc) => (
                     <option key={loc.id} value={loc.id}>
@@ -368,25 +377,25 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
               </div>
 
               {errorMsg && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]">
                   {errorMsg}
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2">
-                <span className="font-mono text-[11px] text-slate-500">
-                  Source: <strong className="text-slate-700">{sourceMode}</strong>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E4E4E7]">
+                <span className="font-mono text-xs text-[#52525B]">
+                  Source: <strong className="text-[#18181B]">{sourceMode}</strong>
                 </span>
-                <ClickSpark sparkColor={["#4F46E5", "#7C3AED", "#06B6D4"]} sparkCount={10}>
+                <ClickSpark sparkColor={["#18181B", "#1D4ED8", "#059669"]} sparkCount={10}>
                   <button
                     type="button"
                     onClick={handleRunTriage}
                     disabled={evaluating}
-                    className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 hover:brightness-105 text-white text-sm font-semibold shadow-md shadow-indigo-500/20 transition-all cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    <Bot size={16} />
+                    <Bot size={17} />
                     <span>{evaluating ? "Evaluating..." : "Run AI Triage & Classify"}</span>
-                    <ArrowRight size={15} />
+                    <ArrowRight size={16} />
                   </button>
                 </ClickSpark>
               </div>
@@ -394,63 +403,63 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
           </Step>
 
           <Step title="AI Triage Check">
-            <div className="space-y-4 pt-2">
+            <div className="space-y-5 pt-3">
               {evaluation?.tier === "TYPE_1_SENSITIVE" && (
                 <StarBorder
                   as="div"
                   theme="light"
-                  color="#E11D48"
-                  trailColor="#7C3AED"
-                  radius={16}
+                  color="#DC2626"
+                  trailColor="#18181B"
+                  radius={8}
                   thickness={2}
-                  backgroundColor="#FFF1F2"
-                  className="!w-full !block !p-5 sm:!p-6 text-left"
+                  backgroundColor="#FEF2F2"
+                  className="!w-full !block !p-6 text-left"
                 >
-                  <div className="space-y-3">
+                  <div className="space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-600 text-white text-xs font-bold">
-                        <ShieldAlert size={13} />
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#DC2626] text-white text-xs font-bold">
+                        <ShieldAlert size={14} />
                         TYPE 1 · SENSITIVE ESCALATION
                       </span>
-                      <span className="font-mono text-xs font-bold text-rose-700">
+                      <span className="font-mono text-sm font-bold text-[#B91C1C]">
                         {draftTicketId} · {evaluation.confidence}% Match
                       </span>
                     </div>
 
-                    <div className="text-base sm:text-lg font-extrabold text-slate-900">
+                    <div className="text-lg sm:text-xl font-extrabold text-[#18181B]">
                       <DecryptedText
                         text="Escalated to District Authority (Rank #1) for Mandatory Evaluation & Action"
                         animateOn="view"
                         speed={35}
                         sequential
-                        className="text-slate-900"
+                        className="text-[#18181B]"
                       />
                     </div>
 
-                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    <p className="text-[15px] text-[#52525B] leading-relaxed">
                       {evaluation.aiReasoning}
                     </p>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-                      <div className="rounded-lg bg-white/90 border border-rose-200 p-2.5">
-                        <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 text-sm">
+                      <div className="rounded-md bg-white border border-[#FECACA] p-3">
+                        <span className="text-xs font-mono uppercase text-[#B91C1C] block">
                           Assigned Rank
                         </span>
-                        <span className="font-bold text-rose-700">Rank #1 · District Collector</span>
+                        <span className="font-bold text-[#18181B]">Rank #1 · District Collector</span>
                       </div>
-                      <div className="rounded-lg bg-white/90 border border-rose-200 p-2.5">
-                        <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                      <div className="rounded-md bg-white border border-[#FECACA] p-3">
+                        <span className="text-xs font-mono uppercase text-[#B91C1C] block">
                           GPS Coordinates
                         </span>
-                        <span className="font-mono font-semibold text-slate-800">
+                        <span className="font-mono font-semibold text-[#1D4ED8]">
                           {selectedLocation.latitude.toFixed(4)}° N, {selectedLocation.longitude.toFixed(4)}° E
                         </span>
                       </div>
-                      <div className="rounded-lg bg-white/90 border border-rose-200 p-2.5">
-                        <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                      <div className="rounded-md bg-white border border-[#FECACA] p-3">
+                        <span className="text-xs font-mono uppercase text-[#B91C1C] block">
                           Evaluation SLA
                         </span>
-                        <span className="font-semibold text-slate-800">{evaluation.slaEta}</span>
+                        <span className="font-semibold text-[#18181B]">{evaluation.slaEta}</span>
                       </div>
                     </div>
                   </div>
@@ -458,18 +467,18 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
               )}
 
               {evaluation?.tier === "TYPE_2_AUTOMATED" && (
-                <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-indigo-50/80 p-5 sm:p-6 space-y-3 shadow-sm">
+                <div className="rounded-lg border-2 border-[#059669] bg-[#ECFDF5] p-6 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold">
-                      <Bot size={13} />
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#047857] text-white text-xs font-bold">
+                      <Bot size={14} />
                       TYPE 2 · AI SELF-AUTOMATED RESOLUTION
                     </span>
-                    <span className="font-mono text-xs font-bold text-indigo-700">
+                    <span className="font-mono text-sm font-bold text-[#047857]">
                       {evaluation.workOrderId} · {draftTicketId}
                     </span>
                   </div>
 
-                  <div className="text-base sm:text-lg font-extrabold text-slate-900">
+                  <div className="text-lg sm:text-xl font-extrabold text-[#18181B]">
                     <DecryptedText
                       text="AI Agent Auto-Dispatched Work Order to Local Field Queue"
                       animateOn="view"
@@ -478,137 +487,129 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                     />
                   </div>
 
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                  <p className="text-[15px] text-[#52525B] leading-relaxed">
                     {evaluation.aiReasoning}
                   </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                    <div className="rounded-lg bg-white/90 border border-emerald-200 p-2.5">
-                      <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                    <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
+                      <span className="text-xs font-mono uppercase text-[#047857] block">
                         Category
                       </span>
-                      <span className="font-bold text-slate-900">{evaluation.category}</span>
+                      <span className="font-bold text-[#18181B]">{evaluation.category}</span>
                     </div>
-                    <div className="rounded-lg bg-white/90 border border-emerald-200 p-2.5">
-                      <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                    <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
+                      <span className="text-xs font-mono uppercase text-[#047857] block">
                         GPS Ward Pin
                       </span>
-                      <span className="font-mono font-semibold text-slate-800">
+                      <span className="font-mono font-semibold text-[#18181B]">
                         {selectedLocation.ward.split("—")[0].trim()} ({selectedLocation.pinCode})
                       </span>
                     </div>
-                    <div className="rounded-lg bg-white/90 border border-emerald-200 p-2.5">
-                      <span className="text-[10px] font-mono uppercase text-slate-500 block">
+                    <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
+                      <span className="text-xs font-mono uppercase text-[#047857] block">
                         Automated ETA
                       </span>
-                      <span className="font-bold text-emerald-700">{evaluation.slaEta}</span>
+                      <span className="font-bold text-[#047857]">{evaluation.slaEta}</span>
                     </div>
                   </div>
                 </div>
               )}
 
               {evaluation?.tier === "TYPE_3_INVALID" && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/85 p-5 sm:p-6 space-y-3">
+                <div className="rounded-lg border-2 border-[#D97706] bg-[#FFFBEB] p-6 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500 text-white text-xs font-bold">
-                      <AlertTriangle size={13} />
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#B45309] text-white text-xs font-bold">
+                      <AlertTriangle size={14} />
                       TYPE 3 · NO-ACTION / FILTERED NOTICE
                     </span>
-                    <span className="font-mono text-xs font-semibold text-slate-600">
+                    <span className="font-mono text-xs font-bold text-[#B45309]">
                       Zero Queue Clutter
                     </span>
                   </div>
 
-                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  <h3 className="text-lg sm:text-xl font-extrabold text-[#18181B]">
                     Unconscious, Test, or Non-Actionable Input Detected
                   </h3>
 
-                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                  <p className="text-[15px] text-[#52525B] leading-relaxed">
                     {evaluation.aiReasoning}
                   </p>
 
-                  <div className="rounded-lg bg-white/90 border border-amber-200 p-3 text-xs text-slate-600">
-                    <strong className="text-slate-900">Did you submit by mistake?</strong> Click{" "}
-                    <span className="font-semibold text-indigo-700">Edit & Resubmit</span> below to
-                    provide clear civic details, or archive this entry cleanly without notifying the
-                    District Authority.
+                  <div className="rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#52525B]">
+                    <strong className="text-[#18181B]">Did you submit by mistake?</strong> Click{" "}
+                    <span className="font-bold text-[#1D4ED8]">Edit & Resubmit</span> below to
+                    provide clear civic details, or archive cleanly.
                   </div>
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E4E4E7]">
                 <button
                   type="button"
                   onClick={() => setStep(1)}
-                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-2 h-11 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-bold text-[#18181B] cursor-pointer"
                 >
-                  <ArrowLeft size={14} />
+                  <ArrowLeft size={15} />
                   {evaluation?.tier === "TYPE_3_INVALID" ? "Edit & Resubmit" : "Back to Edit"}
                 </button>
 
-                <div className="flex items-center gap-2.5">
-                  {evaluation?.tier === "TYPE_3_INVALID" ? (
+                {evaluation?.tier === "TYPE_3_INVALID" ? (
+                  <button
+                    type="button"
+                    onClick={() => commitGrievance(true)}
+                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-bold cursor-pointer"
+                  >
+                    Archive Filtered Notice
+                  </button>
+                ) : (
+                  <ClickSpark sparkColor={["#18181B", "#1D4ED8", "#059669"]} sparkCount={12}>
                     <button
                       type="button"
-                      onClick={() => commitGrievance(true)}
-                      className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+                      onClick={() => commitGrievance(false)}
+                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-[15px] font-bold transition-colors cursor-pointer"
                     >
-                      Archive Filtered Notice
+                      <CheckCircle2 size={17} />
+                      <span>
+                        {evaluation?.tier === "TYPE_1_SENSITIVE"
+                          ? "Escalate to District Authority (Rank #1)"
+                          : "Confirm AI Auto-Dispatch"}
+                      </span>
                     </button>
-                  ) : (
-                    <ClickSpark sparkColor={["#4F46E5", "#10B981", "#06B6D4"]} sparkCount={12}>
-                      <button
-                        type="button"
-                        onClick={() => commitGrievance(false)}
-                        className={`inline-flex items-center gap-2 h-11 px-6 rounded-xl text-white text-sm font-semibold shadow-md transition-all cursor-pointer ${
-                          evaluation?.tier === "TYPE_1_SENSITIVE"
-                            ? "bg-gradient-to-r from-rose-600 to-indigo-600 shadow-rose-500/20"
-                            : "bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 shadow-indigo-500/20"
-                        }`}
-                      >
-                        <CheckCircle2 size={16} />
-                        <span>
-                          {evaluation?.tier === "TYPE_1_SENSITIVE"
-                            ? "Escalate to District Authority (Rank #1)"
-                            : "Confirm AI Auto-Dispatch"}
-                        </span>
-                      </button>
-                    </ClickSpark>
-                  )}
-                </div>
+                  </ClickSpark>
+                )}
               </div>
             </div>
           </Step>
 
           <Step title="Live Receipt">
             {submittedGrievance && (
-              <div className="space-y-4 pt-2">
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 space-y-3">
+              <div className="space-y-5 pt-3">
+                <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] p-6 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-800">
-                      <CheckCircle2 size={17} className="text-emerald-600" />
+                    <span className="inline-flex items-center gap-2 text-base font-bold text-[#047857]">
+                      <CheckCircle2 size={18} />
                       Grievance Logged in Live System Store
                     </span>
-                    <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-emerald-700">
+                    <span className="font-mono text-sm font-bold px-3 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
                       {submittedGrievance.id}
                     </span>
                   </div>
 
-                  <p className="text-xs sm:text-sm text-slate-700">
+                  <p className="text-[15px] text-[#18181B] leading-relaxed">
                     Assigned to{" "}
-                    <strong className="text-slate-900">
+                    <strong>
                       {submittedGrievance.assignedAuthorityName}
                     </strong>{" "}
                     {submittedGrievance.assignedRank > 0
                       ? `(Rank #${submittedGrievance.assignedRank})`
                       : ""}{" "}
                     at{" "}
-                    <span className="font-mono">
+                    <span className="font-mono font-semibold text-[#1D4ED8]">
                       {submittedGrievance.latitude.toFixed(4)}° N,{" "}
                       {submittedGrievance.longitude.toFixed(4)}° E
                     </span>
-                    . Open the <strong>Officer Command</strong> tab to inspect coordinates or
-                    transfer Rank #1 escalations.
+                    . Open <strong>Officer Command</strong> to inspect coordinates or transfer Rank #1 escalations.
                   </p>
                 </div>
 
@@ -616,12 +617,12 @@ export default function GrievanceForm({ onSubmitted }: GrievanceFormProps) {
                   <button
                     type="button"
                     onClick={handleReset}
-                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
                   >
-                    <RotateCcw size={14} />
+                    <RotateCcw size={15} />
                     Submit Another Grievance
                   </button>
-                  <span className="font-mono text-[11px] text-slate-500">
+                  <span className="font-mono text-xs text-[#52525B]">
                     Tracker updated below automatically
                   </span>
                 </div>

@@ -86,18 +86,18 @@ export default function AdminGrievanceMap({
 
   return (
     <div
-      className={`bg-white p-1.5 rounded-[4px] border border-[#DCD9D0] ${heightClass} relative z-0 overflow-hidden`}
+      className={`bg-white p-1.5 rounded-md border border-[#E4E4E7] ${heightClass} relative z-0 overflow-hidden`}
     >
       {geoGrievances.length === 0 && hotspots.length === 0 ? (
-        <div className="h-full flex flex-col items-center justify-center text-[#525860] gap-2">
-          <MapPin size={28} className="text-[#154D3E]" />
+        <div className="h-full flex flex-col items-center justify-center text-[#52525B] gap-2">
+          <MapPin size={28} className="text-[#1D4ED8]" />
           <p className="text-sm font-medium">No geo-tagged grievances available yet.</p>
         </div>
       ) : (
         <MapContainer
           center={center}
-          zoom={7}
-          style={{ height: "100%", width: "100%", borderRadius: "2px" }}
+          zoom={geoGrievances.length === 1 ? 15 : 13}
+          style={{ height: "100%", width: "100%", borderRadius: "4px" }}
         >
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

@@ -22,16 +22,16 @@ export default function AdminNav() {
   ];
 
   return (
-    <nav className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 flex flex-wrap justify-between items-center gap-4 sticky top-0 z-40">
+    <nav className="bg-white border-b border-[#E4E4E7] px-4 sm:px-6 py-3.5 flex flex-wrap justify-between items-center gap-4 sticky top-0 z-40">
       <div className="flex items-center gap-3">
-        <div className="bg-gradient-to-br from-blue-600 to-teal-600 p-2 rounded-xl text-white shadow-xs">
+        <div className="bg-[#18181B] p-2 rounded-md text-white">
           <ShieldCheck size={20} />
         </div>
         <div>
-          <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
+          <h1 className="text-base sm:text-lg font-bold text-[#18181B] leading-tight">
             SamadhanAI Officer Portal
           </h1>
-          <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-4 text-xs text-[#52525B]">
             <Link000 href="/">Citizen Home</Link000>
             <Link001 href="http://127.0.0.1:8000/docs">API Docs</Link001>
           </div>
@@ -39,7 +39,7 @@ export default function AdminNav() {
       </div>
 
       <div className="flex items-center gap-2 sm:gap-3">
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+        <div className="flex items-center gap-1 bg-[#F4F4F5] border border-[#E4E4E7] p-1 rounded-md">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
@@ -47,10 +47,10 @@ export default function AdminNav() {
               <Link000
                 key={item.href}
                 href={item.href}
-                className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
+                className={`px-3 py-1.5 rounded-md text-xs sm:text-sm font-medium flex items-center gap-1.5 transition ${
                   active
-                    ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-cyan-400 shadow-xs font-semibold"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                    ? "bg-white text-[#1D4ED8] border border-[#E4E4E7] font-semibold"
+                    : "text-[#52525B] hover:text-[#18181B]"
                 }`}
               >
                 <Icon size={15} />
@@ -66,7 +66,7 @@ export default function AdminNav() {
           onClick={handleLogout}
           aria-label="Logout"
           title="Logout"
-          className="text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-full cursor-pointer"
+          className="text-[#B91C1C] hover:bg-[#FEF2F2] rounded-md cursor-pointer"
         >
           <LogOut size={18} />
         </Button>

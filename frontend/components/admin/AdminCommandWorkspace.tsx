@@ -2,13 +2,16 @@
 
 import { useMemo, useState } from "react";
 import {
+  Activity,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
   BarChart3,
   Bot,
   Building2,
+  CalendarClock,
   CheckCircle2,
+  ClipboardCheck,
   Crown,
   Edit3,
   Layers,
@@ -22,6 +25,8 @@ import {
   Save,
   Search,
   ShieldAlert,
+  Square,
+  CheckSquare,
   Trash2,
   X,
 } from "lucide-react";
@@ -47,10 +52,15 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
+import { useAdminSession } from "@/lib/admin-auth";
 import {
+  formatCivicDate,
+  getChecklistForGrievance,
   resetSimulationStore,
   saveAuthorities,
   saveGrievances,
+  setGrievanceSolvedState,
+  toggleGrievanceChecklistItem,
   useAuthoritiesStore,
   useGrievancesStore,
   type AuthorityNode,
@@ -75,32 +85,36 @@ const ALL_STATUSES: GrievanceStatus[] = [
 ];
 
 const forecastConfig = {
-  predicted: { label: "Predicted Inflow", color: "#4F46E5" },
-  upper: { label: "Peak Capacity", color: "#0891B2" },
+  predicted: { label: "Predicted Inflow", color: "#18181B" },
+  upper: { label: "Peak Capacity", color: "#1D4ED8" },
 } satisfies ChartConfig;
 
 const categoryConfig = {
-  count: { label: "Grievances", color: "#4F46E5" },
+  count: { label: "Grievances", color: "#18181B" },
 } satisfies ChartConfig;
 
 const statusPieConfig = {
   value: { label: "Tickets" },
-  Escalated: { label: "Rank #1 Escalated", color: "#E11D48" },
-  Automated: { label: "AI Auto / Active", color: "#4F46E5" },
-  Resolved: { label: "Resolved", color: "#10B981" },
-  Filtered: { label: "Filtered Logs", color: "#F59E0B" },
+  Escalated: { label: "Rank #1 Escalated", color: "#DC2626" },
+  Automated: { label: "In Progress / Routed", color: "#059669" },
+  Resolved: { label: "Resolved", color: "#18181B" },
+  Filtered: { label: "Filtered Logs", color: "#D97706" },
 } satisfies ChartConfig;
 
 export default function AdminCommandWorkspace({
   initialTab = "queue",
 }: AdminCommandWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<CommandTabKey>(initialTab);
+  const session = useAdminSession();
   const grievances = useGrievancesStore();
   const authorities = useAuthoritiesStore();
+
+  const [activeTab, setActiveTab] = useState<CommandTabKey>(initialTab);
   const [tierFilter, setTierFilter] = useState<"ALL" | GrievanceTier>("ALL");
+  const [tahsilScope, setTahsilScope] = useState<"OWN_QUEUE" | "LOCAL_BODIES">("OWN_QUEUE");
   const [searchQuery, setSearchQuery] = useState("");
-  const [inspected, setInspected] = useState<SimulatedGrievance | null>(null);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [forecastDept, setForecastDept] = useState("All Municipal Categories");
+  const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
 
   const [showAddAuthority, setShowAddAuthority] = useState(false);
   const [newAuth, setNewAuth] = useState({
@@ -110,43 +124,83 @@ export default function AdminCommandWorkspace({
     headTitle: "",
     contactEmail: "",
     slaHours: 24,
-    rank: 6,
+    rank: 9,
   });
   const [editingAuthId, setEditingAuthId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<AuthorityNode | null>(null);
+
+  const tierLevel = session?.level ?? "DISTRICT";
+  const currentAuthority = useMemo(
+    () => authorities.find((a) => a.id === session?.authorityId) ?? authorities[0],
+    [authorities, session?.authorityId]
+  );
+
+  const inspected = useMemo(
+    () => (inspectedId ? grievances.find((g) => g.id === inspectedId) ?? null : null),
+    [grievances, inspectedId]
+  );
+
+  const tahsilAuthorities = useMemo(
+    () => authorities.filter((a) => a.tierLevel === "TAHSIL" && a.active),
+    [authorities]
+  );
+
+  const localBodyAuthorities = useMemo(
+    () => authorities.filter((a) => a.tierLevel === "LOCAL_BODY" && a.active),
+    [authorities]
+  );
 
   const subordinateAuthorities = useMemo(
     () => authorities.filter((a) => !a.isApex).sort((a, b) => a.rank - b.rank),
     [authorities]
   );
 
+  // Scoped grievances according to Hierarchy Level
+  const scopedGrievances = useMemo(() => {
+    if (tierLevel === "DISTRICT") {
+      return grievances;
+    }
+    if (tierLevel === "TAHSIL") {
+      if (tahsilScope === "LOCAL_BODIES") {
+        const localIds = new Set(authorities.filter((a) => a.tierLevel === "LOCAL_BODY").map((a) => a.id));
+        return grievances.filter((g) => localIds.has(g.assignedAuthorityId));
+      }
+      return grievances.filter((g) => g.assignedAuthorityId === session?.authorityId);
+    }
+    // LOCAL_BODY sees strictly grievances assigned/transferred to their own body
+    return grievances.filter((g) => g.assignedAuthorityId === session?.authorityId);
+  }, [authorities, grievances, session?.authorityId, tahsilScope, tierLevel]);
+
   const metrics = useMemo(() => {
-    const type1 = grievances.filter((g) => g.tier === "TYPE_1_SENSITIVE");
-    const type2 = grievances.filter((g) => g.tier === "TYPE_2_AUTOMATED");
-    const type3 = grievances.filter((g) => g.tier === "TYPE_3_INVALID");
-    const activeRank1 = type1.filter((g) => g.assignedRank === 1 && g.status !== "Resolved").length;
+    const type1 = scopedGrievances.filter((g) => g.tier === "TYPE_1_SENSITIVE");
+    const type2 = scopedGrievances.filter((g) => g.tier === "TYPE_2_AUTOMATED");
+    const type3 = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID");
+    const activeEscalated = scopedGrievances.filter(
+      (g) => g.tier === "TYPE_1_SENSITIVE" && g.status !== "Resolved"
+    ).length;
     const actionable = type1.length + type2.length;
-    const resolvedOrHandled = grievances.filter(
+    const resolvedOrHandled = scopedGrievances.filter(
       (g) =>
         g.status === "Resolved" ||
         g.status === "Transferred" ||
         g.status === "AI Auto-Dispatched" ||
         g.status === "In Progress"
     ).length;
-    const slaPct = actionable > 0 ? Math.min(99, Math.round((resolvedOrHandled / actionable) * 100)) : 96;
+    const slaPct =
+      actionable > 0 ? Math.min(99, Math.round((resolvedOrHandled / actionable) * 100)) : 98;
 
     return {
       type1Count: type1.length,
       type2Count: type2.length,
       type3Count: type3.length,
-      activeRank1,
+      activeEscalated,
       slaPct,
     };
-  }, [grievances]);
+  }, [scopedGrievances]);
 
   const filteredGrievances = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return grievances.filter((g) => {
+    return scopedGrievances.filter((g) => {
       if (tierFilter !== "ALL" && g.tier !== tierFilter) return false;
       if (!q) return true;
       return (
@@ -158,47 +212,58 @@ export default function AdminCommandWorkspace({
         g.assignedAuthorityName.toLowerCase().includes(q)
       );
     });
-  }, [grievances, tierFilter, searchQuery]);
+  }, [scopedGrievances, tierFilter, searchQuery]);
 
   const handleTransferTicket = (grievanceId: string, targetAuthId: string) => {
     if (!targetAuthId) return;
     const target = authorities.find((a) => a.id === targetAuthId);
     if (!target) return;
 
+    const now = new Date().toISOString();
+    const actorLabel =
+      tierLevel === "DISTRICT"
+        ? "District Collectorate Apex (Level 1)"
+        : "Nanded Urban Tahsil Authority (Level 2)";
+
     const updated = grievances.map((g) => {
       if (g.id !== grievanceId) return g;
       const fromLabel = `${g.assignedAuthorityName} (Rank #${g.assignedRank})`;
-      const toLabel = `${target.name} (Rank #${target.rank})`;
-      const nextTicket: SimulatedGrievance = {
+      const toLabel = `${target.name} (${target.tierLevel === "TAHSIL" ? "Tahsil" : "Local Body"} · Rank #${target.rank})`;
+      const due = new Date(Date.now() + target.slaHours * 3600 * 1000).toISOString();
+      return {
         ...g,
         assignedAuthorityId: target.id,
         assignedAuthorityName: target.name,
         assignedRank: target.rank,
-        status: "Transferred",
-        slaEta: `${target.slaHours}h Subordinate SLA`,
+        status: "Transferred" as GrievanceStatus,
+        slaEta: `${target.slaHours}h ${target.tierLevel === "TAHSIL" ? "Tahsil" : "Local Body"} SLA`,
+        transferredAt: now,
+        slaDueAt: due,
         transferHistory: [
           {
             from: fromLabel,
             to: toLabel,
-            note: `District Collector (Rank #1) transferred case to Rank #${target.rank} ${target.name} for specialized action.`,
-            at: new Date().toISOString(),
+            note: `${actorLabel} transferred grievance to ${target.name} for specialized execution.`,
+            at: now,
           },
           ...g.transferHistory,
         ],
       };
-      if (inspected?.id === g.id) setInspected(nextTicket);
-      return nextTicket;
     });
 
     saveGrievances(updated);
   };
 
   const handleStatusChange = (grievanceId: string, nextStatus: GrievanceStatus) => {
+    const now = new Date().toISOString();
     const updated = grievances.map((g) => {
       if (g.id !== grievanceId) return g;
-      const next = { ...g, status: nextStatus };
-      if (inspected?.id === g.id) setInspected(next);
-      return next;
+      return {
+        ...g,
+        status: nextStatus,
+        resolvedAt: nextStatus === "Resolved" ? g.resolvedAt ?? now : undefined,
+        solvedByLocalBody: nextStatus === "Resolved",
+      };
     });
     saveGrievances(updated);
   };
@@ -208,16 +273,19 @@ export default function AdminCommandWorkspace({
     if (!newAuth.name.trim() || !newAuth.department.trim()) return;
 
     const id = `auth-custom-${Date.now()}`;
-    const insertRank = Math.max(2, newAuth.rank);
+    const insertRank = Math.max(3, newAuth.rank);
     const created: AuthorityNode = {
       id,
       rank: insertRank - 0.5,
+      tierLevel: "LOCAL_BODY",
+      parentAuthorityId: "auth-tahsil-nanded",
       name: newAuth.name.trim(),
       department: newAuth.department.trim(),
-      jurisdiction: newAuth.jurisdiction.trim() || "District Sub-Division",
+      jurisdiction: newAuth.jurisdiction.trim() || "Municipal Sub-Division",
       headTitle: newAuth.headTitle.trim() || "Department Nodal Officer",
-      contactEmail: newAuth.contactEmail.trim() || "nodal.officer@district.gov.in",
+      contactEmail: newAuth.contactEmail.trim() || "nodal.officer@nanded.gov.in",
       slaHours: Number(newAuth.slaHours) || 24,
+      equipmentStatus: "Active Standby • Field Unit Provisioned",
       isApex: false,
       active: true,
     };
@@ -247,10 +315,7 @@ export default function AdminCommandWorkspace({
     subs[swapIndex] = temp;
 
     const apex = authorities.find((a) => a.isApex) ?? authorities[0];
-    saveAuthorities([
-      apex,
-      ...subs.map((item, idx) => ({ ...item, rank: idx + 2 })),
-    ]);
+    saveAuthorities([apex, ...subs.map((item, idx) => ({ ...item, rank: idx + 2 }))]);
   };
 
   const handleSaveEdit = () => {
@@ -269,9 +334,7 @@ export default function AdminCommandWorkspace({
 
   const handleToggleActive = (id: string) => {
     saveAuthorities(
-      authorities.map((a) =>
-        a.id === id && !a.isApex ? { ...a, active: !a.active } : a
-      )
+      authorities.map((a) => (a.id === id && !a.isApex ? { ...a, active: !a.active } : a))
     );
   };
 
@@ -306,12 +369,12 @@ export default function AdminCommandWorkspace({
 
   const handleResetDemo = () => {
     resetSimulationStore();
-    setInspected(null);
+    setInspectedId(null);
   };
 
   const mapGrievances: MapGrievance[] = useMemo(
     () =>
-      grievances
+      scopedGrievances
         .filter((g) => g.tier !== "TYPE_3_INVALID")
         .map((g) => ({
           id: g.numericId,
@@ -323,12 +386,12 @@ export default function AdminCommandWorkspace({
           longitude: g.longitude,
           status: g.status,
         })),
-    [grievances]
+    [scopedGrievances]
   );
 
   const mapHotspots: HotspotPoint[] = useMemo(() => {
     const byWard = new Map<string, SimulatedGrievance[]>();
-    grievances
+    scopedGrievances
       .filter((g) => g.tier !== "TYPE_3_INVALID")
       .forEach((g) => {
         const list = byWard.get(g.ward) ?? [];
@@ -344,13 +407,13 @@ export default function AdminCommandWorkspace({
       categories: Array.from(new Set(items.map((i) => i.category))),
       severity: items.some((i) => i.priority === "Critical") ? "High" : "Medium",
     }));
-  }, [grievances]);
+  }, [scopedGrievances]);
 
   const forecastSeries = useMemo(() => {
     const base =
       forecastDept === "All Municipal Categories"
-        ? Math.max(4, grievances.length)
-        : Math.max(2, Math.round(grievances.length * 0.45));
+        ? Math.max(4, scopedGrievances.length)
+        : Math.max(2, Math.round(scopedGrievances.length * 0.45));
     const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const multipliers = [0.9, 1.15, 1.05, 1.3, 1.22, 0.95, 1.1];
     return days.map((day, idx) => {
@@ -361,67 +424,97 @@ export default function AdminCommandWorkspace({
         upper: predicted + 3,
       };
     });
-  }, [forecastDept, grievances.length]);
+  }, [forecastDept, scopedGrievances.length]);
 
   const categoryBreakdown = useMemo(() => {
     const counts = new Map<string, number>();
-    grievances
+    scopedGrievances
       .filter((g) => g.tier !== "TYPE_3_INVALID")
       .forEach((g) => counts.set(g.category, (counts.get(g.category) ?? 0) + 1));
     return Array.from(counts.entries())
       .map(([category, count]) => ({ category, count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 6);
-  }, [grievances]);
+  }, [scopedGrievances]);
 
   const pieData = useMemo(() => {
-    const escalated = grievances.filter((g) => g.status === "Escalated to Rank #1").length;
-    const automated = grievances.filter(
+    const escalated = scopedGrievances.filter((g) => g.status === "Escalated to Rank #1").length;
+    const automated = scopedGrievances.filter(
       (g) =>
         g.status === "AI Auto-Dispatched" ||
         g.status === "Transferred" ||
         g.status === "In Progress"
     ).length;
-    const resolved = grievances.filter((g) => g.status === "Resolved").length;
-    const filtered = grievances.filter((g) => g.tier === "TYPE_3_INVALID").length;
+    const resolved = scopedGrievances.filter((g) => g.status === "Resolved").length;
+    const filtered = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID").length;
     return [
       { status: "Escalated", value: escalated, fill: "var(--color-Escalated)" },
       { status: "Automated", value: automated, fill: "var(--color-Automated)" },
       { status: "Resolved", value: resolved, fill: "var(--color-Resolved)" },
       { status: "Filtered", value: filtered, fill: "var(--color-Filtered)" },
     ].filter((d) => d.value > 0);
-  }, [grievances]);
+  }, [scopedGrievances]);
 
   const tierBadge = (tier: GrievanceTier) => {
     if (tier === "TYPE_1_SENSITIVE")
-      return "bg-rose-50 text-rose-700 border-rose-200";
+      return "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]";
     if (tier === "TYPE_2_AUTOMATED")
-      return "bg-indigo-50 text-indigo-700 border-indigo-200";
-    return "bg-amber-50 text-amber-800 border-amber-200";
+      return "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]";
+    return "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]";
   };
+
+  const tabOptions =
+    tierLevel === "LOCAL_BODY"
+      ? ([
+          { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
+          { key: "map", label: "Exact Problem Map", icon: MapIcon },
+        ] as const)
+      : ([
+          {
+            key: "queue",
+            label: tierLevel === "DISTRICT" ? "Live Escalations & Transfer" : "Tahsil Dispatch Queue",
+            icon: Layers,
+          },
+          { key: "hierarchy", label: "Authority Tiers & Status", icon: Crown },
+          { key: "map", label: "Exact Problem Map", icon: MapIcon },
+          { key: "analytics", label: "Demand Forecasting", icon: BarChart3 },
+        ] as const);
 
   return (
     <div className="flex flex-1 flex-col space-y-6 pb-10">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-indigo-700">
-            Rank #1 Apex Collectorate & Municipal Control
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 bg-clip-text text-transparent mt-0.5">
-            District Authority Command Center
+      {/* Role-Scoped Admin Command Header */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E4E7] pb-5">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
+              {session?.levelLabel ?? "Level 1 · District Apex"} · {session?.roleTitle ?? "District Magistrate"}
+            </span>
+            {currentAuthority?.equipmentStatus && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] font-mono text-xs font-semibold text-[#047857]">
+                <Activity size={12} />
+                {currentAuthority.equipmentStatus}
+              </span>
+            )}
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#18181B]">
+            {session?.bodyName ?? "District Collectorate Apex"}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            Evaluate Type 1 escalations, inspect exact GPS coordinates, transfer cases to subordinate bodies, and manage the Authority Rank DB.
+          <p className="text-sm sm:text-base text-[#52525B]">
+            {tierLevel === "DISTRICT"
+              ? "Review all human-intervention grievances across town, verify exact Leaflet GPS origin & dates, and route tickets to Tahsil or directly to Local Bodies."
+              : tierLevel === "TAHSIL"
+              ? "Evaluate town escalations routed to Tahsil, track ward coordinates & due dates, and assign execution directly to the 6 Local Government Bodies."
+              : "Execute grievances transferred to your municipal body, inspect exact problem coordinates on Leaflet, complete your verification checklist, and mark issues solved."}
           </p>
         </div>
 
         <button
           type="button"
           onClick={handleResetDemo}
-          className="self-start md:self-end inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-slate-200 bg-white/90 hover:bg-slate-50 text-xs font-semibold text-slate-700 shadow-2xs cursor-pointer"
+          className="self-start lg:self-end inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] cursor-pointer shrink-0"
         >
-          <RotateCcw size={13} />
-          Reset Demo Data
+          <RotateCcw size={14} />
+          Reset Simulation Data
         </button>
       </div>
 
@@ -432,32 +525,34 @@ export default function AdminCommandWorkspace({
         slaCompliancePct={metrics.slaPct}
       />
 
-      {metrics.activeRank1 > 0 && (
+      {tierLevel !== "LOCAL_BODY" && metrics.activeEscalated > 0 && (
         <ElectricBorder
           theme="light"
-          color="#E11D48"
-          glowColor="#FB7185"
-          borderRadius={16}
+          color="#DC2626"
+          glowColor="#18181B"
+          borderRadius={8}
           thickness={1.5}
-          intensity={0.75}
-          speed={0.9}
+          intensity={0.4}
+          speed={0.8}
         >
-          <div className="rounded-2xl bg-white/90 backdrop-blur-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 border border-rose-200 text-rose-600">
-                <Crown size={18} />
+          <div className="rounded-lg bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#FECACA]">
+            <div className="flex items-start gap-3.5">
+              <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C]">
+                <Crown size={19} />
               </div>
               <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-bold uppercase tracking-wider text-rose-700">
-                    Mandatory Rank #1 Evaluation Pending
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
+                    Human Intervention Escalations Pending
                   </span>
-                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
-                    {metrics.activeRank1} Active
+                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-[#DC2626] text-white">
+                    {metrics.activeEscalated} Active
                   </span>
                 </div>
-                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                  Sensitive grievances flagged by the AI Triage Agent are held at the Apex District Collector desk for evaluation or 1-click transfer to lower-ranked authorities.
+                <p className="text-sm sm:text-[15px] text-[#52525B] mt-1">
+                  {tierLevel === "DISTRICT"
+                    ? "High-sensitivity problems require District Collectorate inspection and transfer to Tahsil or a specialized Local Body."
+                    : "Escalated ward problems at Tahsil tier await dispatch to Civil Hospital, Fire Brigade, Water Board, Sanitation, PWD, or MSEDCL."}
                 </p>
               </div>
             </div>
@@ -468,64 +563,89 @@ export default function AdminCommandWorkspace({
                 setActiveTab("queue");
                 setTierFilter("TYPE_1_SENSITIVE");
               }}
-              className="shrink-0 inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
             >
-              <ShieldAlert size={14} />
-              Review Type 1 Queue
+              <ShieldAlert size={15} />
+              Inspect Critical Queue
             </button>
           </div>
         </ElectricBorder>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 p-1.5 shadow-2xs w-fit">
-        {(
-          [
-            { key: "queue", label: "Live Intake Feed", icon: Layers },
-            { key: "hierarchy", label: "Authority Hierarchy & DB Control", icon: Crown },
-            { key: "map", label: "Spatial Hotspot Map", icon: MapIcon },
-            { key: "analytics", label: "Demand Forecasting", icon: BarChart3 },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.key;
-          return (
+      {/* Workspace Tab Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F4F4F5] border border-[#E4E4E7] p-1.5 w-fit">
+          {tabOptions.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-bold transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[#18181B] text-white"
+                    : "text-[#52525B] hover:text-[#18181B] hover:bg-white"
+                }`}
+              >
+                <Icon size={15} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {tierLevel === "TAHSIL" && (
+          <div className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white p-1">
             <button
-              key={tab.key}
               type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                active
-                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs"
-                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+              onClick={() => setTahsilScope("OWN_QUEUE")}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                tahsilScope === "OWN_QUEUE"
+                  ? "bg-[#1D4ED8] text-white"
+                  : "text-[#52525B] hover:bg-[#F4F4F5]"
               }`}
             >
-              <Icon size={14} />
-              <span>{tab.label}</span>
+              Assigned to Tahsil ({grievances.filter((g) => g.assignedAuthorityId === session?.authorityId).length})
             </button>
-          );
-        })}
+            <button
+              type="button"
+              onClick={() => setTahsilScope("LOCAL_BODIES")}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
+                tahsilScope === "LOCAL_BODIES"
+                  ? "bg-[#1D4ED8] text-white"
+                  : "text-[#52525B] hover:bg-[#F4F4F5]"
+              }`}
+            >
+              Monitor Town Local Bodies
+            </button>
+          </div>
+        )}
       </div>
 
       {activeTab === "queue" && (
         <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/80 p-4">
-            <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E4E4E7] p-4 shadow-xs">
+            <div className="flex flex-wrap border border-[#D4D4D8] rounded-md bg-[#FAFAFA] divide-x divide-[#E4E4E7] overflow-hidden">
               {(
                 [
-                  { key: "ALL", label: `All (${grievances.length})` },
+                  { key: "ALL", label: `All (${scopedGrievances.length})` },
                   { key: "TYPE_1_SENSITIVE", label: `Type 1 · Sensitive (${metrics.type1Count})` },
-                  { key: "TYPE_2_AUTOMATED", label: `Type 2 · AI Handled (${metrics.type2Count})` },
-                  { key: "TYPE_3_INVALID", label: `Type 3 · Filtered (${metrics.type3Count})` },
+                  { key: "TYPE_2_AUTOMATED", label: `Type 2 · Automated (${metrics.type2Count})` },
+                  ...(tierLevel === "DISTRICT"
+                    ? [{ key: "TYPE_3_INVALID" as const, label: `Type 3 · Filtered (${metrics.type3Count})` }]
+                    : []),
                 ] as const
               ).map((chip) => (
                 <button
                   key={chip.key}
                   type="button"
                   onClick={() => setTierFilter(chip.key)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
+                  className={`px-3.5 py-2 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
                     tierFilter === chip.key
-                      ? "bg-slate-900 text-white border-slate-900"
-                      : "bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300"
+                      ? "bg-[#18181B] text-white"
+                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
                   }`}
                 >
                   {chip.label}
@@ -533,241 +653,355 @@ export default function AdminCommandWorkspace({
               ))}
             </div>
 
-            <div className="relative w-full lg:w-72">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <div className="relative w-full lg:w-76">
+              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#52525B]" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search ID, ward, PIN, category..."
-                className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
               />
             </div>
           </div>
 
           <div className="space-y-3">
-            {filteredGrievances.map((g) => (
-              <div
-                key={g.id}
-                className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 p-4 sm:p-5 shadow-2xs hover:border-indigo-200 transition-all"
-              >
-                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                  <div className="space-y-1.5 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-extrabold text-slate-900">
-                        {g.id}
+            {filteredGrievances.map((g) => {
+              const checklist = getChecklistForGrievance(g);
+              const doneCount = checklist.filter((c) => c.completed).length;
+
+              return (
+                <div
+                  key={g.id}
+                  className="rounded-lg bg-white border border-[#E4E4E7] p-5 hover:border-[#D4D4D8] transition-colors shadow-xs space-y-3"
+                >
+                  <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-extrabold text-[#18181B]">
+                          {g.id}
+                        </span>
+                        <span
+                          className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${tierBadge(
+                            g.tier
+                          )}`}
+                        >
+                          {g.tierLabel}
+                        </span>
+                        <span className="text-sm font-semibold text-[#1D4ED8]">{g.category}</span>
+                        {g.assignedRank > 0 && (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold px-2.5 py-0.5 rounded-md bg-[#F4F4F5] text-[#18181B] border border-[#E4E4E7]">
+                            {g.assignedRank === 1 && <Crown size={12} className="text-[#B91C1C]" />}
+                            Rank #{g.assignedRank} · {g.assignedAuthorityName}
+                          </span>
+                        )}
+                        {g.tier !== "TYPE_3_INVALID" && checklist.length > 0 && (
+                          <span
+                            className={`inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
+                              g.status === "Resolved"
+                                ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
+                                : "bg-[#FAFAFA] text-[#52525B] border-[#E4E4E7]"
+                            }`}
+                          >
+                            <ClipboardCheck size={12} />
+                            {doneCount}/{checklist.length} Checked
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="text-base sm:text-lg font-bold text-[#18181B]">{g.title}</h3>
+
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-[#52525B]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <MapPin size={14} className="text-[#1D4ED8]" />
+                          {g.ward} · PIN {g.pinCode}
+                        </span>
+                        <span className="font-mono text-xs font-medium text-[#1D4ED8]">
+                          {g.latitude.toFixed(4)}° N, {g.longitude.toFixed(4)}° E
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          {g.source === "Voice Dictation" ? <Mic size={14} /> : <Monitor size={14} />}
+                          {g.source}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Tier-Scoped Action Controls */}
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      {/* Level 1 District can transfer to Tahsil OR directly to Local Bodies */}
+                      {tierLevel === "DISTRICT" && g.tier !== "TYPE_3_INVALID" && (
+                        <div className="flex items-center gap-1.5">
+                          <ArrowRightLeft size={14} className="text-[#1D4ED8] shrink-0" />
+                          <select
+                            aria-label={`Transfer ${g.id} to Tahsil or Local Body`}
+                            value=""
+                            onChange={(e) => handleTransferTicket(g.id, e.target.value)}
+                            className="h-10 px-3 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-xs sm:text-sm font-bold text-[#1D4ED8] focus:outline-none cursor-pointer"
+                          >
+                            <option value="" disabled>
+                              Transfer to Tahsil / Local Body...
+                            </option>
+                            <optgroup label="Level 2 · Tahsil Authority">
+                              {tahsilAuthorities.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  Rank #{t.rank} · {t.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                            <optgroup label="Level 3 · Local Government Bodies">
+                              {localBodyAuthorities.map((sub) => (
+                                <option key={sub.id} value={sub.id}>
+                                  Rank #{sub.rank} · {sub.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          </select>
+                        </div>
+                      )}
+
+                      {/* Level 2 Tahsil can transfer downwards ONLY to Local Bodies */}
+                      {tierLevel === "TAHSIL" &&
+                        g.assignedAuthorityId === session?.authorityId && (
+                          <div className="flex items-center gap-1.5">
+                            <ArrowRightLeft size={14} className="text-[#1D4ED8] shrink-0" />
+                            <select
+                              aria-label={`Assign ${g.id} to Local Government Body`}
+                              value=""
+                              onChange={(e) => handleTransferTicket(g.id, e.target.value)}
+                              className="h-10 px-3 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-xs sm:text-sm font-bold text-[#1D4ED8] focus:outline-none cursor-pointer"
+                            >
+                              <option value="" disabled>
+                                Dispatch to Local Body...
+                              </option>
+                              {localBodyAuthorities.map((sub) => (
+                                <option key={sub.id} value={sub.id}>
+                                  Rank #{sub.rank} · {sub.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
+                      {/* Level 3 Local Body gets direct Solved / Not Solved execution controls */}
+                      {tierLevel === "LOCAL_BODY" ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGrievanceSolvedState(g.id, g.status !== "Resolved")
+                          }
+                          className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                            g.status === "Resolved"
+                              ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
+                              : "border-[#D4D4D8] bg-white text-[#18181B] hover:border-[#047857] hover:text-[#047857]"
+                          }`}
+                        >
+                          <CheckCircle2 size={15} />
+                          <span>
+                            {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
+                          </span>
+                        </button>
+                      ) : (
+                        <select
+                          aria-label={`Update status for ${g.id}`}
+                          value={g.status}
+                          onChange={(e) =>
+                            handleStatusChange(g.id, e.target.value as GrievanceStatus)
+                          }
+                          className="h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-xs sm:text-sm font-semibold text-[#18181B] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+                        >
+                          {ALL_STATUSES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedId(g.id);
+                          setResolutionNoteDraft(g.resolutionNote ?? "");
+                        }}
+                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                      >
+                        <Navigation size={14} />
+                        <span>
+                          {tierLevel === "LOCAL_BODY"
+                            ? "Checklist & Map"
+                            : "Location & Timeline"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Full Dates & Status Strip */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#F4F4F5] text-xs">
+                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                      <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                        Filed Date
+                      </span>
+                      <span className="font-semibold text-[#18181B]">
+                        {formatCivicDate(g.createdAt)}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                      <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                        Transferred Date
+                      </span>
+                      <span className="font-semibold text-[#18181B]">
+                        {g.transferredAt ? formatCivicDate(g.transferredAt) : "Direct Assignment"}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                      <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                        SLA Due Date
+                      </span>
+                      <span className="font-semibold text-[#B45309]">
+                        {g.slaDueAt ? formatCivicDate(g.slaDueAt) : g.slaEta}
+                      </span>
+                    </div>
+                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                      <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                        Resolved Date
                       </span>
                       <span
-                        className={`font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${tierBadge(
-                          g.tier
-                        )}`}
+                        className={`font-semibold ${
+                          g.resolvedAt ? "text-[#047857]" : "text-[#52525B]"
+                        }`}
                       >
-                        {g.tierLabel}
-                      </span>
-                      <span className="text-xs font-semibold text-indigo-700">
-                        {g.category}
-                      </span>
-                      {g.assignedRank > 0 && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                          {g.assignedRank === 1 && <Crown size={11} className="text-amber-600" />}
-                          Rank #{g.assignedRank} · {g.assignedAuthorityName}
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                      {g.title}
-                    </h3>
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin size={12} className="text-indigo-600" />
-                        {g.ward} · PIN {g.pinCode}
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-600">
-                        {g.latitude.toFixed(4)}° N, {g.longitude.toFixed(4)}° E
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        {g.source === "Voice Dictation" ? <Mic size={12} /> : <Monitor size={12} />}
-                        {g.source}
+                        {g.resolvedAt ? formatCivicDate(g.resolvedAt) : "Not Solved Yet"}
                       </span>
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {g.tier === "TYPE_1_SENSITIVE" && (
-                      <div className="flex items-center gap-1.5">
-                        <ArrowRightLeft size={13} className="text-indigo-600 shrink-0" />
-                        <select
-                          aria-label={`Transfer ${g.id} to lower authority`}
-                          value=""
-                          onChange={(e) => handleTransferTicket(g.id, e.target.value)}
-                          className="h-9 px-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 text-xs font-semibold text-indigo-800 focus:border-indigo-500 focus:outline-none cursor-pointer"
-                        >
-                          <option value="" disabled>
-                            Transfer to Lower Authority...
-                          </option>
-                          {subordinateAuthorities
-                            .filter((a) => a.active)
-                            .map((sub) => (
-                              <option key={sub.id} value={sub.id}>
-                                Rank #{sub.rank} · {sub.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                    )}
-
-                    <select
-                      aria-label={`Update status for ${g.id}`}
-                      value={g.status}
-                      onChange={(e) =>
-                        handleStatusChange(g.id, e.target.value as GrievanceStatus)
-                      }
-                      className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:border-indigo-500 focus:outline-none cursor-pointer"
-                    >
-                      {ALL_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => setInspected(g)}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      <Navigation size={13} />
-                      <span>Location & Origin</span>
-                    </button>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {filteredGrievances.length === 0 && (
-              <div className="rounded-2xl border border-slate-200 bg-white/85 p-10 text-center text-sm text-slate-500">
-                No grievances match your current search or tier filter.
+              <div className="rounded-lg border border-[#E4E4E7] bg-white p-10 text-center text-base text-[#52525B]">
+                No grievances assigned to this view right now.
               </div>
             )}
           </div>
         </div>
       )}
 
-      {activeTab === "hierarchy" && (
+      {activeTab === "hierarchy" && tierLevel !== "LOCAL_BODY" && (
         <div className="space-y-6">
           <SpotlightCard
             theme="light"
-            spotlightColor="#4F46E5"
-            intensity={0.08}
-            className="!rounded-2xl !p-5 sm:!p-6 border border-slate-200/85 !bg-white/85 backdrop-blur-xl"
+            spotlightColor="#1D4ED8"
+            intensity={0.05}
+            className="!rounded-lg !p-6 border border-[#E4E4E7] !bg-white !shadow-xs"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Authority Hierarchy & Ranking Database
+                <h2 className="text-xl font-extrabold text-[#18181B]">
+                  3-Tier Administrative Hierarchy & Body Readiness
                 </h2>
-                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                  Rank #1 holds supreme override rights and receives all Type 1 Sensitive Grievances first. Manage subordinate directorates below—changes sync immediately with Citizen Triage and Transfer dropdowns.
+                <p className="text-sm sm:text-base text-[#52525B] mt-1">
+                  Level 1 (District Apex) routes to Level 2 (Tahsil) or directly to the 6 Level 3 Local Government Bodies (Hospital Management, Fire Brigade, Water Supply, Sanitation, PWD Roads, and MSEDCL Electrical).
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewAuth((prev) => ({ ...prev, rank: authorities.length + 1 }));
-                  setShowAddAuthority((v) => !v);
-                }}
-                className="shrink-0 inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-xs font-semibold shadow-sm cursor-pointer"
-              >
-                <Plus size={15} />
-                <span>{showAddAuthority ? "Close Form" : "Add Subordinate Authority"}</span>
-              </button>
+              {tierLevel === "DISTRICT" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewAuth((prev) => ({ ...prev, rank: authorities.length + 1 }));
+                    setShowAddAuthority((v) => !v);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
+                >
+                  <Plus size={16} />
+                  <span>{showAddAuthority ? "Close Form" : "Add Local Body"}</span>
+                </button>
+              )}
             </div>
 
-            {showAddAuthority && (
+            {showAddAuthority && tierLevel === "DISTRICT" && (
               <form
                 onSubmit={handleAddAuthority}
-                className="mt-5 pt-5 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-3 gap-3.5"
+                className="mt-6 pt-6 border-t border-[#E4E4E7] grid grid-cols-1 md:grid-cols-3 gap-4"
               >
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Authority Name *
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                    Body Name *
                   </label>
                   <input
                     required
                     type="text"
-                    placeholder="e.g. Urban Traffic & Transport Directorate"
+                    placeholder="e.g. Municipal Parks & Arboriculture"
                     value={newAuth.name}
                     onChange={(e) => setNewAuth({ ...newAuth, name: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                     Department Scope *
                   </label>
                   <input
                     required
                     type="text"
-                    placeholder="e.g. Signals, Signage & Corridor Safety"
+                    placeholder="e.g. Urban Canopy & Public Gardens"
                     value={newAuth.department}
                     onChange={(e) => setNewAuth({ ...newAuth, department: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                     Jurisdiction
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. All Arterial Roads"
+                    placeholder="e.g. All 24 Municipal Wards"
                     value={newAuth.jurisdiction}
                     onChange={(e) => setNewAuth({ ...newAuth, jurisdiction: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                     Head Officer Title
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. Deputy Commissioner (Traffic)"
+                    placeholder="e.g. Garden Superintendent"
                     value={newAuth.headTitle}
                     onChange={(e) => setNewAuth({ ...newAuth, headTitle: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                     Official Email
                   </label>
                   <input
                     type="email"
-                    placeholder="traffic@district.gov.in"
+                    placeholder="parks.body@nanded.gov.in"
                     value={newAuth.contactEmail}
                     onChange={(e) => setNewAuth({ ...newAuth, contactEmail: e.target.value })}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                      Target Rank (≥ 2)
+                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                      Rank (≥ 3)
                     </label>
                     <input
                       type="number"
-                      min={2}
+                      min={3}
                       max={authorities.length + 1}
                       value={newAuth.rank}
                       onChange={(e) => setNewAuth({ ...newAuth, rank: Number(e.target.value) })}
-                      className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white font-mono text-xs text-slate-900"
+                      className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] font-mono text-sm text-[#18181B]"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                       SLA Hours
                     </label>
                     <input
@@ -775,16 +1009,16 @@ export default function AdminCommandWorkspace({
                       min={1}
                       value={newAuth.slaHours}
                       onChange={(e) => setNewAuth({ ...newAuth, slaHours: Number(e.target.value) })}
-                      className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-white font-mono text-xs text-slate-900"
+                      className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] font-mono text-sm text-[#18181B]"
                     />
                   </div>
                 </div>
                 <div className="md:col-span-3 flex justify-end pt-1">
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 h-9 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
                   >
-                    <Save size={13} />
+                    <Save size={14} />
                     Save to Authorities DB
                   </button>
                 </div>
@@ -795,54 +1029,61 @@ export default function AdminCommandWorkspace({
           <div className="space-y-3">
             {authorities.map((auth, idx) => {
               const assignedCount = grievances.filter(
-                (g) => g.assignedAuthorityId === auth.id && g.tier !== "TYPE_3_INVALID"
+                (g) => g.assignedAuthorityId === auth.id && g.tier !== "TYPE_3_INVALID" && g.status !== "Resolved"
+              ).length;
+              const solvedCount = grievances.filter(
+                (g) => g.assignedAuthorityId === auth.id && g.status === "Resolved"
               ).length;
               const isEditing = editingAuthId === auth.id && editDraft;
 
               return (
                 <div
                   key={auth.id}
-                  className={`rounded-2xl border p-4 sm:p-5 backdrop-blur-xl transition-all ${
-                    auth.isApex
-                      ? "bg-gradient-to-r from-indigo-50/90 via-white to-violet-50/80 border-indigo-300 shadow-sm"
+                  className={`rounded-lg border p-5 transition-colors ${
+                    auth.tierLevel === "DISTRICT"
+                      ? "bg-[#FEF2F2] border-[#FECACA] border-l-4 border-l-[#B91C1C]"
+                      : auth.tierLevel === "TAHSIL"
+                      ? "bg-[#EFF6FF] border-[#BFDBFE] border-l-4 border-l-[#1D4ED8]"
                       : auth.active
-                      ? "bg-white/85 border-slate-200/85"
-                      : "bg-slate-100/80 border-slate-200 opacity-75"
+                      ? "bg-white border-[#E4E4E7]"
+                      : "bg-[#F4F4F5] border-[#E4E4E7] opacity-75"
                   }`}
                 >
                   {isEditing ? (
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                       <div>
-                        <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
                           Authority Name
                         </label>
                         <input
                           type="text"
                           value={editDraft.name}
                           onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
-                          className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
+                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
                           Department
                         </label>
                         <input
                           type="text"
                           value={editDraft.department}
                           onChange={(e) => setEditDraft({ ...editDraft, department: e.target.value })}
-                          className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-mono uppercase text-slate-500 mb-1">
-                          Jurisdiction & Head
+                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
+                          Equipment / Queue Status
                         </label>
                         <input
                           type="text"
-                          value={editDraft.jurisdiction}
-                          onChange={(e) => setEditDraft({ ...editDraft, jurisdiction: e.target.value })}
-                          className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-xs"
+                          value={editDraft.equipmentStatus ?? ""}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, equipmentStatus: e.target.value })
+                          }
+                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm"
                         />
                       </div>
                       <div className="flex items-center gap-2 justify-end">
@@ -853,14 +1094,14 @@ export default function AdminCommandWorkspace({
                           onChange={(e) =>
                             setEditDraft({ ...editDraft, slaHours: Number(e.target.value) || 24 })
                           }
-                          className="w-20 h-9 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
+                          className="w-20 h-10 px-2.5 rounded-md border border-[#D4D4D8] bg-white font-mono text-sm"
                         />
                         <button
                           type="button"
                           onClick={handleSaveEdit}
-                          className="inline-flex items-center gap-1 h-9 px-3.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#18181B] text-white text-sm font-bold cursor-pointer"
                         >
-                          <Save size={13} />
+                          <Save size={14} />
                           Save
                         </button>
                         <button
@@ -869,7 +1110,7 @@ export default function AdminCommandWorkspace({
                             setEditingAuthId(null);
                             setEditDraft(null);
                           }}
-                          className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold cursor-pointer"
+                          className="h-10 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -877,105 +1118,119 @@ export default function AdminCommandWorkspace({
                     </div>
                   ) : (
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="flex items-start gap-3.5">
+                      <div className="flex items-start gap-4">
                         <div
-                          className={`flex h-11 w-11 shrink-0 flex-col items-center justify-center rounded-xl font-mono font-extrabold ${
-                            auth.isApex
-                              ? "bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm"
-                              : "bg-slate-100 text-slate-800 border border-slate-200"
+                          className={`flex h-12 w-14 shrink-0 flex-col items-center justify-center rounded-md font-mono font-extrabold ${
+                            auth.tierLevel === "DISTRICT"
+                              ? "bg-[#18181B] text-white"
+                              : auth.tierLevel === "TAHSIL"
+                              ? "bg-[#1D4ED8] text-white"
+                              : "bg-[#F4F4F5] text-[#18181B] border border-[#E4E4E7]"
                           }`}
                         >
-                          <span className="text-[9px] uppercase opacity-75">Rank</span>
-                          <span className="text-sm leading-none">#{auth.rank}</span>
+                          <span className="text-[10px] uppercase opacity-80">Rank</span>
+                          <span className="text-base leading-none">#{auth.rank}</span>
                         </div>
 
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                            <h3 className="text-base sm:text-lg font-bold text-[#18181B]">
                               {auth.name}
                             </h3>
-                            {auth.isApex ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-600 text-white font-mono text-[10px] font-bold">
-                                <Crown size={10} />
-                                SUPREME APEX OVERRIDE
-                              </span>
-                            ) : (
-                              <span
-                                className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  auth.active
-                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                    : "bg-slate-200 text-slate-600 border-slate-300"
-                                }`}
-                              >
-                                {auth.active ? "ACTIVE" : "PAUSED"}
-                              </span>
-                            )}
-                            <span className="font-mono text-[11px] text-slate-500">
-                              {assignedCount} active tickets · {auth.slaHours}h SLA
+                            <span
+                              className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
+                                auth.tierLevel === "DISTRICT"
+                                  ? "bg-[#18181B] text-white border-[#18181B]"
+                                  : auth.tierLevel === "TAHSIL"
+                                  ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
+                                  : auth.active
+                                  ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
+                                  : "bg-[#F4F4F5] text-[#52525B] border-[#D4D4D8]"
+                              }`}
+                            >
+                              {auth.tierLevel === "DISTRICT"
+                                ? "LEVEL 1 · DISTRICT"
+                                : auth.tierLevel === "TAHSIL"
+                                ? "LEVEL 2 · TAHSIL"
+                                : auth.active
+                                ? "LEVEL 3 · ACTIVE"
+                                : "PAUSED"}
+                            </span>
+                            <span className="font-mono text-xs font-semibold text-[#52525B]">
+                              {assignedCount} pending • {solvedCount} solved • {auth.slaHours}h SLA
                             </span>
                           </div>
 
-                          <p className="text-xs text-slate-600">
-                            <strong className="text-slate-800">{auth.department}</strong> — {auth.jurisdiction}
+                          <p className="text-sm text-[#52525B]">
+                            <strong className="text-[#18181B]">{auth.department}</strong> —{" "}
+                            {auth.jurisdiction}
                           </p>
-                          <p className="font-mono text-[11px] text-slate-500">
+                          <p className="font-mono text-xs text-[#1D4ED8]">
                             {auth.headTitle} • {auth.contactEmail}
                           </p>
+                          {auth.equipmentStatus && (
+                            <p className="inline-flex items-center gap-1.5 font-mono text-xs text-[#047857] mt-0.5">
+                              <Activity size={12} />
+                              <span>Equipment & Queue: {auth.equipmentStatus}</span>
+                            </p>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        {!auth.isApex && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={idx <= 1}
-                              onClick={() => handleMoveRank(auth.id, "up")}
-                              title="Promote Rank"
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-35 cursor-pointer"
-                            >
-                              <ArrowUp size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx >= authorities.length - 1}
-                              onClick={() => handleMoveRank(auth.id, "down")}
-                              title="Lower Rank"
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-35 cursor-pointer"
-                            >
-                              <ArrowDown size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleActive(auth.id)}
-                              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-                            >
-                              {auth.active ? "Pause" : "Activate"}
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingAuthId(auth.id);
-                            setEditDraft({ ...auth });
-                          }}
-                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-xs font-semibold text-slate-700 cursor-pointer"
-                        >
-                          <Edit3 size={12} />
-                          Edit
-                        </button>
-                        {!auth.isApex && (
+                      {tierLevel === "DISTRICT" && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {!auth.isApex && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx <= 1}
+                                onClick={() => handleMoveRank(auth.id, "up")}
+                                title="Promote Rank"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] disabled:opacity-35 cursor-pointer"
+                              >
+                                <ArrowUp size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx >= authorities.length - 1}
+                                onClick={() => handleMoveRank(auth.id, "down")}
+                                title="Lower Rank"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] disabled:opacity-35 cursor-pointer"
+                              >
+                                <ArrowDown size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleActive(auth.id)}
+                                className="h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] cursor-pointer"
+                              >
+                                {auth.active ? "Pause" : "Activate"}
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
-                            onClick={() => handleDeleteAuthority(auth.id)}
-                            title="Remove Subordinate Authority"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                            onClick={() => {
+                              setEditingAuthId(auth.id);
+                              setEditDraft({ ...auth });
+                            }}
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:border-[#1D4ED8] text-sm font-semibold text-[#18181B] cursor-pointer"
                           >
-                            <Trash2 size={13} />
+                            <Edit3 size={13} />
+                            Edit
                           </button>
-                        )}
-                      </div>
+                          {auth.tierLevel === "LOCAL_BODY" && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAuthority(auth.id)}
+                              title="Remove Local Body"
+                              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -986,18 +1241,18 @@ export default function AdminCommandWorkspace({
       )}
 
       {activeTab === "map" && (
-        <div className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 p-5 space-y-4">
+        <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
-                Municipal Spatial Hotspot Map
+              <h2 className="text-xl font-extrabold text-[#18181B]">
+                Leaflet Exact Origin Map ({session?.bodyName ?? "District"})
               </h2>
-              <p className="text-xs text-slate-500">
-                Live GPS pins & ward density clusters synced directly with Citizen Portal submissions
+              <p className="text-sm text-[#52525B]">
+                Live GPS pins & ward clusters scoped to grievances accessible by your tier
               </p>
             </div>
-            <span className="font-mono text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-3 py-1 rounded-full">
-              {mapGrievances.length} Geo-Tagged Grievances
+            <span className="font-mono text-xs font-bold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 rounded-md">
+              {mapGrievances.length} Geo-Tagged Locations
             </span>
           </div>
 
@@ -1009,49 +1264,49 @@ export default function AdminCommandWorkspace({
         </div>
       )}
 
-      {activeTab === "analytics" && (
+      {activeTab === "analytics" && tierLevel !== "LOCAL_BODY" && (
         <div className="space-y-6">
-          <div className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 p-5 space-y-4">
+          <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
+                <h2 className="text-xl font-extrabold text-[#18181B]">
                   7-Day Civic Demand Forecasting
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Projected grievance inflow & category distribution across District Authorities
+                <p className="text-sm text-[#52525B]">
+                  Projected grievance inflow & category distribution across District & Tahsil tiers
                 </p>
               </div>
               <select
                 value={forecastDept}
                 onChange={(e) => setForecastDept(e.target.value)}
-                className="h-9 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                className="h-10 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold text-[#18181B]"
               >
                 <option value="All Municipal Categories">All Municipal Categories</option>
-                <option value="Health & Hospital Safety">Health & Hospital Safety</option>
-                <option value="Water & Sanitation">Water & Sanitation</option>
-                <option value="PWD Roads & Streetlights">PWD Roads & Streetlights</option>
+                <option value="Hospital & Health Safety">Hospital & Health Safety</option>
+                <option value="Water Supply & Sanitation">Water Supply & Sanitation</option>
+                <option value="PWD Roads & MSEDCL Power">PWD Roads & MSEDCL Power</option>
               </select>
             </div>
 
             <ChartContainer config={forecastConfig} className="h-[260px] w-full">
               <AreaChart data={forecastSeries} margin={{ left: 8, right: 8, top: 10 }}>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="date" tickLine={false} axisLine={false} fontSize={12} />
+                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E4E4E7" />
+                <XAxis dataKey="date" tickLine={false} axisLine={false} fontSize={13} />
                 <ChartTooltip content={<ChartTooltipContent />} />
                 <Area
                   dataKey="upper"
                   type="monotone"
-                  fill="#0891B2"
-                  fillOpacity={0.12}
-                  stroke="#0891B2"
+                  fill="#1D4ED8"
+                  fillOpacity={0.1}
+                  stroke="#1D4ED8"
                   strokeDasharray="4 4"
                 />
                 <Area
                   dataKey="predicted"
                   type="monotone"
-                  fill="#4F46E5"
-                  fillOpacity={0.22}
-                  stroke="#4F46E5"
+                  fill="#18181B"
+                  fillOpacity={0.14}
+                  stroke="#18181B"
                   strokeWidth={2.5}
                 />
               </AreaChart>
@@ -1059,28 +1314,28 @@ export default function AdminCommandWorkspace({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 p-5 space-y-3">
-              <h3 className="text-base font-bold text-slate-900">Top Active Categories</h3>
+            <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-3 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#18181B]">Top Active Categories</h3>
               <ChartContainer config={categoryConfig} className="h-[240px] w-full">
                 <BarChart data={categoryBreakdown} margin={{ left: 4, right: 4, top: 18 }}>
-                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E4E4E7" />
                   <XAxis
                     dataKey="category"
                     tickLine={false}
                     axisLine={false}
-                    fontSize={11}
+                    fontSize={12}
                     tickFormatter={(v: string) => (v.length > 14 ? `${v.slice(0, 14)}…` : v)}
                   />
                   <ChartTooltip content={<ChartTooltipContent />} />
-                  <Bar dataKey="count" fill="#4F46E5" radius={[8, 8, 0, 0]}>
-                    <LabelList position="top" fontSize={11} fill="#334155" />
+                  <Bar dataKey="count" fill="#18181B" radius={[4, 4, 0, 0]}>
+                    <LabelList position="top" fontSize={12} fill="#18181B" />
                   </Bar>
                 </BarChart>
               </ChartContainer>
             </div>
 
-            <div className="rounded-2xl bg-white/85 backdrop-blur-xl border border-slate-200/85 p-5 space-y-3">
-              <h3 className="text-base font-bold text-slate-900">Triage Outcome Split</h3>
+            <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-3 shadow-xs">
+              <h3 className="text-lg font-extrabold text-[#18181B]">Triage Outcome Split</h3>
               <ChartContainer config={statusPieConfig} className="h-[240px] w-full">
                 <PieChart>
                   <ChartTooltip content={<ChartTooltipContent />} />
@@ -1090,7 +1345,7 @@ export default function AdminCommandWorkspace({
                     nameKey="status"
                     innerRadius={52}
                     outerRadius={88}
-                    paddingAngle={3}
+                    paddingAngle={2}
                   />
                 </PieChart>
               </ChartContainer>
@@ -1099,85 +1354,142 @@ export default function AdminCommandWorkspace({
         </div>
       )}
 
+      {/* Detailed Grievance Inspector Drawer: Leaflet Map + Dates + Checklist + Tier Transfer */}
       {inspected && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="inspector-title"
-          className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-xs flex items-center justify-end p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-[#18181B]/55 flex items-center justify-end p-0 sm:p-4"
         >
-          <div className="w-full max-w-2xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-2xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 bg-slate-50/80">
+          <div className="w-full max-w-2xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-lg bg-white border border-[#E4E4E7] flex flex-col overflow-hidden shadow-lg">
+            <div className="flex items-center justify-between gap-4 border-b border-[#E4E4E7] px-6 py-4 bg-[#FAFAFA]">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-extrabold text-slate-900">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono text-sm font-extrabold text-[#18181B]">
                     {inspected.id}
                   </span>
                   <span
-                    className={`font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${tierBadge(
+                    className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${tierBadge(
                       inspected.tier
                     )}`}
                   >
                     {inspected.tierLabel}
                   </span>
+                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E4E4E7] text-[#18181B]">
+                    {inspected.status}
+                  </span>
                 </div>
-                <h2 id="inspector-title" className="text-base font-bold text-slate-900 mt-0.5">
-                  Location, Origin & Authority Transfer Inspector
+                <h2 id="inspector-title" className="text-lg font-extrabold text-[#18181B] mt-1">
+                  Exact Location, Timeline & Execution Checklist
                 </h2>
               </div>
               <button
                 type="button"
-                onClick={() => setInspected(null)}
+                onClick={() => setInspectedId(null)}
                 aria-label="Close inspector"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-slate-900 cursor-pointer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white text-[#52525B] hover:text-[#18181B] cursor-pointer"
               >
-                <X size={16} />
+                <X size={17} />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
+            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
               <div className="space-y-1.5">
-                <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
                   Citizen Submission ({inspected.source} · {inspected.language.toUpperCase()})
                 </span>
-                <p className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-sm text-slate-800 leading-relaxed">
+                <p className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 text-[15px] text-[#18181B] leading-relaxed">
                   {inspected.description}
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4 space-y-3">
+              {/* Timeline & Dates Card */}
+              <div className="rounded-lg border border-[#E4E4E7] bg-white p-4 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+                  <CalendarClock size={15} className="text-[#1D4ED8]" />
+                  <span>Grievance Timeline & SLA Dates</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                      Filed
+                    </span>
+                    <span className="font-semibold text-[#18181B]">
+                      {formatCivicDate(inspected.createdAt)}
+                    </span>
+                  </div>
+                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                      Transferred
+                    </span>
+                    <span className="font-semibold text-[#18181B]">
+                      {inspected.transferredAt
+                        ? formatCivicDate(inspected.transferredAt)
+                        : "Direct Route"}
+                    </span>
+                  </div>
+                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                      SLA Due
+                    </span>
+                    <span className="font-semibold text-[#B45309]">
+                      {inspected.slaDueAt ? formatCivicDate(inspected.slaDueAt) : inspected.slaEta}
+                    </span>
+                  </div>
+                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                      Resolved
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        inspected.resolvedAt ? "text-[#047857]" : "text-[#52525B]"
+                      }`}
+                    >
+                      {inspected.resolvedAt
+                        ? formatCivicDate(inspected.resolvedAt)
+                        : "Not Solved Yet"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Exact Location & Leaflet Origin Map */}
+              <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-5 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800">
-                    <MapPin size={14} />
-                    Exact Origin & GPS Coordinates
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+                    <MapPin size={15} className="text-[#1D4ED8]" />
+                    Exact Origin & Leaflet GPS Coordinates
                   </span>
-                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-700">
+                  <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-md bg-white border border-[#BFDBFE] text-[#1D4ED8]">
                     {inspected.latitude.toFixed(4)}° N, {inspected.longitude.toFixed(4)}° E
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                  <div className="rounded-xl bg-white border border-indigo-100 p-2.5">
-                    <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
+                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
+                    <span className="text-xs font-mono uppercase text-[#52525B] block">
                       Municipal Ward
                     </span>
-                    <span className="font-bold text-slate-900">{inspected.ward}</span>
+                    <span className="font-bold text-[#18181B]">{inspected.ward}</span>
                   </div>
-                  <div className="rounded-xl bg-white border border-indigo-100 p-2.5">
-                    <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
+                    <span className="text-xs font-mono uppercase text-[#52525B] block">
                       Landmark
                     </span>
-                    <span className="font-semibold text-slate-800">{inspected.landmark}</span>
+                    <span className="font-semibold text-[#18181B]">{inspected.landmark}</span>
                   </div>
-                  <div className="rounded-xl bg-white border border-indigo-100 p-2.5">
-                    <span className="text-[10px] font-mono uppercase text-slate-400 block">
+                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
+                    <span className="text-xs font-mono uppercase text-[#52525B] block">
                       PIN Code
                     </span>
-                    <span className="font-mono font-bold text-slate-900">{inspected.pinCode}</span>
+                    <span className="font-mono font-bold text-[#18181B]">
+                      {inspected.pinCode}
+                    </span>
                   </div>
                 </div>
 
-                <div className="overflow-hidden rounded-xl border border-indigo-200/80">
+                <div className="overflow-hidden rounded-md border border-[#E4E4E7]">
                   <AdminGrievanceMap
                     grievances={[
                       {
@@ -1191,85 +1503,189 @@ export default function AdminCommandWorkspace({
                         status: inspected.status,
                       },
                     ]}
-                    heightClass="h-[200px]"
+                    heightClass="h-[220px]"
                   />
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-800">
-                    <Bot size={14} className="text-indigo-600" />
+              {/* Interactive Problem Resolution Checklist */}
+              {inspected.tier !== "TYPE_3_INVALID" && (
+                <div className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+                      <ClipboardCheck size={16} className="text-[#047857]" />
+                      Field Resolution Checklist
+                    </span>
+                    <span
+                      className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
+                        inspected.status === "Resolved"
+                          ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
+                          : "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]"
+                      }`}
+                    >
+                      {inspected.status === "Resolved"
+                        ? "PROBLEM SOLVED"
+                        : "NOT SOLVED YET"}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {getChecklistForGrievance(inspected).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => toggleGrievanceChecklistItem(inspected.id, item.id)}
+                        className={`w-full flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                          item.completed
+                            ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#18181B]"
+                            : "bg-[#FAFAFA] border-[#E4E4E7] text-[#52525B] hover:bg-white"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 text-sm font-medium">
+                          {item.completed ? (
+                            <CheckSquare size={17} className="text-[#047857] shrink-0" />
+                          ) : (
+                            <Square size={17} className="text-[#71717A] shrink-0" />
+                          )}
+                          <span>{item.label}</span>
+                        </span>
+                        {item.completedAt && (
+                          <span className="font-mono text-[11px] text-[#047857] shrink-0">
+                            {formatCivicDate(item.completedAt)}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      value={resolutionNoteDraft}
+                      onChange={(e) => setResolutionNoteDraft(e.target.value)}
+                      placeholder="Add field verification or equipment resolution note..."
+                      className="flex-1 h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setGrievanceSolvedState(
+                          inspected.id,
+                          inspected.status !== "Resolved",
+                          resolutionNoteDraft.trim() || undefined
+                        )
+                      }
+                      className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold cursor-pointer ${
+                        inspected.status === "Resolved"
+                          ? "border border-[#D4D4D8] bg-white text-[#18181B] hover:bg-[#F4F4F5]"
+                          : "bg-[#047857] hover:bg-[#065F46] text-white"
+                      }`}
+                    >
+                      <CheckCircle2 size={15} />
+                      <span>
+                        {inspected.status === "Resolved"
+                          ? "Reopen as Not Solved"
+                          : "Confirm Problem Solved"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {inspected.resolutionNote && (
+                    <p className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] px-3.5 py-2 text-xs text-[#047857]">
+                      <strong>Verified Note:</strong> {inspected.resolutionNote}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-2.5">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#18181B]">
+                    <Bot size={15} className="text-[#1D4ED8]" />
                     AI Triage Reasoning
                   </span>
-                  <span className="font-mono font-bold text-emerald-700">
+                  <span className="font-mono font-bold text-[#047857]">
                     {inspected.confidence}% Confidence
                   </span>
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
+                <p className="text-[14px] text-[#52525B] leading-relaxed">
                   {inspected.aiReasoning}
                 </p>
-                <div className="pt-2 border-t border-slate-100 text-xs text-slate-700 whitespace-pre-line">
-                  <strong className="text-slate-900 block mb-1">Generated Action Plan:</strong>
+                <div className="pt-3 border-t border-[#E4E4E7] text-[14px] text-[#18181B] whitespace-pre-line leading-relaxed">
+                  <strong className="text-[#1D4ED8] block mb-1">Generated Action Plan:</strong>
                   {inspected.actionPlan}
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
-                    <Building2 size={14} className="text-indigo-600" />
-                    Current Authority:{" "}
+              <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#18181B]">
+                    <Building2 size={15} className="text-[#1D4ED8]" />
+                    Assigned Authority:{" "}
                     {inspected.assignedRank > 0
                       ? `Rank #${inspected.assignedRank} · ${inspected.assignedAuthorityName}`
                       : inspected.assignedAuthorityName}
                   </span>
-                  <span className="font-mono font-semibold text-indigo-700">
-                    {inspected.slaEta}
-                  </span>
+                  <span className="font-mono font-bold text-[#047857]">{inspected.slaEta}</span>
                 </div>
 
-                {inspected.tier === "TYPE_1_SENSITIVE" && (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <label className="text-xs font-semibold text-slate-700 shrink-0">
-                      Rank #1 Transfer Override:
+                {tierLevel !== "LOCAL_BODY" && inspected.tier !== "TYPE_3_INVALID" && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <label className="text-sm font-bold text-[#18181B] shrink-0">
+                      {tierLevel === "DISTRICT"
+                        ? "District Transfer Control:"
+                        : "Tahsil Dispatch Control:"}
                     </label>
                     <select
                       value=""
                       onChange={(e) => handleTransferTicket(inspected.id, e.target.value)}
-                      className="flex-1 h-9 px-3 rounded-xl border border-indigo-200 bg-white text-xs font-semibold text-indigo-800"
+                      className="flex-1 h-10 px-3 rounded-md border border-[#BFDBFE] bg-white text-sm font-bold text-[#1D4ED8] cursor-pointer"
                     >
                       <option value="" disabled>
-                        Select Subordinate Authority (Rank #2+)...
+                        {tierLevel === "DISTRICT"
+                          ? "Transfer to Tahsil or Local Body..."
+                          : "Dispatch to Local Government Body..."}
                       </option>
-                      {subordinateAuthorities
-                        .filter((a) => a.active)
-                        .map((sub) => (
+                      {tierLevel === "DISTRICT" && (
+                        <optgroup label="Level 2 · Tahsil Authority">
+                          {tahsilAuthorities.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              Rank #{t.rank} · {t.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Level 3 · Local Government Bodies">
+                        {localBodyAuthorities.map((sub) => (
                           <option key={sub.id} value={sub.id}>
                             Rank #{sub.rank} · {sub.name}
                           </option>
                         ))}
+                      </optgroup>
                     </select>
                   </div>
                 )}
 
                 {inspected.transferHistory.length > 0 && (
-                  <div className="space-y-1.5 pt-2 border-t border-slate-200/80">
-                    <span className="font-mono text-[10px] font-bold uppercase text-slate-500">
+                  <div className="space-y-2 pt-3 border-t border-[#E4E4E7]">
+                    <span className="font-mono text-xs font-bold uppercase text-[#1D4ED8]">
                       Transfer Audit History
                     </span>
                     {inspected.transferHistory.map((tr, i) => (
                       <div
                         key={i}
-                        className="rounded-lg bg-white border border-emerald-200/80 p-2.5 text-xs text-slate-700"
+                        className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] p-3 text-sm text-[#18181B]"
                       >
-                        <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
-                          <CheckCircle2 size={12} />
-                          <span>
-                            {tr.from} → {tr.to}
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-[#047857]">
+                          <span className="inline-flex items-center gap-1.5">
+                            <CheckCircle2 size={14} />
+                            <span>
+                              {tr.from} → {tr.to}
+                            </span>
                           </span>
+                          <span className="font-mono text-[11px]">{formatCivicDate(tr.at)}</span>
                         </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{tr.note}</p>
+                        <p className="text-xs text-[#52525B] mt-1">{tr.note}</p>
                       </div>
                     ))}
                   </div>

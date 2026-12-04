@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import { motion, useScroll, useSpring, useTransform } from "framer-motion";
@@ -10,30 +10,31 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   ArrowRight,
   ArrowUpRight,
+  Buildings,
+  CaretDown,
+  CheckCircle,
   Clock,
-  Globe2,
-  MapPin,
-  Mic,
+  Drop,
   ShieldCheck,
-  Sparkles,
-  UserCheck,
-  Building2,
-  CheckCircle2,
-} from "lucide-react";
+  ShieldWarning,
+  Users,
+  Wrench,
+  X,
+} from "@phosphor-icons/react";
 
 import Navbar from "@/components/Navbar";
 import DotGrid from "@/components/DotGrid";
 import SplitText from "@/components/SplitText";
-import GradientText from "@/components/GradientText";
 import RotatingText from "@/components/RotatingText";
 import CountUp from "@/components/CountUp";
+import TaglineReveal from "@/components/TaglineReveal";
 import ScrollStack, { ScrollStackItem } from "@/components/ScrollStack";
 import ScrollReveal from "@/components/ScrollReveal";
 import ScrollFloat from "@/components/ScrollFloat";
 import AnimatedContent from "@/components/AnimatedContent";
-import FadeContent from "@/components/FadeContent";
 import SpotlightCard from "@/components/SpotlightCard";
 import ClickSpark from "@/components/ClickSpark";
+import { HoverExpand_001 } from "@/components/ui/skiper-ui/skiper52";
 import { Link000, Link001, Link003 } from "@/components/ui/skiper-ui/skiper40";
 import { useLanguage } from "@/components/LanguageContext";
 
@@ -41,9 +42,6 @@ if (typeof window !== "undefined") {
   gsap.registerPlugin(ScrollTrigger);
 }
 
-/**
- * Keeps GSAP ScrollTrigger synchronized with Lenis inertial frames.
- */
 function LenisScrollTriggerBridge() {
   useLenis(() => {
     ScrollTrigger.update();
@@ -51,416 +49,552 @@ function LenisScrollTriggerBridge() {
   return null;
 }
 
+const FAQ_ITEMS = [
+  {
+    q: "How fast does an urgent safety grievance reach the District Collector?",
+    a: "Reports flagged as Type 1 Sensitive route straight to the Rank 1 District Authority queue within seconds, carrying exact ward coordinates, landmark data, and citizen escalation priority.",
+  },
+  {
+    q: "Can citizens report issues in Marathi or Hindi using voice?",
+    a: "Yes. Residents can switch between English, Hindi, and Marathi in the top bar and dictate directly with the microphone. Every submission displays a confirmation summary before filing.",
+  },
+  {
+    q: "What stops accidental pocket dials or test entries from flooding officers?",
+    a: "Type 3 noise filtering intercepts blank, gibberish, or accidental submissions with a polite prompt and a one click Edit and Resubmit option, keeping municipal queues focused on real civic work.",
+  },
+  {
+    q: "What happens when multiple neighbors report the same burst water pipe?",
+    a: "Duplicate reports within the same locality and time window link under a shared incident record so crews dispatch once while every resident retains their individual tracking receipt.",
+  },
+  {
+    q: "Can a citizen reopen a grievance if work on the ground is incomplete?",
+    a: "Yes. Every closed ticket includes a citizen verification check. Disputing a closure returns the grievance to active inspection with full SLA history preserved.",
+  },
+  {
+    q: "Do District Officers need special hardware to manage the Rank Hierarchy?",
+    a: "No. Officer Command runs directly in any desktop or mobile browser with live transfer controls from Rank 1 down to subordinate municipal directorates.",
+  },
+];
+
+const LEGAL_COPY = {
+  privacy: {
+    title: "Privacy Notice",
+    body: "SamadhanAI collects only the grievance text, selected municipal ward, and optional contact details needed for civic resolution. Diagnostic logs redact personal identifiers before entering audit traces.",
+  },
+  terms: {
+    title: "Terms of Civic Service",
+    body: "Submitted grievances are routed by automated three tier policy triage. Critical safety risks remain locked under Rank 1 human review and are never closed without accountable authority verification.",
+  },
+} as const;
+
 export default function HomePage() {
   const router = useRouter();
-  const { t } = useLanguage();
+  const { locale, t } = useLanguage();
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [legalModal, setLegalModal] = useState<"privacy" | "terms" | null>(null);
+
   const heroRef = useRef<HTMLElement>(null);
+  const impactPourRef = useRef<HTMLElement>(null);
+  const footerPourRef = useRef<HTMLElement>(null);
 
-  // Global document scroll progress -> 3px liquid gradient bar beneath navbar
-  const { scrollYProgress } = useScroll();
-  const scaleX = useSpring(scrollYProgress, {
-    stiffness: 160,
-    damping: 28,
-    restDelta: 0.001,
-  });
-
-  // Hero scroll-linked parallax
   const { scrollYProgress: heroProgress } = useScroll({
     target: heroRef,
     offset: ["start start", "end start"],
   });
-  const bgParallaxY = useTransform(heroProgress, [0, 1], ["0%", "28%"]);
-  const orbParallaxY = useTransform(heroProgress, [0, 1], ["0%", "42%"]);
-  const heroTextY = useTransform(heroProgress, [0, 1], ["0%", "-10%"]);
-  const heroOpacity = useTransform(heroProgress, [0, 0.85], [1, 0.25]);
+  const heroScale = useTransform(heroProgress, [0, 1], [1, 0.96]);
 
-  const handleCitizenPortal = () => {
-    router.push("/user");
-  };
+  // Liquid Pour Progress — Impact Section
+  const { scrollYProgress: rawImpactPour } = useScroll({
+    target: impactPourRef,
+    offset: ["start 88%", "center 42%"],
+  });
+  const impactPour = useSpring(rawImpactPour, {
+    stiffness: 75,
+    damping: 18,
+    restDelta: 0.001,
+  });
+  const impactLiquidY = useTransform(impactPour, [0, 1], ["100%", "0%"]);
+  const impactStreamH = useTransform(impactPour, [0, 0.2, 0.9, 1], [0, 72, 72, 16]);
+  const impactStreamOp = useTransform(impactPour, [0, 0.08, 0.92, 1], [0, 1, 1, 0.2]);
 
-  const handleOfficerPortal = () => {
-    router.push("/admin");
-  };
+  // Liquid Pour Progress — Footer Section
+  const { scrollYProgress: rawFooterPour } = useScroll({
+    target: footerPourRef,
+    offset: ["start 92%", "end 98%"],
+  });
+  const footerPour = useSpring(rawFooterPour, {
+    stiffness: 70,
+    damping: 18,
+    restDelta: 0.001,
+  });
+  const footerLiquidY = useTransform(footerPour, [0, 1], ["100%", "0%"]);
+  const footerStreamH = useTransform(footerPour, [0, 0.25, 0.95, 1], [0, 56, 56, 12]);
+  const footerStreamOp = useTransform(footerPour, [0, 0.1, 0.92, 1], [0, 1, 1, 0.2]);
+
+  const carouselSlides = [
+    {
+      src: "/civic-action-hero.jpg",
+      alt: "Water main and roadway drainage repair crew inspecting reported grievance",
+      code: "GRV 2409 · WATER MAIN AND DRAINAGE",
+    },
+    {
+      src: "/pexels-dibakar-roy-2432543-26202097.jpg",
+      alt: "Monsoon street flooding and barricade inspection",
+      code: "GRV 2402 · STORM WATER RELIEF",
+    },
+    {
+      src: "/pexels-tomfisk-5526877.jpg",
+      alt: "Industrial riverfront discharge inspection and sealing",
+      code: "GRV 2398 · POLLUTION CONTROL",
+    },
+    {
+      src: "/pexels-francesco-ungaro-9953451.jpg",
+      alt: "Damaged municipal streetlight pole replacement",
+      code: "GRV 2395 · STREETLIGHT REPAIR",
+    },
+    {
+      src: "/pexels-sametcolakoglu-12894972.jpg",
+      alt: "Urban pedestrian bottleneck barrier deployment",
+      code: "GRV 2404 · URBAN TRANSIT",
+    },
+  ];
+
+  const impactStats = [
+    {
+      value: 1428,
+      suffix: "+",
+      decimals: 0,
+      label: "Grievances resolved",
+      sub: "Verified across 24 municipal wards",
+      icon: Wrench,
+      tint: "text-[#18181B] bg-[#F4F4F5] border-[#E4E4E7]",
+    },
+    {
+      value: 18.4,
+      suffix: "h",
+      decimals: 1,
+      label: "Median response SLA",
+      sub: "Mandatory Rank 1 triage window",
+      icon: Clock,
+      tint: "text-[#1D4ED8] bg-[#EFF6FF] border-[#BFDBFE]",
+    },
+    {
+      value: 5,
+      suffix: "",
+      decimals: 0,
+      label: "Ranked authorities",
+      sub: "District Collectorate and directorates",
+      icon: Buildings,
+      tint: "text-[#047857] bg-[#ECFDF5] border-[#A7F3D0]",
+    },
+    {
+      value: 97.6,
+      suffix: "%",
+      decimals: 1,
+      label: "Routing precision",
+      sub: "Three tier policy classification",
+      icon: ShieldCheck,
+      tint: "text-[#B45309] bg-[#FFFBEB] border-[#FDE68A]",
+    },
+  ];
 
   const triageStages = [
     {
       step: "01",
-      tag: "Multilingual Intake",
-      title: "Speak or Type in English, हिंदी, or मराठी",
+      tag: "Type 1 · Sensitive Escalation",
+      title: "Critical safety and health issues route straight to Rank 1",
       description:
-        "Citizens describe neighborhood issues in plain everyday language or dictate via microphone—no department codes, legal terminology, or multi-page paper forms.",
-      badge: "Voice + Text • Zero Jargon",
-      accent: "from-indigo-600 to-violet-600",
-      pillBg: "bg-indigo-50 text-indigo-700 border-indigo-200/80",
-      icon: Mic,
+        "Hospital negligence, drinking water contamination, or electrical hazards bypass lower queues and escalate to the District Collectorate with exact GPS coordinates.",
+      tagBg: "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]",
       highlights: [
-        "Automatic EN / HI / MR language detection",
-        "Structured summary card before ticket creation",
-        "Instant ward & street mention extraction",
+        "Mandatory District Authority Rank 1 human review",
+        "One click transfer override to Health or Fire teams",
+        "Live GPS coordinates and landmark dossier panel",
       ],
     },
     {
       step: "02",
-      tag: "LangGraph Policy & Geo Check",
-      title: "Automated Policy Guardrails & Spatial Geocoding",
+      tag: "Type 2 · Automated Dispatch",
+      title: "Routine civic faults generate instant field work orders",
       description:
-        "Our multi-node LangGraph workflow classifies severity, enforces sensitive-case officer gates (HUMAN_REVIEW), and pins coordinates to street clusters.",
-      badge: "Policy Verified • Geo-Tagged",
-      accent: "from-violet-600 to-cyan-600",
-      pillBg: "bg-violet-50 text-violet-700 border-violet-200/80",
-      icon: ShieldCheck,
+        "Streetlight outages, missed sanitation pickups, or local road repairs receive numbered work orders and dispatch directly to municipal maintenance crews.",
+      tagBg: "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]",
       highlights: [
-        "Confidence-scored department policy matching",
-        "DBSCAN 1.1 km municipal hotspot detection",
-        "Pre-submission citizen confirmation preview",
+        "Zero District Collector bottleneck on routine filings",
+        "Instant numbered work order with SLA target time",
+        "Voice and text intake in English, Hindi, and Marathi",
       ],
     },
     {
       step: "03",
-      tag: "Auto-Routing & SLA Tracking",
-      title: "Live Department Dispatch & Public SLA Countdown",
+      tag: "Type 3 · Noise Guardrail",
+      title: "Accidental or unclear submissions are caught cleanly",
       description:
-        "Verified tickets route straight into the right municipal queue with a generated field action plan, officer status transitions, and live timeline tracking.",
-      badge: "24h First-Response SLA",
-      accent: "from-emerald-600 to-teal-600",
-      pillBg: "bg-emerald-50 text-emerald-700 border-emerald-200/80",
-      icon: Clock,
+        "Pocket dials, repeated test inputs, or incomplete notes are held out of officer queues while offering citizens a direct Edit and Resubmit recovery flow.",
+      tagBg: "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]",
       highlights: [
-        "Real-time Pending -> In Progress -> Resolved feed",
-        "AI-generated officer inspection checklist",
-        "7-day ward demand forecasting telemetry",
+        "Clear notice card explains why the entry paused",
+        "Edit and Resubmit keeps existing complaint text intact",
+        "Protects field officer focus for urgent neighborhood work",
       ],
     },
   ];
 
-  const impactMetrics = [
-    { value: 24, suffix: "h", label: "First-Response SLA", sub: "Automated escalation alerts" },
-    { value: 3, suffix: "", label: "Civic Languages", sub: "English, हिंदी & मराठी" },
-    { value: 30, suffix: "+", label: "Department Routes", sub: "Water, Roads, Power & Sanitation" },
-    { value: 98, suffix: "%", label: "Pre-Submit Clarity", sub: "Structured AI draft verification" },
+  const benefitGrid = [
+    {
+      title: "Zero paper queues across languages",
+      detail:
+        "Citizens speak naturally in English, Hindi, or Marathi and inspect extracted ward details on a single confirmation card before filing.",
+    },
+    {
+      title: "Deterministic human lock on safety risks",
+      detail:
+        "Sensitive hospital, sanitation, and fire incidents lock into Rank 1 human review so automated rules never close critical hazards prematurely.",
+    },
+    {
+      title: "Spatial duplicate merging without dropped tickets",
+      detail:
+        "Related reports within the same ward cluster into one shared incident for crew dispatch while every resident keeps an independent receipt.",
+    },
+    {
+      title: "Proactive pre breach escalation alerts",
+      detail:
+        "Tickets approaching 75% of their SLA target notify supervisory desks automatically, and residents can dispute incomplete closures directly.",
+    },
   ];
 
-  const resolvedShowcase = [
-    {
-      id: "GRV-1042",
-      dept: "Roads & Drainage",
-      title: "Storm-water clearance & monsoon barricade audit completed",
-      status: "Resolved • 24h",
-      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
-      img: "/pexels-dibakar-roy-2432543-26202097.jpg",
-    },
-    {
-      id: "GRV-1039",
-      dept: "Water & Pollution",
-      title: "Untreated effluent discharge pipe sealed after citizen geo-report",
-      status: "Resolved • 24h",
-      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
-      img: "/pexels-tomfisk-5526877.jpg",
-    },
-    {
-      id: "GRV-1035",
-      dept: "Streetlights",
-      title: "Shattered street lamp pole & underground wiring replaced",
-      status: "Resolved • 18h",
-      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
-      img: "/pexels-francesco-ungaro-9953451.jpg",
-    },
-    {
-      id: "GRV-1031",
-      dept: "Public Works",
-      title: "Municipal public utility interior tiling & plumbing restoration",
-      status: "In Progress",
-      badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
-      img: "/pexels-ehma-17537653.jpg",
-    },
-    {
-      id: "GRV-1028",
-      dept: "Air & Emissions",
-      title: "Riverside stack particulate audit ordered near residential ward",
-      status: "In Progress",
-      badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
-      img: "/pexels-tieugiang007-35298887.jpg",
-    },
-    {
-      id: "GRV-1024",
-      dept: "Urban Transit",
-      title: "Waterfront pedestrian bottleneck barriers & marshals scheduled",
-      status: "Resolved • 48h",
-      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
-      img: "/pexels-sametcolakoglu-12894972.jpg",
-    },
-    {
-      id: "GRV-1019",
-      dept: "Workplace Conduct",
-      title: "Sensitive complaint locked under HUMAN_REVIEW officer gate",
-      status: "Human Review",
-      badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
-      img: "/pexels-yankrukov-7640418.jpg",
-    },
-    {
-      id: "GRV-1014",
-      dept: "Vigilance & Audit",
-      title: "Identity-protected financial irregularity routed to vigilance board",
-      status: "Human Review",
-      badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
-      img: "/pexels-mart-production-7231804.jpg",
-    },
-  ];
+  const faqSchema = {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: FAQ_ITEMS.map((item) => ({
+      "@type": "Question",
+      name: item.q,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: item.a,
+      },
+    })),
+  };
+
+  const heroLineOne = locale === "en" ? "Report local civic issues" : t.heroTitle;
 
   return (
     <ReactLenis root options={{ lerp: 0.08, smoothWheel: true, wheelMultiplier: 0.95 }}>
       <LenisScrollTriggerBridge />
 
-      <div
-        className="relative min-h-screen bg-[#F8FAFC] text-slate-900 overflow-x-clip"
-        style={{ fontFamily: "var(--font-jakarta), ui-sans-serif, system-ui, sans-serif" }}
-      >
+      <div className="relative min-h-screen bg-[#FAFAFA] text-[#18181B] overflow-x-clip">
         <Navbar />
 
-        {/* Fixed 3px Top Liquid Scroll Progress Bar beneath Navbar */}
-        <motion.div
-          aria-hidden="true"
-          style={{ scaleX }}
-          className="fixed top-16 left-0 right-0 z-40 h-[3px] origin-left bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 shadow-[0_1px_8px_rgba(79,70,229,0.35)] will-change-transform"
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
         />
 
-        {/* Ambient Light-Mode Radial Mesh Backdrop */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 -z-10 overflow-hidden bg-[#F8FAFC]"
-        >
-          <div className="absolute -top-32 -left-24 h-[520px] w-[520px] rounded-full bg-indigo-100/70 blur-3xl" />
-          <div className="absolute top-24 right-[-10%] h-[460px] w-[460px] rounded-full bg-violet-100/60 blur-3xl" />
-          <div className="absolute bottom-[-12%] left-[25%] h-[480px] w-[480px] rounded-full bg-emerald-100/50 blur-3xl" />
-        </div>
-
-        {/* SECTION 1: PARALLAX HERO */}
-        <section
-          ref={heroRef}
-          className="relative min-h-[calc(100vh-4rem)] flex items-center border-b border-slate-200/80 overflow-hidden"
-        >
-          <motion.div
-            aria-hidden="true"
-            style={{ y: bgParallaxY }}
-            className="pointer-events-none absolute inset-0 opacity-60 will-change-transform"
-          >
+        {/* ============================================================
+            SECTION 1: HERO (NO EYEBROW, <=680PX HEADLINE, ONE PRIMARY CTA)
+            ============================================================ */}
+        <section ref={heroRef} className="relative bg-[#FAFAFA] pt-28 pb-16 lg:pt-32 lg:pb-24 overflow-hidden">
+          <div className="pointer-events-none absolute inset-0 opacity-40">
             <DotGrid
-              dotSize={4}
-              gap={24}
-              baseColor="#CBD5E1"
-              activeColor="#4F46E5"
+              dotSize={3}
+              gap={26}
+              baseColor="#D4D4D8"
+              activeColor="#1D4ED8"
               proximity={130}
-              strength={0.65}
-              opacity={0.7}
-              fade={0.55}
+              strength={0.5}
+              opacity={0.75}
+              fade={0.5}
               mouseInteraction
               clickShock={false}
             />
-          </motion.div>
+          </div>
 
           <motion.div
-            aria-hidden="true"
-            style={{ y: orbParallaxY }}
-            className="pointer-events-none absolute inset-0 overflow-hidden will-change-transform"
+            style={{ scale: heroScale }}
+            className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 space-y-12 will-change-transform"
           >
-            <div className="absolute top-12 left-[12%] h-72 w-72 rounded-full bg-gradient-to-br from-indigo-200/45 to-violet-200/35 blur-3xl" />
-            <div className="absolute bottom-8 right-[10%] h-80 w-80 rounded-full bg-gradient-to-tr from-cyan-200/40 to-emerald-200/40 blur-3xl" />
-          </motion.div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+              {/* Left 6 Columns */}
+              <div className="lg:col-span-6 space-y-6">
+                <div className="max-w-[680px] space-y-2">
+                  <SplitText
+                    text={heroLineOne}
+                    tag="h1"
+                    trigger="load"
+                    splitType="words"
+                    effect="rise"
+                    delay={20}
+                    duration={0.48}
+                    textAlign="left"
+                    className="heading-1 text-[#18181B]"
+                  />
+                  <span className="block heading-1 bg-gradient-to-r from-[#000000] to-[#666666] bg-clip-text text-transparent">
+                    resolved at the right desk
+                  </span>
+                </div>
 
-          <motion.div
-            style={{ y: heroTextY, opacity: heroOpacity }}
-            className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center will-change-transform"
-          >
-            <div className="lg:col-span-7 space-y-6">
-              <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/85 backdrop-blur-md border border-indigo-200/80 shadow-xs text-xs font-semibold text-indigo-700">
-                <Sparkles size={14} className="text-violet-600" />
-                <span>{t.heroBadge}</span>
-              </div>
-
-              <div className="space-y-2">
-                <SplitText
-                  text={t.heroTitle}
-                  tag="h1"
-                  trigger="load"
-                  splitType="words"
-                  effect="rise"
-                  delay={25}
-                  duration={0.55}
-                  textAlign="left"
-                  className="text-4xl sm:text-5xl lg:text-[56px] font-extrabold tracking-tight leading-[1.08] text-slate-900"
-                />
-                <div className="flex flex-wrap items-center gap-2 text-base sm:text-lg font-bold tracking-tight">
-                  <GradientText
-                    colors={["#4F46E5", "#7C3AED", "#0891B2", "#10B981"]}
-                    animationSpeed={6}
-                    direction="horizontal"
-                  >
-                    Instant AI triage to
-                  </GradientText>
+                <div className="flex flex-wrap items-center gap-2 title-2 text-[#18181B]">
+                  <span>Routed live to</span>
                   <RotatingText
                     texts={[
-                      "District Authority (Rank #1)",
-                      "Government Health Directorate",
-                      "Fire & Emergency Services",
-                      "Municipal Water Board",
-                      "PWD & Grid Maintenance",
+                      "District Authority Rank 1",
+                      "Water and Sanitation Board",
+                      "Municipal Roads and Lighting",
+                      "Health and Fire Directorate",
                     ]}
                     effect="slide"
                     rotationInterval={2400}
                     highlight
-                    highlightColor="#EEF2FF"
-                    mainClassName="text-indigo-700 font-bold rounded-lg border border-indigo-200/80 text-sm sm:text-base"
+                    highlightColor="#EFF6FF"
+                    mainClassName="title-4 text-[#1D4ED8] rounded-lg border border-[#E4E4E7]"
                   />
+                </div>
+
+                <p className="max-w-[680px] text-lg font-normal leading-7 text-[#52525B]">
+                  Speak or write in English, Hindi, or Marathi. SamadhanAI triages urgency in seconds, pins exact ward coordinates, and keeps every citizen updated from filing to closure.
+                </p>
+
+                {/* Single Primary CTA Above the Fold + Social Proof Line */}
+                <div className="pt-2 space-y-4">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <ClickSpark
+                      sparkColor={["#18181B", "#1D4ED8", "#059669"]}
+                      sparkCount={10}
+                      sparkRadius={24}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => router.push("/user/complaint")}
+                        className="inline-flex items-center gap-2 px-3 py-2 min-h-11 rounded-lg bg-[#18181B] hover:bg-[#27272A] active:scale-[0.98] text-white button-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                      >
+                        <span>Report an issue now</span>
+                        <ArrowRight size={16} weight="regular" />
+                      </button>
+                    </ClickSpark>
+
+                    <Link000
+                      href="/user/dashboard"
+                      className="title-4 text-[#1D4ED8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded"
+                    >
+                      Check pending status
+                    </Link000>
+                  </div>
+
+                  <p className="caption-1 font-mono text-[#52525B]">
+                    1,428 civic grievances verified closed across 24 municipal wards
+                  </p>
                 </div>
               </div>
 
-              <p className="max-w-xl text-base sm:text-lg text-slate-600 leading-relaxed">
-                {t.heroSubtitle}
-              </p>
-
-              <div className="pt-2 flex flex-wrap items-center gap-3.5">
-                <ClickSpark
-                  sparkColor={["#4F46E5", "#7C3AED", "#06B6D4"]}
-                  sparkCount={10}
-                  sparkRadius={26}
-                >
-                  <button
-                    type="button"
-                    onClick={handleCitizenPortal}
-                    className="inline-flex items-center gap-2.5 h-12 px-6 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 hover:brightness-105 text-white text-sm font-semibold shadow-md shadow-indigo-500/20 transition-all cursor-pointer"
-                  >
-                    <span>{t.heroPrimaryCta}</span>
-                    <ArrowRight size={16} />
-                  </button>
-                </ClickSpark>
-
-                <button
-                  type="button"
-                  onClick={handleOfficerPortal}
-                  className="inline-flex items-center gap-2 h-12 px-5 rounded-xl bg-white/85 backdrop-blur-md border border-slate-200/90 hover:border-indigo-300 hover:bg-white text-sm font-semibold text-slate-800 shadow-xs transition-all cursor-pointer"
-                >
-                  <span>{t.adminLogin}</span>
-                  <ArrowUpRight size={15} className="text-indigo-600" />
-                </button>
-
-                <Link000
-                  href="/user/complaint"
-                  className="ml-1 text-sm font-semibold text-indigo-700 hover:text-violet-700"
-                >
-                  {t.directFormLink}
-                </Link000>
+              {/* Right 6 Columns: Nested-Radius Authentic Field Photo Card (16px outer - 8px pad = 8px inner) */}
+              <div className="lg:col-span-6">
+                <figure className="rounded-2xl border border-[#E4E4E7] bg-white p-2 shadow-xs">
+                  <div className="relative aspect-[16/9] w-full overflow-hidden rounded-lg bg-[#F4F4F5]">
+                    <Image
+                      src="/civic-action-hero.jpg"
+                      alt="Municipal civic engineering crew repairing reported neighborhood water main and roadway drainage with resident"
+                      fill
+                      priority
+                      className="object-cover"
+                    />
+                  </div>
+                  <figcaption className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="caption-3 font-mono uppercase text-[#1D4ED8] block">
+                        LIVE FIELD REDRESSAL · WARD 14
+                      </span>
+                      <span className="title-3 text-[#18181B]">
+                        Water main excavation and drainage grate restoration
+                      </span>
+                    </div>
+                    <span className="caption-3 font-mono px-2 py-1 rounded bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+                      DISPATCHED
+                    </span>
+                  </figcaption>
+                </figure>
               </div>
             </div>
 
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl bg-white/80 backdrop-blur-xl border border-slate-200/80 shadow-xl shadow-slate-900/5 overflow-hidden">
-                <div className="relative aspect-[4/3] w-full bg-slate-100">
-                  <Image
-                    src="/pexels-dibakar-roy-2432543-26202097.jpg"
-                    alt="Waterlogged municipal roadway and drainage infrastructure"
-                    fill
-                    priority
-                    className="object-cover"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-950/15 to-transparent" />
-                  <div className="absolute bottom-3.5 left-4 right-4 flex items-center justify-between gap-3 text-white">
-                    <div>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-cyan-200">
-                        <MapPin size={12} />
-                        Ward 14 · Drainage & Roads
-                      </span>
-                      <p className="text-sm font-semibold leading-snug mt-0.5">
-                        Storm-water clearance dispatched
-                      </p>
-                    </div>
-                    <span className="shrink-0 font-mono text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-300/40 text-emerald-100 backdrop-blur-md">
-                      GRV-1042
-                    </span>
-                  </div>
+            {/* Fitted Skiper UI Creative Field Operations Carousel (16px outer - 8px pad = 8px inner panels) */}
+            <div className="pt-2 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-2">
+                <div>
+                  <span className="caption-3 font-mono uppercase text-[#1D4ED8]">
+                    Field Operations Record
+                  </span>
+                  <h2 className="heading-4 text-[#18181B] mt-1">
+                    Reported issues to verified ground action
+                  </h2>
                 </div>
+                <span className="body-6 text-[#52525B]">
+                  Select any panel to inspect ticket action
+                </span>
+              </div>
 
-                <div className="p-4 sm:p-5 grid grid-cols-3 gap-3 bg-white/70 text-center">
-                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 p-2.5">
-                    <div className="text-xs font-medium text-slate-500">Confidence</div>
-                    <div className="font-mono text-sm font-bold text-indigo-700 mt-0.5">96.4%</div>
-                  </div>
-                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 p-2.5">
-                    <div className="text-xs font-medium text-slate-500">Policy Gate</div>
-                    <div className="font-mono text-sm font-bold text-emerald-700 mt-0.5">Verified</div>
-                  </div>
-                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/70 p-2.5">
-                    <div className="text-xs font-medium text-slate-500">SLA Target</div>
-                    <div className="font-mono text-sm font-bold text-violet-700 mt-0.5">24h</div>
-                  </div>
-                </div>
+              <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+              <div className="rounded-2xl border border-[#E4E4E7] bg-white p-2 shadow-xs">
+                <HoverExpand_001 images={carouselSlides} />
               </div>
             </div>
           </motion.div>
         </section>
 
-        {/* SECTION 2: CASCADING IMPACT METRICS STRIP */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-8 py-14 lg:py-16">
-          <AnimatedContent
-            distance={40}
-            duration={0.75}
-            stagger={0.1}
-            threshold={0.15}
-            className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6"
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+        {/* ============================================================
+            SECTION 2: FLAT SOLID LIQUID POUR SCROLL (#F4F4F5 ON #FAFAFA)
+            ============================================================ */}
+        <section ref={impactPourRef} className="relative overflow-hidden bg-[#FAFAFA] py-20 lg:py-24">
+          <motion.div
+            aria-hidden="true"
+            style={{ height: impactStreamH, opacity: impactStreamOp }}
+            className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-20"
           >
-            {impactMetrics.map((metric) => (
-              <div
-                key={metric.label}
-                className="rounded-2xl bg-white/80 backdrop-blur-xl border border-slate-200/80 p-5 sm:p-6 shadow-sm hover:shadow-md hover:border-indigo-200/90 transition-all"
+            <div className="w-4 h-full rounded-b bg-[#18181B]" />
+          </motion.div>
+
+          <motion.div
+            aria-hidden="true"
+            style={{ y: impactLiquidY }}
+            className="pointer-events-none absolute inset-0 z-0 will-change-transform"
+          >
+            <div className="relative w-full h-16 -mt-14 overflow-hidden">
+              <motion.svg
+                viewBox="0 0 1200 120"
+                preserveAspectRatio="none"
+                animate={{ x: ["0%", "-25%", "0%"] }}
+                transition={{ duration: 6, repeat: Infinity, ease: "easeInOut" }}
+                className="absolute bottom-0 left-0 w-[135%] h-full"
               >
-                <div className="font-mono text-3xl sm:text-4xl font-extrabold text-slate-900 tabular-nums">
-                  <CountUp
-                    to={metric.value}
-                    suffix={metric.suffix}
-                    duration={1.3}
-                    trigger="view"
-                  />
+                <path
+                  d="M0,45 C180,95 360,0 540,48 C720,96 900,10 1080,52 C1140,66 1180,58 1200,50 L1200,120 L0,120 Z"
+                  fill="#E4E4E7"
+                />
+                <path
+                  d="M0,62 C200,15 400,105 600,58 C800,12 1000,98 1200,56 L1200,120 L0,120 Z"
+                  fill="#F4F4F5"
+                />
+              </motion.svg>
+            </div>
+            <div className="w-full h-[120%] bg-[#F4F4F5]" />
+          </motion.div>
+
+          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 space-y-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+              <div className="rounded-2xl bg-white border border-[#E4E4E7] p-6 max-w-2xl shadow-xs">
+                <div className="inline-flex items-center gap-2 caption-3 font-mono uppercase text-[#1D4ED8]">
+                  <Drop size={16} weight="regular" className="text-[#1D4ED8]" />
+                  <span>District Accountability</span>
                 </div>
-                <div className="mt-2 text-sm font-bold text-slate-800">{metric.label}</div>
-                <p className="mt-0.5 text-xs text-slate-500">{metric.sub}</p>
+                <h2 className="heading-3 text-[#18181B] mt-2">
+                  Measured neighborhood resolution across every ward
+                </h2>
+                <p className="body-3 text-[#52525B] mt-2">
+                  Every citizen filing enters structured policy triage, ward level GPS inspection, and tracked SLA completion.
+                </p>
               </div>
-            ))}
-          </AnimatedContent>
+
+              <div className="rounded-lg bg-white border border-[#E4E4E7] px-4 py-3 caption-3 font-mono text-[#18181B] self-start md:self-end shadow-xs">
+                LIVE DISTRICT TELEMETRY · 24 WARDS
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {impactStats.map((stat) => {
+                const Icon = stat.icon;
+                return (
+                  <SpotlightCard
+                    key={stat.label}
+                    theme="light"
+                    spotlightColor="#1D4ED8"
+                    intensity={0.05}
+                    borderGlow={0.2}
+                    className="!rounded-2xl !p-6 border border-[#E4E4E7] !bg-white !shadow-xs"
+                  >
+                    <div className="flex items-center justify-between mb-4">
+                      <span
+                        className={`inline-flex h-10 w-10 items-center justify-center rounded-lg border ${stat.tint}`}
+                      >
+                        <Icon size={20} weight="regular" />
+                      </span>
+                      <span className="caption-4 font-mono uppercase text-[#52525B]">
+                        VERIFIED
+                      </span>
+                    </div>
+
+                    <div className="font-mono heading-3 tabular-nums text-[#18181B]">
+                      <CountUp
+                        to={stat.value}
+                        decimals={stat.decimals}
+                        suffix={stat.suffix}
+                        duration={1.2}
+                        trigger="view"
+                      />
+                    </div>
+                    <h3 className="mt-2 title-2 text-[#18181B]">{stat.label}</h3>
+                    <p className="mt-1 body-6 text-[#52525B]">{stat.sub}</p>
+                  </SpotlightCard>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
-        {/* SECTION 3: "HOW AI TRIAGE WORKS" — POUR SCROLL STACK */}
-        <section className="relative py-12 lg:py-20 border-y border-slate-200/80 bg-gradient-to-b from-white/50 via-indigo-50/35 to-white/60">
-          <div className="max-w-5xl mx-auto px-4 sm:px-8 text-center space-y-3 mb-6">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200/80 text-xs font-semibold text-indigo-700">
-              <Globe2 size={13} />
-              How AI Triage Works
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+        {/* ============================================================
+            SECTION 3: MANDATORY WORD-BY-WORD TAGLINE REVEAL (B11)
+            ============================================================ */}
+        <section className="bg-[#FAFAFA] py-20 lg:py-24">
+          <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col items-center text-center">
+            <TaglineReveal
+              lines={[
+                "Every neighborhood report reaches accountability",
+                "never lost inside a silent queue",
+              ]}
+              className="flex flex-col items-center"
+            />
+          </div>
+        </section>
+
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+        {/* ============================================================
+            SECTION 4: STICKY 3-TIER TRIAGE WORKFLOW (SCROLLSTACK + SCROLLFLOAT)
+            ============================================================ */}
+        <section className="bg-[#FAFAFA] py-16 lg:py-24">
+          <div className="max-w-5xl mx-auto px-4 sm:px-8 text-center space-y-3 mb-8">
+            <span className="caption-3 font-mono uppercase text-[#1D4ED8]">
+              Three Tier Grievance Architecture
             </span>
 
             <ScrollFloat
               effect="float"
               splitBy="words"
-              animationDuration={0.9}
+              animationDuration={0.85}
               stagger={0.04}
               scrollStart="top bottom-=10%"
               scrollEnd="center center"
-              containerClassName="!my-2"
-              textClassName="!text-3xl sm:!text-4xl lg:!text-[42px] !font-extrabold !tracking-tight !leading-tight text-slate-900"
+              containerClassName="!my-1"
+              textClassName="!text-3xl sm:!text-4xl !font-semibold !tracking-tight !leading-10 text-[#18181B]"
             >
-              {t.howItWorksTitle}
+              Three steps from citizen voice to verified closure
             </ScrollFloat>
 
             <ScrollReveal
               mode="enter"
               effect="rise"
               enableBlur={false}
-              baseOpacity={0.15}
+              baseOpacity={0.25}
               baseRotation={0}
               baseOffset={18}
               duration={0.65}
               stagger={0.025}
               containerClassName="!my-0 max-w-2xl mx-auto"
-              textClassName="!text-base sm:!text-lg !font-normal !leading-relaxed text-slate-600"
+              textClassName="!text-base sm:!text-lg !font-normal !leading-7 text-[#52525B]"
             >
-              {t.howItWorksSub}
+              Describe your issue naturally without long forms or counter visits.
             </ScrollReveal>
           </div>
 
@@ -468,264 +602,320 @@ export default function HomePage() {
             useWindowScroll
             smoothScroll={false}
             stackPosition="16%"
-            itemDistance={72}
-            itemStackDistance={22}
+            itemDistance={68}
+            itemStackDistance={20}
             itemScale={0.04}
-            baseScale={0.9}
-            dimAmount={0.04}
-            holdDistance={120}
+            baseScale={0.91}
+            dimAmount={0.03}
+            holdDistance={100}
             className="max-w-5xl mx-auto"
           >
-            {triageStages.map((stage) => {
-              const Icon = stage.icon;
-              return (
-                <ScrollStackItem
-                  key={stage.step}
-                  itemClassName="!h-auto min-h-[260px] !rounded-2xl !p-6 sm:!p-9 !bg-white/90 backdrop-blur-xl border border-slate-200/85 !text-slate-900 shadow-lg"
-                >
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
-                    <div className="md:col-span-7 space-y-3.5">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span
-                          className={`inline-flex items-center justify-center h-9 w-9 rounded-xl bg-gradient-to-br ${stage.accent} text-white font-mono text-xs font-bold shadow-xs`}
-                        >
-                          {stage.step}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold ${stage.pillBg}`}
-                        >
-                          <Icon size={13} />
-                          {stage.tag}
-                        </span>
-                      </div>
-
-                      <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-                        {stage.title}
-                      </h3>
-                      <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                        {stage.description}
-                      </p>
+            {triageStages.map((stage) => (
+              <ScrollStackItem
+                key={stage.step}
+                itemClassName="!h-auto min-h-[250px] !rounded-3xl !p-4 sm:!p-6 !bg-white border border-[#E4E4E7] !text-[#18181B] shadow-xs"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+                  <div className="md:col-span-7 space-y-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center justify-center h-9 w-9 rounded-lg bg-[#F4F4F5] border border-[#E4E4E7] font-mono body-4 text-[#18181B]">
+                        {stage.step}
+                      </span>
+                      <span className={`px-3 py-1 rounded-md border caption-3 font-mono ${stage.tagBg}`}>
+                        {stage.tag}
+                      </span>
                     </div>
-
-                    <div className="md:col-span-5 rounded-xl bg-slate-50/90 border border-slate-200/80 p-4 space-y-2.5">
-                      <div className="text-[11px] font-mono uppercase tracking-wider font-semibold text-indigo-700">
-                        {stage.badge}
-                      </div>
-                      <ul className="space-y-2">
-                        {stage.highlights.map((item) => (
-                          <li
-                            key={item}
-                            className="flex items-start gap-2 text-xs sm:text-sm text-slate-700"
-                          >
-                            <CheckCircle2
-                              size={15}
-                              className="shrink-0 mt-0.5 text-emerald-600"
-                            />
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                    <h3 className="heading-5 text-[#18181B]">{stage.title}</h3>
+                    <p className="body-3 text-[#52525B]">{stage.description}</p>
                   </div>
-                </ScrollStackItem>
-              );
-            })}
+
+                  {/* Nested radius: 24px (3xl) - 16px (p-4) = 8px (rounded-lg) */}
+                  <div className="md:col-span-5 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] p-4 space-y-3">
+                    <span className="caption-3 font-mono uppercase text-[#18181B] block">
+                      Routing Protocol
+                    </span>
+                    <ul className="space-y-2">
+                      {stage.highlights.map((item) => (
+                        <li key={item} className="flex items-start gap-2 body-6 text-[#18181B]">
+                          <CheckCircle size={16} weight="regular" className="shrink-0 mt-0.5 text-[#059669]" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </ScrollStackItem>
+            ))}
           </ScrollStack>
         </section>
 
-        {/* SECTION 4: DUAL ROLE ENTRY PORTALS */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-24">
-          <div className="max-w-2xl mb-10 space-y-2">
-            <span className="font-mono text-xs font-semibold uppercase tracking-wider text-indigo-700">
-              Dual Civic Workspaces
-            </span>
-            <ScrollReveal
-              mode="enter"
-              effect="rise"
-              enableBlur={false}
-              baseRotation={0}
-              baseOffset={20}
-              containerClassName="!my-0"
-              textClassName="!text-3xl sm:!text-4xl !font-extrabold !tracking-tight !leading-tight text-slate-900"
-            >
-              Built for Citizens & Municipal Officers
-            </ScrollReveal>
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+        {/* ============================================================
+            SECTION 5: OUTCOME BENEFITS & DUAL WORKSPACE CARDS
+            ============================================================ */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-8 py-16 lg:py-24 space-y-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-5 space-y-3">
+              <span className="caption-3 font-mono uppercase text-[#1D4ED8]">
+                Operational Outcomes
+              </span>
+              <h2 className="heading-3 text-[#18181B]">
+                Built for residents and district leadership together
+              </h2>
+              <p className="body-3 text-[#52525B]">
+                Automated triage clears routine noise while giving Rank 1 administrators full coordinate visibility and transfer control.
+              </p>
+            </div>
+
+            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {benefitGrid.map((benefit) => (
+                <article
+                  key={benefit.title}
+                  className="rounded-xl bg-white border border-[#E4E4E7] p-6 space-y-2 shadow-xs"
+                >
+                  <h3 className="title-2 text-[#18181B]">{benefit.title}</h3>
+                  <p className="body-6 text-[#52525B]">{benefit.detail}</p>
+                </article>
+              ))}
+            </div>
           </div>
 
           <AnimatedContent
-            distance={55}
+            distance={45}
+            wipe="down"
             duration={0.8}
             stagger={0.14}
             threshold={0.15}
-            className="grid grid-cols-1 md:grid-cols-2 gap-6 lg:gap-8"
+            className="grid grid-cols-1 md:grid-cols-2 gap-6"
           >
-            <SpotlightCard
-              theme="light"
-              spotlightColor="#4F46E5"
-              intensity={0.14}
-              borderGlow={0.45}
-              className="!rounded-2xl !p-7 sm:!p-9 border border-slate-200/85 !bg-white/80 backdrop-blur-xl flex flex-col justify-between gap-6"
-            >
-              <div className="space-y-4">
-                <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm">
-                  <UserCheck size={20} />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="text-2xl font-bold tracking-tight text-slate-900">
-                    {t.citizenPortal}
-                  </h3>
-                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                    File complaints via guided 3-step intake or multilingual voice assistant, review your AI routing summary card, and track SLA resolution live.
-                  </p>
-                </div>
+            <div className="rounded-2xl bg-white border border-[#E4E4E7] p-8 shadow-xs flex flex-col justify-between gap-6">
+              <div className="space-y-3">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
+                  <Users size={20} weight="regular" />
+                </span>
+                <span className="block caption-3 font-mono uppercase text-[#1D4ED8]">
+                  Resident Workspace
+                </span>
+                <h3 className="heading-4 text-[#18181B]">
+                  Citizen Three Tier Intake Portal
+                </h3>
+                <p className="body-3 text-[#52525B]">
+                  Test Type 1 District Authority escalations, Type 2 automated work orders, or Type 3 noise filtering with preset scenarios and ward GPS tagging.
+                </p>
               </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-2">
+              <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
-                  onClick={handleCitizenPortal}
-                  className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:brightness-105 text-white text-sm font-semibold shadow-sm transition-all cursor-pointer"
+                  onClick={() => router.push("/user")}
+                  className="inline-flex items-center gap-2 px-3 py-2 min-h-11 rounded-lg bg-[#18181B] hover:bg-[#27272A] active:scale-[0.98] text-white button-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
                 >
                   <span>Open Citizen Portal</span>
-                  <ArrowUpRight size={16} />
+                  <ArrowUpRight size={16} weight="regular" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => router.push("/auth/register")}
-                  className="inline-flex items-center h-11 px-4 rounded-xl border border-slate-200 bg-white/80 hover:border-indigo-300 text-sm font-semibold text-slate-700 transition-colors cursor-pointer"
+                  onClick={() => router.push("/user/complaint")}
+                  className="inline-flex items-center px-3 py-2 min-h-11 rounded-lg border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] active:scale-[0.98] button-md text-[#18181B] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
                 >
-                  {t.registerUser}
+                  Guided Form
                 </button>
               </div>
-            </SpotlightCard>
+            </div>
 
-            <SpotlightCard
-              theme="light"
-              spotlightColor="#0891B2"
-              intensity={0.14}
-              borderGlow={0.45}
-              className="!rounded-2xl !p-7 sm:!p-9 border border-slate-200/85 !bg-white/80 backdrop-blur-xl flex flex-col justify-between gap-6"
-            >
-              <div className="space-y-4">
-                <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-600 to-emerald-600 text-white shadow-sm">
-                  <Building2 size={20} />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="text-2xl font-bold tracking-tight text-slate-900">
-                    {t.officerPortal}
-                  </h3>
-                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-                    Manage prioritized triage queues, inspect AI field action plans, monitor 1.1 km spatial hotspot clusters, and forecast 7-day municipal demand.
-                  </p>
-                </div>
+            <div className="rounded-2xl bg-[#18181B] border border-[#18181B] text-white p-8 shadow-xs flex flex-col justify-between gap-6">
+              <div className="space-y-3">
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#27272A] border border-[#3F3F46] text-white">
+                  <ShieldWarning size={20} weight="regular" />
+                </span>
+                <span className="block caption-3 font-mono uppercase text-[#A1A1AA]">
+                  Rank 1 Collectorate
+                </span>
+                <h3 className="heading-4 text-white">
+                  District Authority Command Center
+                </h3>
+                <p className="body-3 text-[#D4D4D8]">
+                  Inspect exact street coordinates and landmarks, transfer Rank 1 sensitive tickets to subordinate boards, and edit the Authorities Rank Database.
+                </p>
               </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-2">
+              <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
-                  onClick={handleOfficerPortal}
-                  className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer"
+                  onClick={() => router.push("/admin")}
+                  className="inline-flex items-center gap-2 px-3 py-2 min-h-11 rounded-lg bg-white hover:bg-[#F4F4F5] active:scale-[0.98] text-[#18181B] button-md transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
                 >
                   <span>Open Officer Command</span>
-                  <ArrowUpRight size={16} />
+                  <ArrowUpRight size={16} weight="regular" />
                 </button>
                 <button
                   type="button"
                   onClick={() => router.push("/admin/map")}
-                  className="inline-flex items-center h-11 px-4 rounded-xl border border-slate-200 bg-white/80 hover:border-cyan-400 text-sm font-semibold text-slate-700 transition-colors cursor-pointer"
+                  className="inline-flex items-center px-3 py-2 min-h-11 rounded-lg border border-[#3F3F46] bg-[#18181B] hover:bg-[#27272A] active:scale-[0.98] button-md text-white transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
                 >
                   Hotspot Map
                 </button>
               </div>
-            </SpotlightCard>
+            </div>
           </AnimatedContent>
         </section>
 
-        {/* SECTION 5: RECENT RESOLVED SHOWCASE */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-8 pb-20 space-y-8">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200/80 pb-5">
-            <div>
-              <span className="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-700">
-                Verified Neighborhood Outcomes
-              </span>
-              <ScrollReveal
-                mode="enter"
-                effect="fade"
-                enableBlur={false}
-                baseRotation={0}
-                baseOffset={14}
-                containerClassName="!my-1"
-                textClassName="!text-2xl sm:!text-3xl !font-bold !tracking-tight !leading-tight text-slate-900"
-              >
-                {t.recentResolvedTitle}
-              </ScrollReveal>
-            </div>
-            <p className="text-sm text-slate-600 max-w-sm">{t.recentResolvedSub}</p>
-          </div>
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
 
-          <FadeContent
-            effect="focus"
-            duration={0.7}
-            stagger={0.07}
-            threshold={0.1}
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5"
-          >
-            {resolvedShowcase.map((item) => (
-              <article
-                key={item.id}
-                className="group rounded-2xl bg-white/80 backdrop-blur-xl border border-slate-200/80 overflow-hidden shadow-xs hover:shadow-md hover:border-indigo-200/90 transition-all flex flex-col"
-              >
-                <div className="relative aspect-[16/10] w-full bg-slate-100 overflow-hidden">
-                  <Image
-                    src={item.img}
-                    alt={item.title}
-                    fill
-                    className="object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                </div>
-                <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500">
-                      <span className="font-semibold text-slate-700">{item.id}</span>
-                      <span>{item.dept}</span>
-                    </div>
-                    <h3 className="mt-1.5 text-sm font-semibold text-slate-900 leading-snug line-clamp-2">
-                      {item.title}
-                    </h3>
-                  </div>
-                  <span
-                    className={`self-start font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${item.badgeClass}`}
+        {/* ============================================================
+            SECTION 6: FREQUENT QUESTIONS & ACCOUNTABILITY PLEDGE
+            ============================================================ */}
+        <section className="bg-[#FAFAFA] py-16 lg:py-24">
+          <div className="max-w-5xl mx-auto px-4 sm:px-8 space-y-10">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+              <div className="space-y-2 max-w-[680px]">
+                <span className="caption-3 font-mono uppercase text-[#1D4ED8]">
+                  Frequently Asked Questions
+                </span>
+                <h2 className="heading-3 text-[#18181B]">
+                  Clear answers before you submit
+                </h2>
+              </div>
+              <div className="rounded-lg bg-white border border-[#E4E4E7] px-4 py-3 caption-2 text-[#18181B]">
+                Free public service · Full dispute reopen rights · Zero silent drops
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              {FAQ_ITEMS.map((item, idx) => {
+                const isOpen = openFaq === idx;
+                return (
+                  <div
+                    key={item.q}
+                    className="rounded-xl bg-white border border-[#E4E4E7] overflow-hidden"
                   >
-                    {item.status}
-                  </span>
-                </div>
-              </article>
-            ))}
-          </FadeContent>
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaq(isOpen ? null : idx)}
+                      aria-expanded={isOpen}
+                      className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left cursor-pointer hover:bg-[#F4F4F5] transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                    >
+                      <span className="title-3 text-[#18181B]">{item.q}</span>
+                      <CaretDown
+                        size={18}
+                        weight="regular"
+                        className={`shrink-0 text-[#52525B] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          isOpen ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <>
+                        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+                        <div className="px-6 py-4 body-6 text-[#52525B]">{item.a}</div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </section>
 
-        {/* SECTION 6: FOOTER */}
-        <footer className="border-t border-slate-200/80 bg-white/75 backdrop-blur-md py-8 px-4 sm:px-8">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-slate-500">
-            <div className="font-mono font-medium">
-              © {new Date().getFullYear()} SAMADHANAI · PUBLIC GRIEVANCE PORTAL
+        <div className="h-px w-full bg-[#E4E4E7]" aria-hidden="true" />
+
+        {/* ============================================================
+            FOOTER SECTION: FLAT SOLID OBSIDIAN LIQUID POUR WAVE + LEGAL
+            ============================================================ */}
+        <footer ref={footerPourRef} className="relative overflow-hidden bg-[#FAFAFA] py-16 px-4 sm:px-8">
+          <motion.div
+            aria-hidden="true"
+            style={{ height: footerStreamH, opacity: footerStreamOp }}
+            className="pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 z-20"
+          >
+            <div className="w-4 h-full rounded-b bg-[#18181B]" />
+          </motion.div>
+
+          <motion.div
+            aria-hidden="true"
+            style={{ y: footerLiquidY }}
+            className="pointer-events-none absolute inset-0 z-0 will-change-transform"
+          >
+            <div className="relative w-full h-14 -mt-12 overflow-hidden">
+              <motion.svg
+                viewBox="0 0 1200 120"
+                preserveAspectRatio="none"
+                animate={{ x: ["0%", "-20%", "0%"] }}
+                transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
+                className="absolute bottom-0 left-0 w-[130%] h-full"
+              >
+                <path
+                  d="M0,48 C220,96 420,8 640,56 C860,104 1020,16 1200,52 L1200,120 L0,120 Z"
+                  fill="#27272A"
+                />
+                <path
+                  d="M0,64 C240,18 460,100 680,56 C900,12 1060,90 1200,58 L1200,120 L0,120 Z"
+                  fill="#18181B"
+                />
+              </motion.svg>
             </div>
-            <div className="flex flex-wrap items-center gap-6 text-sm font-semibold text-slate-700">
-              <Link000 href="/user" className="hover:text-indigo-600">
+            <div className="w-full h-[120%] bg-[#18181B]" />
+          </motion.div>
+
+          <div className="relative z-10 max-w-7xl mx-auto rounded-2xl bg-white border border-[#E4E4E7] px-6 py-4 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="caption-3 font-mono text-[#18181B]">
+              © {new Date().getFullYear()} SAMADHANAI · PUBLIC GRIEVANCE RECORD
+            </div>
+            <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-6 body-2 text-[#18181B]">
+              <Link000 href="/user" className="hover:text-[#1D4ED8]">
                 {t.citizenPortal}
               </Link000>
-              <Link000 href="/admin" className="hover:text-indigo-600">
-                {t.officerPortal}
+              <Link000 href="/admin" className="hover:text-[#1D4ED8]">
+                Officer Command
               </Link000>
-              <Link003 href="mailto:kant19krishna@gmail.com" className="hover:text-indigo-600">
+              <Link003 href="mailto:kant19krishna@gmail.com" className="hover:text-[#1D4ED8]">
                 Support
               </Link003>
-              <Link001 href="/user/complaint" className="hover:text-indigo-600">
+              <Link001 href="/user/complaint" className="hover:text-[#1D4ED8]">
                 Guided Form
               </Link001>
-            </div>
+              <button
+                type="button"
+                onClick={() => setLegalModal("privacy")}
+                className="body-5 text-[#52525B] hover:text-[#1D4ED8] cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setLegalModal("terms")}
+                className="body-5 text-[#52525B] hover:text-[#1D4ED8] cursor-pointer"
+              >
+                Terms of Service
+              </button>
+            </nav>
           </div>
         </footer>
+
+        {legalModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="legal-modal-title"
+            className="fixed inset-0 z-50 bg-[#18181B]/60 flex items-center justify-center p-4"
+          >
+            <div className="max-w-md w-full rounded-2xl bg-white border border-[#E4E4E7] p-6 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <h2 id="legal-modal-title" className="heading-5 text-[#18181B]">
+                  {LEGAL_COPY[legalModal].title}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setLegalModal(null)}
+                  aria-label="Close legal notice"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-[#D4D4D8] bg-white text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                >
+                  <X size={18} weight="regular" />
+                </button>
+              </div>
+              <p className="body-3 text-[#52525B]">{LEGAL_COPY[legalModal].body}</p>
+            </div>
+          </div>
+        )}
       </div>
     </ReactLenis>
   );

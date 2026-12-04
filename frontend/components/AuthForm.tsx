@@ -2,35 +2,30 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, ArrowRight, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Eye, EyeSlash, ShieldCheck, UserCheck } from "@phosphor-icons/react";
 import api from "@/lib/api";
+import { createDemoSession, setAuthSession, type UserRole } from "@/lib/auth-session";
 import Navbar from "@/components/Navbar";
 import SpotlightCard from "@/components/SpotlightCard";
 import { Link000 } from "@/components/ui/skiper-ui/skiper40";
+import AdminLoginCard from "@/components/admin/AdminLoginCard";
 
 interface AuthFormProps {
   type: "login" | "register";
-  role: "user" | "admin";
+  role: UserRole;
 }
 
-export default function AuthForm({ type, role }: AuthFormProps) {
+export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
   const router = useRouter();
+  const [role, setRole] = useState<UserRole>(type === "register" ? "user" : initialRole);
   const [form, setForm] = useState({ name: "", email: "", password: "" });
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const completeStandaloneSession = (tokenValue: string) => {
-    localStorage.setItem("token", tokenValue);
-    localStorage.setItem("role", role);
-    setSuccess("Authenticated. Redirecting to workspace...");
-    setTimeout(() => {
-      router.push(role === "admin" ? "/admin" : "/user");
-    }, 550);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleCitizenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError("");
@@ -40,186 +35,245 @@ export default function AuthForm({ type, role }: AuthFormProps) {
       const endpoint = type === "register" ? "/auth/register" : "/auth/login";
       const payload =
         type === "register"
-          ? form
-          : { email: form.email, password: form.password };
+          ? { name: form.name, email: form.email, password: form.password, role: "user" }
+          : { email: form.email, password: form.password, role: "user" };
 
       const res = await api.post(endpoint, payload);
       const { access_token } = res.data;
       if (access_token) {
-        completeStandaloneSession(access_token);
+        setAuthSession({
+          token: access_token,
+          role: "user",
+          name: form.name.trim() || "Citizen Resident",
+          email: form.email.trim(),
+        });
+        setSuccess("Signed in cleanly. Redirecting to Citizen Dashboard...");
+        setTimeout(() => router.push("/user/dashboard"), 400);
         return;
       }
       throw new Error("Invalid response");
     } catch {
-      const demoJwtPayload = btoa(
-        JSON.stringify({
-          sub: form.email || (role === "admin" ? "collector.apex@district.gov.in" : "citizen@samadhan.in"),
-          role,
-          name: form.name || (role === "admin" ? "District Collector" : "Citizen User"),
-        })
+      createDemoSession("user", form.name, form.email);
+      setSuccess(
+        type === "register"
+          ? "Citizen account created locally. Redirecting to Citizen Dashboard..."
+          : "Signed in cleanly. Redirecting to Citizen Dashboard..."
       );
-      completeStandaloneSession(`demo.${demoJwtPayload}.sig`);
+      setTimeout(() => router.push("/user/dashboard"), 400);
     } finally {
       setLoading(false);
     }
   };
 
-  const title =
-    type === "register"
-      ? "Create a Citizen Account"
-      : role === "admin"
-      ? "District Authority Sign In"
-      : "Citizen Portal Sign In";
-
-  const subtitle =
-    type === "register"
-      ? "Register to file civic grievances and inspect live 3-tier AI routing."
-      : role === "admin"
-      ? "Access the Rank #1 Authority Hierarchy, GPS Location Inspector, and Triage Queue."
-      : "Sign in to submit complaints or track active SLA tickets.";
+  const handleQuickCitizenDemo = () => {
+    createDemoSession("user");
+    setSuccess("Signed in as Demo Citizen. Redirecting...");
+    setTimeout(() => router.push("/user/dashboard"), 300);
+  };
 
   return (
-    <div className="relative min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col overflow-x-clip">
+    <div className="min-h-screen bg-[#FAFAFA] text-[#18181B] flex flex-col">
       <Navbar />
 
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
-        <div className="absolute -top-24 -left-16 h-[420px] w-[420px] rounded-full bg-indigo-100/75 blur-3xl" />
-        <div className="absolute bottom-0 right-[-8%] h-[400px] w-[400px] rounded-full bg-violet-100/65 blur-3xl" />
-      </div>
-
-      <main className="flex-1 flex items-center justify-center px-4 py-12">
+      <main className="flex-1 flex items-center justify-center px-4 pt-28 pb-12">
         <SpotlightCard
           theme="light"
-          spotlightColor="#4F46E5"
-          intensity={0.1}
-          className="w-full max-w-md !rounded-2xl border border-slate-200/85 !bg-white/85 backdrop-blur-xl !p-7 sm:!p-8"
+          spotlightColor="#1D4ED8"
+          intensity={0.05}
+          borderGlow={0.2}
+          className="w-full max-w-xl !rounded-2xl border border-[#E4E4E7] !bg-white !shadow-xs !p-6 sm:!p-8"
         >
-          <div className="mb-6 pb-5 border-b border-slate-200/80">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-indigo-700 font-bold mb-2">
-              <Sparkles size={12} />
-              {role === "admin" ? "District Authority Access" : "Citizen Access"}
-            </span>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-              {title}
-            </h1>
-            <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">{subtitle}</p>
-          </div>
-
-          {error && (
+          {/* Role Switcher ONLY on Login; Registration is strictly Citizen-Only */}
+          {type === "login" ? (
             <div
-              role="alert"
-              className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
+              role="tablist"
+              aria-label="Account role"
+              className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4E4E7] bg-[#F4F4F5] p-1 mb-6"
             >
-              {error}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={role === "user"}
+                onClick={() => setRole("user")}
+                className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg button-sm transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+                  role === "user"
+                    ? "bg-[#18181B] text-white"
+                    : "text-[#52525B] hover:text-[#18181B]"
+                }`}
+              >
+                <UserCheck size={16} weight="regular" />
+                <span>Citizen Login</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={role === "admin"}
+                onClick={() => setRole("admin")}
+                className={`inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg button-sm transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+                  role === "admin"
+                    ? "bg-[#18181B] text-white"
+                    : "text-[#52525B] hover:text-[#18181B]"
+                }`}
+              >
+                <ShieldCheck size={16} weight="regular" />
+                <span>Admin Officer Login</span>
+              </button>
+            </div>
+          ) : (
+            <div className="mb-5 flex items-center justify-between rounded-xl border border-[#E4E4E7] bg-[#F4F4F5] px-4 py-2.5">
+              <span className="inline-flex items-center gap-2 text-sm font-bold text-[#18181B]">
+                <UserCheck size={16} weight="regular" className="text-[#1D4ED8]" />
+                <span>Citizen Registration Only</span>
+              </span>
+              <Link
+                href="/auth/login/admin"
+                className="font-mono text-xs font-bold text-[#1D4ED8] hover:underline"
+              >
+                Officer Login →
+              </Link>
             </div>
           )}
 
-          {success && (
-            <div
-              role="status"
-              className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700"
-            >
-              {success}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {type === "register" && (
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ramesh Kulkarni"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-                  required
-                />
+          {role === "admin" && type === "login" ? (
+            <>
+              <AdminLoginCard />
+              <div className="h-px w-full bg-[#E4E4E7] my-6" aria-hidden="true" />
+              <div className="flex flex-wrap items-center justify-between gap-2 body-6 text-[#52525B]">
+                <span>Provisioned accounts only (Officer sign-up disabled).</span>
+                <Link000 href="/auth/login/user" className="text-[#1D4ED8] button-sm">
+                  Switch to Citizen Login
+                </Link000>
               </div>
-            )}
+            </>
+          ) : (
+            <>
+              <div className="mb-6 pb-4 space-y-2">
+                <span className="inline-block font-mono caption-3 uppercase text-[#1D4ED8]">
+                  Citizen Portal Access
+                </span>
+                <h1 className="heading-4 text-[#18181B]">
+                  {type === "register" ? "Create Citizen Account" : "Citizen Portal Sign In"}
+                </h1>
+                <p className="body-6 text-[#52525B]">
+                  {type === "register"
+                    ? "Sign up to file multilingual grievances via interactive voice and track pending SLA statuses."
+                    : "Sign in to file new complaints with the voice assistant or inspect pending ticket statuses."}
+                </p>
+                <div className="h-px w-full bg-[#E4E4E7] pt-0" aria-hidden="true" />
+              </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                Email Address
-              </label>
-              <input
-                type="email"
-                placeholder={role === "admin" ? "collector@district.gov.in" : "name@example.com"}
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-                required
-              />
-            </div>
+              {error && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 body-4 text-[#B91C1C]"
+                >
+                  {error}
+                </div>
+              )}
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  type={showPassword ? "text" : "password"}
-                  placeholder="Enter your password"
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  className="w-full h-10 pl-3 pr-10 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-                  required
-                />
+              {success && (
+                <div
+                  role="status"
+                  className="mb-4 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-3 body-4 text-[#047857]"
+                >
+                  {success}
+                </div>
+              )}
+
+              <form onSubmit={handleCitizenSubmit} className="space-y-4">
+                {type === "register" && (
+                  <div className="space-y-1.5">
+                    <label className="block caption-3 uppercase text-[#52525B]">Full Name</label>
+                    <input
+                      type="text"
+                      placeholder="Aarav Kulkarni"
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                      required
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="block caption-3 uppercase text-[#52525B]">Email Address</label>
+                  <input
+                    type="email"
+                    placeholder="resident@samadhan.in"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                    required
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block caption-3 uppercase text-[#52525B]">Password</label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Enter password"
+                      value={form.password}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      className="w-full h-11 pl-3 pr-11 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      className="absolute right-2 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                    >
+                      {showPassword ? <EyeSlash size={18} weight="regular" /> : <Eye size={18} weight="regular" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full min-h-11 px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] active:scale-[0.98] disabled:opacity-50 text-white button-md inline-flex items-center justify-center gap-2 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer"
+                >
+                  <span>
+                    {loading
+                      ? "Authenticating..."
+                      : type === "register"
+                      ? "Sign up as Citizen"
+                      : "Sign in as Citizen"}
+                  </span>
+                  {!loading && <ArrowRight size={16} weight="regular" />}
+                </button>
+
                 <button
                   type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  onClick={handleQuickCitizenDemo}
+                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] button-sm transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer"
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  Continue instantly with demo Citizen account
                 </button>
+              </form>
+
+              <div className="h-px w-full bg-[#E4E4E7] my-6" aria-hidden="true" />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 body-6 text-[#52525B]">
+                {type === "register" ? (
+                  <>
+                    <span>Already have a citizen account?</span>
+                    <Link000 href="/auth/login/user" className="text-[#1D4ED8] button-sm">
+                      Sign in here
+                    </Link000>
+                  </>
+                ) : (
+                  <>
+                    <span>New citizen resident?</span>
+                    <Link href="/auth/register" className="text-[#1D4ED8] button-sm hover:underline">
+                      Create Citizen account
+                    </Link>
+                  </>
+                )}
               </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 hover:brightness-105 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-md shadow-indigo-500/20 transition-all cursor-pointer"
-            >
-              <span>
-                {loading
-                  ? "Authenticating..."
-                  : type === "register"
-                  ? "Create Account"
-                  : "Sign In (or Demo Continue)"}
-              </span>
-              {!loading && <ArrowRight size={15} />}
-            </button>
-          </form>
-
-          <div className="mt-6 pt-5 border-t border-slate-200/80 flex items-center justify-between text-xs text-slate-500">
-            {role !== "admin" ? (
-              type === "register" ? (
-                <>
-                  <span>Already registered?</span>
-                  <Link000 href="/auth/login/user" className="text-indigo-700 font-semibold">
-                    Sign in
-                  </Link000>
-                </>
-              ) : (
-                <>
-                  <span>New citizen?</span>
-                  <Link000 href="/auth/register" className="text-indigo-700 font-semibold">
-                    Create account
-                  </Link000>
-                </>
-              )
-            ) : (
-              <>
-                <span>Citizen filing?</span>
-                <Link000 href="/user" className="text-indigo-700 font-semibold">
-                  Open Citizen Portal
-                </Link000>
-              </>
-            )}
-          </div>
+            </>
+          )}
         </SpotlightCard>
       </main>
     </div>

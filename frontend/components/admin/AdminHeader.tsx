@@ -1,9 +1,17 @@
 "use client";
 
 import { Fragment } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { PanelLeftClose, PanelLeftOpen, Slash } from "lucide-react";
+import {
+  BarChart3,
+  LayoutDashboard,
+  LogOut,
+  Map as MapIcon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Slash,
+} from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import {
   Breadcrumb,
@@ -14,67 +22,80 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb";
 import { useSidebar } from "@/components/ui/sidebar";
+import { clearAdminSession, type AdminSession } from "@/lib/admin-auth";
 
-const ROUTE_BREADCRUMBS: Record<string, { title: string; link: string }[]> = {
-  "/admin": [
-    { title: "District Authority", link: "/admin" },
-    { title: "Command Center", link: "/admin" },
-  ],
-  "/admin/dashboard": [
-    { title: "District Authority", link: "/admin" },
-    { title: "Triage & Hierarchy", link: "/admin/dashboard" },
-  ],
-  "/admin/map": [
-    { title: "District Authority", link: "/admin" },
-    { title: "Spatial Hotspot Map", link: "/admin/map" },
-  ],
-  "/admin/analytics": [
-    { title: "District Authority", link: "/admin" },
-    { title: "Demand Forecasting", link: "/admin/analytics" },
-  ],
+const PAGE_LABELS: Record<string, string> = {
+  "/admin": "Command Queue",
+  "/admin/dashboard": "Triage & Hierarchy",
+  "/admin/map": "Spatial Hotspot Map",
+  "/admin/analytics": "Demand Forecasting",
 };
 
-export default function AdminHeader() {
+export default function AdminHeader({ session }: { session: AdminSession }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { open, openMobile, isMobile, toggleSidebar } = useSidebar();
   const sidebarOpen = isMobile ? openMobile : open;
 
-  const items = ROUTE_BREADCRUMBS[pathname] ?? [
-    { title: "District Authority", link: "/admin" },
-    { title: "Command Center", link: pathname },
+  const currentPage = PAGE_LABELS[pathname] ?? "Command Queue";
+  const items = [
+    { title: session.bodyName, link: "/admin" },
+    { title: currentPage, link: pathname },
   ];
 
+  const tierPillStyle =
+    session.level === "DISTRICT"
+      ? "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]"
+      : session.level === "TAHSIL"
+      ? "bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]"
+      : "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]";
+
+  const adminNavLinks = [
+    { href: "/admin", label: "Command Queue", icon: LayoutDashboard, active: pathname === "/admin" || pathname === "/admin/dashboard" },
+    { href: "/admin/map", label: "Spatial Map", icon: MapIcon, active: pathname === "/admin/map" },
+    ...(session.level !== "LOCAL_BODY"
+      ? [{ href: "/admin/analytics", label: "Forecasts", icon: BarChart3, active: pathname === "/admin/analytics" }]
+      : []),
+  ];
+
+  const handleSignOut = () => {
+    clearAdminSession();
+    router.push("/auth/login/admin");
+  };
+
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/80 backdrop-blur-xl px-3 md:px-5">
-      <div className="flex min-w-0 flex-1 items-center">
+    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#E4E4E7] bg-white px-4 md:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <button
           type="button"
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 -ml-1 cursor-pointer"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-md text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#18181B] -ml-1 cursor-pointer shrink-0"
           aria-label="Toggle sidebar"
           aria-expanded={sidebarOpen}
           onClick={toggleSidebar}
         >
           {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
         </button>
-        <Separator orientation="vertical" className="mr-3 ml-1.5 data-vertical:h-4 data-vertical:self-center" />
-        <Breadcrumb className="min-w-0">
+
+        <Separator orientation="vertical" className="mr-2 ml-0.5 data-vertical:h-4 data-vertical:self-center shrink-0" />
+
+        <Breadcrumb className="min-w-0 text-sm sm:text-[15px]">
           <BreadcrumbList className="flex-nowrap">
             {items.map((item, index) => (
               <Fragment key={`${item.title}-${index}`}>
                 {index < items.length - 1 ? (
                   <>
-                    <BreadcrumbItem className="hidden md:block">
-                      <BreadcrumbLink render={<Link href={item.link} />} className="text-slate-500 hover:text-indigo-700">
+                    <BreadcrumbItem className="hidden lg:block min-w-0">
+                      <BreadcrumbLink render={<Link href={item.link} />} className="truncate max-w-48 text-[#52525B] hover:text-[#1D4ED8]">
                         {item.title}
                       </BreadcrumbLink>
                     </BreadcrumbItem>
-                    <BreadcrumbSeparator className="hidden md:block text-slate-400">
-                      <Slash className="size-3" />
+                    <BreadcrumbSeparator className="hidden lg:block text-[#52525B]">
+                      <Slash className="size-3.5" />
                     </BreadcrumbSeparator>
                   </>
                 ) : (
                   <BreadcrumbItem className="min-w-0">
-                    <BreadcrumbPage className="truncate font-bold text-slate-900">
+                    <BreadcrumbPage className="truncate font-bold text-[#18181B]">
                       {item.title}
                     </BreadcrumbPage>
                   </BreadcrumbItem>
@@ -85,17 +106,42 @@ export default function AdminHeader() {
         </Breadcrumb>
       </div>
 
-      <div className="flex items-center gap-2">
-        <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200/80 font-mono text-[11px] font-semibold text-indigo-700">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-          STANDALONE SIM MODE
-        </span>
-        <Link
-          href="/user"
-          className="inline-flex items-center h-8 px-3 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 text-xs font-semibold text-slate-700 transition-colors"
+      {/* Dedicated Admin Navigation Links */}
+      <nav aria-label="Admin workspace navigation" className="hidden md:flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] p-1">
+        {adminNavLinks.map((nav) => {
+          const Icon = nav.icon;
+          return (
+            <Link
+              key={nav.href}
+              href={nav.href}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                nav.active
+                  ? "bg-[#18181B] text-white"
+                  : "text-[#52525B] hover:text-[#18181B] hover:bg-white"
+              }`}
+            >
+              <Icon className="size-3.5" />
+              <span>{nav.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      {/* Active Hierarchy Tier & Officer Sign Out */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        <span
+          className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono text-xs font-bold ${tierPillStyle}`}
         >
-          Citizen Portal
-        </Link>
+          {session.levelLabel}
+        </span>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-bold text-[#B91C1C] transition-colors cursor-pointer"
+        >
+          <LogOut className="size-3.5" />
+          <span className="hidden sm:inline">Sign Out</span>
+        </button>
       </div>
     </header>
   );

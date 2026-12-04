@@ -1,7 +1,7 @@
 "use client";
 
-import CitizenPortalWorkspace from "@/components/CitizenPortalWorkspace";
+import CitizenDashboardWorkspace from "@/components/CitizenDashboardWorkspace";
 
 export default function UserDashboardPage() {
-  return <CitizenPortalWorkspace />;
+  return <CitizenDashboardWorkspace />;
 }

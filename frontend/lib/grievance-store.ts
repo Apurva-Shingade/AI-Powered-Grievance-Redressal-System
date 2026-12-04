@@ -17,6 +17,15 @@ export type GrievanceStatus =
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
+export type AuthorityTierLevel = "DISTRICT" | "TAHSIL" | "LOCAL_BODY";
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  completed: boolean;
+  completedAt?: string;
+}
+
 export interface LocationPreset {
   id: string;
   ward: string;
@@ -29,12 +38,15 @@ export interface LocationPreset {
 export interface AuthorityNode {
   id: string;
   rank: number;
+  tierLevel: AuthorityTierLevel;
+  parentAuthorityId?: string;
   name: string;
   department: string;
   jurisdiction: string;
   headTitle: string;
   contactEmail: string;
   slaHours: number;
+  equipmentStatus?: string;
   isApex: boolean;
   active: boolean;
 }
@@ -73,6 +85,12 @@ export interface SimulatedGrievance {
   workOrderId?: string;
   slaEta: string;
   createdAt: string;
+  transferredAt?: string;
+  slaDueAt?: string;
+  resolvedAt?: string;
+  checklist?: ChecklistItem[];
+  solvedByLocalBody?: boolean;
+  resolutionNote?: string;
 }
 
 export interface TriageEvaluationResult {
@@ -91,8 +109,8 @@ export interface TriageEvaluationResult {
 }
 
 export const STORAGE_KEYS = {
-  grievances: "samadhan_sim_grievances_v1",
-  authorities: "samadhan_sim_authorities_v1",
+  grievances: "samadhan_sim_grievances_v2",
+  authorities: "samadhan_sim_authorities_v2",
 } as const;
 
 export const STORE_EVENT = "samadhan_sim_updated";
@@ -148,64 +166,151 @@ export const DISTRICT_LOCATIONS: LocationPreset[] = [
   },
 ];
 
+export function buildDefaultChecklist(category: string): ChecklistItem[] {
+  const lower = category.toLowerCase();
+  const verification =
+    lower.includes("hospital") || lower.includes("health")
+      ? "Verify ward/ICU telemetry & duty roster at facility"
+      : lower.includes("fire") || lower.includes("grid")
+      ? "Isolate hazard perimeter & verify substation/fire clearance"
+      : "Verify exact ward GPS pin & field defect on site";
+  const action =
+    lower.includes("hospital") || lower.includes("health")
+      ? "Deploy clinical rapid-response team & restock critical supply"
+      : lower.includes("fire")
+      ? "Dispatch emergency tender / safety crew & stabilize asset"
+      : "Execute repair / restoration work order & capture log";
+
+  return [
+    { id: "chk-locate", label: verification, completed: false },
+    { id: "chk-dispatch", label: "Assign field crew & confirm equipment readiness", completed: false },
+    { id: "chk-execute", label: action, completed: false },
+    { id: "chk-signoff", label: "Confirm civic resolution & notify complainant", completed: false },
+  ];
+}
+
+export function getChecklistForGrievance(g: SimulatedGrievance): ChecklistItem[] {
+  if (g.checklist && g.checklist.length > 0) return g.checklist;
+  return buildDefaultChecklist(g.category);
+}
+
 export const DEFAULT_AUTHORITIES: AuthorityNode[] = [
   {
     id: "auth-district-collector",
     rank: 1,
-    name: "District Authority / District Collector Office",
+    tierLevel: "DISTRICT",
+    name: "District Collectorate Apex",
     department: "Apex Collectorate & Disaster Control",
-    jurisdiction: "Entire District (All 24 Municipal Wards)",
+    jurisdiction: "Entire District (All Tahsils & 24 Wards)",
     headTitle: "District Magistrate & Collector",
-    contactEmail: "collector.apex@district.gov.in",
+    contactEmail: "district.collector@nanded.gov.in",
     slaHours: 6,
+    equipmentStatus: "EOC Command Desk Active • 24/7 Escalation Ready",
     isApex: true,
     active: true,
   },
   {
-    id: "auth-health",
+    id: "auth-tahsil-nanded",
     rank: 2,
-    name: "Government Hospital & Health Directorate",
-    department: "Public Health, Sanitation Hazard & Hospitals",
-    jurisdiction: "Civil Hospital, PHCs & Drinking Water Lab",
-    headTitle: "Chief Medical & Health Officer",
-    contactEmail: "cmho.health@district.gov.in",
-    slaHours: 6,
+    tierLevel: "TAHSIL",
+    parentAuthorityId: "auth-district-collector",
+    name: "Nanded Urban Tahsil Authority",
+    department: "Sub-Divisional Magistracy & Town Coordination",
+    jurisdiction: "Nanded Town Wards 01–24 & Tahsil Revenue Circle",
+    headTitle: "Tahsildar & Town Nodal Officer",
+    contactEmail: "tahsil.nanded@nanded.gov.in",
+    slaHours: 12,
+    equipmentStatus: "6 Local Bodies Linked • 3 Mobile Inspection Vans",
+    isApex: false,
+    active: true,
+  },
+  {
+    id: "auth-health",
+    rank: 3,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "District Civil Hospital Management",
+    department: "Hospital Operations, ICU Oxygen & Clinical Safety",
+    jurisdiction: "District Civil Hospital, Maternity Wing & PHCs",
+    headTitle: "Medical Superintendent",
+    contactEmail: "hospital.body@nanded.gov.in",
+    slaHours: 4,
+    equipmentStatus: "Oxygen Manifold Bank: 94% • 2 Standby Ambulances",
     isApex: false,
     active: true,
   },
   {
     id: "auth-fire",
-    rank: 3,
-    name: "Fire & Emergency Services Department",
-    department: "Fire Safety, Chemical Spill & Structural Rescue",
-    jurisdiction: "District Fire Stations & Industrial Corridors",
-    headTitle: "Chief Fire & Rescue Officer",
-    contactEmail: "fire.rescue@district.gov.in",
+    rank: 4,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "Fire Brigade & Emergency Rescue",
+    department: "Fire Suppression, Gas Leaks & Structural Rescue",
+    jurisdiction: "Nanded City Fire Stations & MIDC Corridors",
+    headTitle: "Chief Fire Officer",
+    contactEmail: "fire.body@nanded.gov.in",
     slaHours: 2,
+    equipmentStatus: "4 Foam Tenders Active • Hazmat Unit On Standby",
     isApex: false,
     active: true,
   },
   {
     id: "auth-water",
-    rank: 4,
-    name: "Municipal Water & Sanitation Board",
-    department: "Potable Water Pipelines, Sewage & Solid Waste",
-    jurisdiction: "Zones A–D Municipal Distribution Network",
-    headTitle: "Executive Water & Sanitation Engineer",
-    contactEmail: "water.board@municipal.gov.in",
-    slaHours: 24,
+    rank: 5,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "Water Supply & Drainage Board",
+    department: "Potable Pipelines, Water Lab & Trunk Sewers",
+    jurisdiction: "Zones A–D Water Filtration & Distribution Network",
+    headTitle: "Executive Water Engineer",
+    contactEmail: "water.body@nanded.gov.in",
+    slaHours: 18,
+    equipmentStatus: "3 Valve Maintenance Rigs • Mobile Potability Lab Ready",
+    isApex: false,
+    active: true,
+  },
+  {
+    id: "auth-sanitation",
+    rank: 6,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "Solid Waste & Sanitation Wing",
+    department: "Compactor Fleets, Drain Desilting & Hygiene",
+    jurisdiction: "All 24 Municipal Sanitation Beats",
+    headTitle: "Chief Sanitary Inspector",
+    contactEmail: "sanitation.body@nanded.gov.in",
+    slaHours: 18,
+    equipmentStatus: "18/20 Compactors Deployed • Ward D Desilting Active",
     isApex: false,
     active: true,
   },
   {
     id: "auth-pwd",
-    rank: 5,
-    name: "Public Works & Electricity Department (PWD / MSEDCL)",
-    department: "Roads, Streetlights, Bridges & Feeder Lines",
-    jurisdiction: "Municipal Roads & Electrical Sub-Divisions",
+    rank: 7,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "PWD Roads & Bridges Division",
+    department: "Road Patchwork, Flyovers, Footpaths & Culverts",
+    jurisdiction: "Municipal Arterial Roads & Industrial Corridors",
     headTitle: "Superintending Engineer (PWD)",
-    contactEmail: "pwd.grid@municipal.gov.in",
-    slaHours: 48,
+    contactEmail: "pwd.body@nanded.gov.in",
+    slaHours: 36,
+    equipmentStatus: "2 Cold-Mix Paving Crews • 1 Structural Audit Van",
+    isApex: false,
+    active: true,
+  },
+  {
+    id: "auth-msedcl",
+    rank: 8,
+    tierLevel: "LOCAL_BODY",
+    parentAuthorityId: "auth-tahsil-nanded",
+    name: "MSEDCL Electrical & Streetlight Grid",
+    department: "11kV Transformers, Feeder Lines & LED Streetlights",
+    jurisdiction: "Urban Electrical Sub-Divisions & Ring Road Poles",
+    headTitle: "Divisional Electrical Engineer",
+    contactEmail: "msedcl.body@nanded.gov.in",
+    slaHours: 24,
+    equipmentStatus: "2 Hydraulic Bucket Vans • Feeder Telemetry Online",
     isApex: false,
     active: true,
   },
@@ -213,8 +318,8 @@ export const DEFAULT_AUTHORITIES: AuthorityNode[] = [
 
 export const SEED_GRIEVANCES: SimulatedGrievance[] = [
   {
-    id: "GRV-2407",
-    numericId: 2407,
+    id: "GRV-2408",
+    numericId: 2408,
     title: "ICU oxygen manifold pressure drop & staff shortage in Maternity Wing",
     description:
       "Urgent medical negligence reported at District Civil Hospital Maternity Wing: backup oxygen pressure alarm has been ringing for 40 minutes with no duty doctor present.",
@@ -224,7 +329,7 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     priority: "Critical",
     status: "Escalated to Rank #1",
     assignedAuthorityId: "auth-district-collector",
-    assignedAuthorityName: "District Authority / District Collector Office",
+    assignedAuthorityName: "District Collectorate Apex",
     assignedRank: 1,
     transferHistory: [],
     ward: "Ward 07 — Civil Hospital Road",
@@ -235,16 +340,19 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Voice Dictation",
     language: "en",
     aiReasoning:
-      "Detected life-safety medical terms ('oxygen pressure alarm', 'no duty doctor', 'Maternity Wing'). Escalated immediately to Rank #1 District Authority for mandatory evaluation and transfer to Health Directorate.",
+      "Detected life-safety medical terms ('oxygen pressure alarm', 'no duty doctor', 'Maternity Wing'). Escalated immediately to Rank #1 District Collectorate for evaluation and routing to Tahsil or District Civil Hospital Management.",
     confidence: 98.4,
     actionPlan:
-      "1. Verify emergency manifold backup cylinder bank immediately.\n2. Collector office oversight notice + CMHO deployment within 45 mins.\n3. Transfer execution to Rank #2 Government Hospital Directorate with SLA audit.",
-    slaEta: "2h Mandatory Evaluation",
+      "1. Verify emergency manifold backup cylinder bank immediately.\n2. Collector office oversight notice + Medical Superintendent deployment.\n3. Route via Tahsil or directly to Hospital Management body with 4h SLA.",
+    slaEta: "4h Mandatory Evaluation",
     createdAt: new Date(Date.now() - 28 * 60 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 3.5 * 3600 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Hospital Negligence & Health"),
+    solvedByLocalBody: false,
   },
   {
-    id: "GRV-2406",
-    numericId: 2406,
+    id: "GRV-2407",
+    numericId: 2407,
     title: "Foul chemical contamination in municipal drinking water tap",
     description:
       "Drinking water supply in Ward 14 lane 3 smells strongly of industrial solvent and turned yellowish since 6 AM; two children reported vomiting.",
@@ -252,11 +360,18 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     tierLabel: "Type 1 · Sensitive Escalation",
     category: "Water Contamination Emergency",
     priority: "Critical",
-    status: "Escalated to Rank #1",
-    assignedAuthorityId: "auth-district-collector",
-    assignedAuthorityName: "District Authority / District Collector Office",
-    assignedRank: 1,
-    transferHistory: [],
+    status: "Transferred",
+    assignedAuthorityId: "auth-tahsil-nanded",
+    assignedAuthorityName: "Nanded Urban Tahsil Authority",
+    assignedRank: 2,
+    transferHistory: [
+      {
+        from: "District Collectorate Apex (Rank #1)",
+        to: "Nanded Urban Tahsil Authority (Rank #2)",
+        note: "Collectorate forwarded Ward 14 cluster to Nanded Tahsil to coordinate Water Board valve isolation & Hospital lab dispatch.",
+        at: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
+      },
+    ],
     ward: "Ward 14 — Vazirabad Central",
     landmark: "Near Vazirabad Main Chowk & Civic Dispensary",
     pinCode: "431601",
@@ -265,12 +380,67 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Web Portal",
     language: "en",
     aiReasoning:
-      "Detected public health hazard ('chemical contamination', 'drinking water', 'children vomiting'). Flagged as Type 1 Sensitive for Rank #1 District Authority override.",
+      "Detected public health hazard ('chemical contamination', 'drinking water', 'children vomiting'). Assigned to Tahsil Town Authority for multi-body town dispatch.",
     confidence: 97.1,
     actionPlan:
-      "1. Shut valve on Sector 14B feeder line immediately.\n2. Dispatch emergency tanker & potable lab testing kit.\n3. Joint transfer between Health Directorate and Water Board.",
-    slaEta: "3h Mandatory Evaluation",
-    createdAt: new Date(Date.now() - 75 * 60 * 1000).toISOString(),
+      "1. Tahsil inspection team to seal Sector 14B feeder valve.\n2. Transfer leaf execution to Water Supply & Drainage Board or Civil Hospital.",
+    slaEta: "6h Tahsil Transfer SLA",
+    createdAt: new Date(Date.now() - 85 * 60 * 1000).toISOString(),
+    transferredAt: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 5 * 3600 * 1000).toISOString(),
+    checklist: [
+      { id: "chk-locate", label: "Verify exact ward GPS pin & field defect on site", completed: true, completedAt: new Date(Date.now() - 35 * 60 * 1000).toISOString() },
+      { id: "chk-dispatch", label: "Assign field crew & confirm equipment readiness", completed: false },
+      { id: "chk-execute", label: "Execute repair / restoration work order & capture log", completed: false },
+      { id: "chk-signoff", label: "Confirm civic resolution & notify complainant", completed: false },
+    ],
+    solvedByLocalBody: false,
+  },
+  {
+    id: "GRV-2406",
+    numericId: 2406,
+    title: "ICU backup generator transfer switch fault in Trauma Block",
+    description:
+      "Secondary hospital wing experienced 9-second ATS switchover delay during grid fluctuation, risking ventilator UPS loads.",
+    tier: "TYPE_1_SENSITIVE",
+    tierLabel: "Type 1 · Sensitive Escalation",
+    category: "Hospital Negligence & Health",
+    priority: "High",
+    status: "In Progress",
+    assignedAuthorityId: "auth-health",
+    assignedAuthorityName: "District Civil Hospital Management",
+    assignedRank: 3,
+    transferHistory: [
+      {
+        from: "Nanded Urban Tahsil Authority (Rank #2)",
+        to: "District Civil Hospital Management (Rank #3)",
+        note: "Assigned directly to Hospital biomedical & facility engineering cell for immediate checklist clearance.",
+        at: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+      },
+    ],
+    ward: "Ward 07 — Civil Hospital Road",
+    landmark: "Trauma Care Block B, Civil Hospital Campus",
+    pinCode: "431601",
+    latitude: 19.1564,
+    longitude: 77.3112,
+    source: "Web Portal",
+    language: "en",
+    aiReasoning:
+      "Critical clinical infrastructure fault assigned directly to Hospital Management body with live checklist verification.",
+    confidence: 96.2,
+    actionPlan:
+      "1. Switch Trauma Block onto dedicated redundant inverter bank.\n2. Replace ATS relay contactor & log load-test verification.",
+    slaEta: "4h Hospital SLA",
+    createdAt: new Date(Date.now() - 140 * 60 * 1000).toISOString(),
+    transferredAt: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+    checklist: [
+      { id: "chk-locate", label: "Verify ward/ICU telemetry & duty roster at facility", completed: true, completedAt: new Date(Date.now() - 75 * 60 * 1000).toISOString() },
+      { id: "chk-dispatch", label: "Assign field crew & confirm equipment readiness", completed: true, completedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString() },
+      { id: "chk-execute", label: "Deploy clinical rapid-response team & restock critical supply", completed: false },
+      { id: "chk-signoff", label: "Confirm civic resolution & notify complainant", completed: false },
+    ],
+    solvedByLocalBody: false,
   },
   {
     id: "GRV-2405",
@@ -281,16 +451,16 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     tier: "TYPE_1_SENSITIVE",
     tierLabel: "Type 1 · Sensitive Escalation",
     category: "Fire & Grid Hazard",
-    priority: "High",
+    priority: "Critical",
     status: "Transferred",
     assignedAuthorityId: "auth-fire",
-    assignedAuthorityName: "Fire & Emergency Services Department",
-    assignedRank: 3,
+    assignedAuthorityName: "Fire Brigade & Emergency Rescue",
+    assignedRank: 4,
     transferHistory: [
       {
-        from: "District Authority / District Collector Office (Rank #1)",
-        to: "Fire & Emergency Services Department (Rank #3)",
-        note: "Collectorate approved immediate perimeter cordon & fire tender standby.",
+        from: "District Collectorate Apex (Rank #1)",
+        to: "Fire Brigade & Emergency Rescue (Rank #4)",
+        note: "Collectorate approved immediate perimeter cordon & foam fire tender standby.",
         at: new Date(Date.now() - 95 * 60 * 1000).toISOString(),
       },
     ],
@@ -302,12 +472,16 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Web Portal",
     language: "hi",
     aiReasoning:
-      "High-voltage fire hazard inside dense commercial market detected. Initially escalated to Rank #1, then transferred by Collectorate to Fire & Emergency Services.",
+      "High-voltage fire hazard inside dense commercial market detected. Initially escalated to Rank #1, then transferred to Fire Brigade & Emergency Rescue.",
     confidence: 95.6,
     actionPlan:
-      "1. Isolate 11kV feeder remotely via MSEDCL substation.\n2. Position foam fire tender & clear adjacent market lane.",
+      "1. Position foam fire tender & clear adjacent market lane.\n2. Isolate 11kV feeder remotely via MSEDCL substation.",
     slaEta: "2h Rapid Response",
     createdAt: new Date(Date.now() - 120 * 60 * 1000).toISOString(),
+    transferredAt: new Date(Date.now() - 95 * 60 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 90 * 60 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Fire & Grid Hazard"),
+    solvedByLocalBody: false,
   },
   {
     id: "GRV-2404",
@@ -317,12 +491,12 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
       "Six consecutive LED streetlights on the eastbound ramp of Shivaji Nagar railway flyover have been dark for 3 nights.",
     tier: "TYPE_2_AUTOMATED",
     tierLabel: "Type 2 · AI Self-Automated",
-    category: "Streetlights & Feeder Maintenance",
+    category: "Streetlights & Grid Maintenance",
     priority: "Medium",
     status: "AI Auto-Dispatched",
-    assignedAuthorityId: "auth-pwd",
-    assignedAuthorityName: "Public Works & Electricity Department (PWD / MSEDCL)",
-    assignedRank: 5,
+    assignedAuthorityId: "auth-msedcl",
+    assignedAuthorityName: "MSEDCL Electrical & Streetlight Grid",
+    assignedRank: 8,
     transferHistory: [],
     ward: "Ward 03 — Shivaji Nagar",
     landmark: "Railway Overbridge & Station Approach Road",
@@ -332,13 +506,16 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Web Portal",
     language: "en",
     aiReasoning:
-      "Routine non-emergency municipal lighting fault. AI agent generated automated PWD work order WO-8842 and dispatched directly to Zone B electrical maintenance crew.",
+      "Routine municipal lighting fault. AI agent generated automated work order WO-8842 and dispatched directly to MSEDCL Electrical & Streetlight Grid.",
     confidence: 94.8,
     actionPlan:
       "Auto Work Order WO-8842: Inspect timer relay box #FB-19 and replace faulty LED drivers within 24h.",
     workOrderId: "WO-8842",
     slaEta: "24h Automated SLA",
     createdAt: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 20 * 3600 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Streetlights & Grid Maintenance"),
+    solvedByLocalBody: false,
   },
   {
     id: "GRV-2403",
@@ -351,9 +528,9 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     category: "Sanitation & Solid Waste",
     priority: "Medium",
     status: "In Progress",
-    assignedAuthorityId: "auth-water",
-    assignedAuthorityName: "Municipal Water & Sanitation Board",
-    assignedRank: 4,
+    assignedAuthorityId: "auth-sanitation",
+    assignedAuthorityName: "Solid Waste & Sanitation Wing",
+    assignedRank: 6,
     transferHistory: [],
     ward: "Ward 22 — Taroda Naka",
     landmark: "Sub-Station Chowk & Ring Road Junction",
@@ -363,13 +540,16 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     source: "Voice Dictation",
     language: "mr",
     aiReasoning:
-      "Moderate sanitation scheduling issue. AI agent auto-created route correction ticket WO-8839 and assigned tomorrow's 7:00 AM compactor shift without Rank #1 involvement.",
+      "Moderate sanitation scheduling issue. AI agent auto-created route correction ticket WO-8839 and assigned Solid Waste & Sanitation Wing.",
     confidence: 93.2,
     actionPlan:
       "Auto Work Order WO-8839: Re-route Zone D compactor #MH26-G-402 to cover Taroda Naka Lane 4.",
     workOrderId: "WO-8839",
     slaEta: "18h Route Dispatch",
     createdAt: new Date(Date.now() - 7 * 3600 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 11 * 3600 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Sanitation & Solid Waste"),
+    solvedByLocalBody: false,
   },
   {
     id: "GRV-2402",
@@ -383,8 +563,8 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     priority: "Low",
     status: "Resolved",
     assignedAuthorityId: "auth-pwd",
-    assignedAuthorityName: "Public Works & Electricity Department (PWD / MSEDCL)",
-    assignedRank: 5,
+    assignedAuthorityName: "PWD Roads & Bridges Division",
+    assignedRank: 7,
     transferHistory: [],
     ward: "Ward 19 — MIDC Industrial Zone",
     landmark: "Phase II Water Filtration Plant & Transformer Yard",
@@ -400,6 +580,56 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     workOrderId: "WO-8810",
     slaEta: "Completed in 36h",
     createdAt: new Date(Date.now() - 38 * 3600 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+    resolvedAt: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Roads & Civil Patchwork").map((c) => ({
+      ...c,
+      completed: true,
+      completedAt: new Date(Date.now() - 4 * 3600 * 1000).toISOString(),
+    })),
+    solvedByLocalBody: true,
+    resolutionNote: "Cold-mix resurfacing verified by PWD Junior Engineer & roller compacted.",
+  },
+  {
+    id: "GRV-2400",
+    numericId: 2400,
+    title: "Burst 6-inch main pipeline flooding Vazirabad Lane 2",
+    description:
+      "Pressurized drinking water valve joint split near Vazirabad Dispensary causing low pressure across Sector B and ankle-deep waterlogging.",
+    tier: "TYPE_2_AUTOMATED",
+    tierLabel: "Type 2 · AI Self-Automated",
+    category: "Water Supply & Drainage",
+    priority: "High",
+    status: "AI Auto-Dispatched",
+    assignedAuthorityId: "auth-water",
+    assignedAuthorityName: "Water Supply & Drainage Board",
+    assignedRank: 5,
+    transferHistory: [
+      {
+        from: "Nanded Urban Tahsil Authority (Rank #2)",
+        to: "Water Supply & Drainage Board (Rank #5)",
+        note: "Assigned to Zone A pipe fitting crew with pressure clamp kit.",
+        at: new Date(Date.now() - 190 * 60 * 1000).toISOString(),
+      },
+    ],
+    ward: "Ward 14 — Vazirabad Central",
+    landmark: "Near Vazirabad Main Chowk & Civic Dispensary",
+    pinCode: "431601",
+    latitude: 19.1631,
+    longitude: 77.3204,
+    source: "Web Portal",
+    language: "en",
+    aiReasoning:
+      "Municipal pipeline rupture routed to Water Supply & Drainage Board for valve repair.",
+    confidence: 95.2,
+    actionPlan: "Isolate Zone A sluice valve, fit collar clamp, and restore supply within 12h.",
+    workOrderId: "WO-8835",
+    slaEta: "18h Water Board SLA",
+    createdAt: new Date(Date.now() - 5 * 3600 * 1000).toISOString(),
+    transferredAt: new Date(Date.now() - 190 * 60 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() + 13 * 3600 * 1000).toISOString(),
+    checklist: buildDefaultChecklist("Water Supply & Drainage"),
+    solvedByLocalBody: false,
   },
   {
     id: "GRV-2401",
@@ -428,6 +658,8 @@ export const SEED_GRIEVANCES: SimulatedGrievance[] = [
     actionPlan: "No administrative action required. Archived automatically.",
     slaEta: "No Action Needed",
     createdAt: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
+    slaDueAt: new Date(Date.now() - 12 * 3600 * 1000).toISOString(),
+    checklist: [],
   },
 ];
 
@@ -568,9 +800,17 @@ export function saveAuthorities(list: AuthorityNode[]): AuthorityNode[] {
   const subordinates = list
     .filter((a) => a.id !== apex.id)
     .sort((a, b) => a.rank - b.rank)
-    .map((item, idx) => ({ ...item, rank: idx + 2, isApex: false }));
+    .map((item, idx) => ({
+      ...item,
+      rank: idx + 2,
+      isApex: false,
+      tierLevel: item.tierLevel ?? (idx === 0 ? "TAHSIL" : "LOCAL_BODY"),
+    }));
 
-  const normalized = [{ ...apex, rank: 1, isApex: true }, ...subordinates];
+  const normalized = [
+    { ...apex, rank: 1, isApex: true, tierLevel: "DISTRICT" as const },
+    ...subordinates,
+  ];
   if (typeof window !== "undefined") {
     localStorage.setItem(STORAGE_KEYS.authorities, JSON.stringify(normalized));
     emitUpdate();
@@ -730,32 +970,45 @@ export function classifyCitizenGrievance(
     apex;
 
   if (
-    lower.includes("water") ||
     lower.includes("garbage") ||
     lower.includes("waste") ||
-    lower.includes("drain") ||
     lower.includes("sanitation") ||
+    lower.includes("toilet") ||
+    lower.includes("trash")
+  ) {
+    category = "Sanitation & Solid Waste";
+    targetAuthority =
+      authorities.find((a) => !a.isApex && a.id === "auth-sanitation") ??
+      authorities.find((a) => !a.isApex && a.id === "auth-water") ??
+      targetAuthority;
+  } else if (
+    lower.includes("water") ||
+    lower.includes("drain") ||
     lower.includes("sewer") ||
     lower.includes("pipeline")
   ) {
-    category =
-      lower.includes("garbage") || lower.includes("waste") || lower.includes("sanitation")
-        ? "Sanitation & Solid Waste"
-        : "Water Supply & Drainage";
+    category = "Water Supply & Drainage";
     targetAuthority =
       authorities.find((a) => !a.isApex && a.id === "auth-water") ?? targetAuthority;
   } else if (
     lower.includes("streetlight") ||
     lower.includes("light") ||
+    lower.includes("electric") ||
+    lower.includes("power") ||
+    lower.includes("feeder")
+  ) {
+    category = "Streetlights & Grid Maintenance";
+    targetAuthority =
+      authorities.find((a) => !a.isApex && a.id === "auth-msedcl") ??
+      authorities.find((a) => !a.isApex && a.id === "auth-pwd") ??
+      targetAuthority;
+  } else if (
     lower.includes("pothole") ||
     lower.includes("road") ||
     lower.includes("traffic") ||
-    lower.includes("electric")
+    lower.includes("bridge")
   ) {
-    category =
-      lower.includes("light") || lower.includes("electric")
-        ? "Streetlights & Grid Maintenance"
-        : "Roads & Civil Patchwork";
+    category = "Roads & Civil Patchwork";
     targetAuthority =
       authorities.find((a) => !a.isApex && a.id === "auth-pwd") ?? targetAuthority;
   }
@@ -776,4 +1029,91 @@ export function classifyCitizenGrievance(
     slaEta: `${targetAuthority.slaHours}h Automated SLA`,
     title: text.length > 74 ? `${text.slice(0, 74).trim()}…` : text,
   };
+}
+
+export function toggleGrievanceChecklistItem(
+  grievanceId: string,
+  itemId: string
+): SimulatedGrievance | null {
+  const list = loadGrievances();
+  let updatedItem: SimulatedGrievance | null = null;
+  const now = new Date().toISOString();
+
+  const next = list.map((g) => {
+    if (g.id !== grievanceId) return g;
+    const baseChecklist = getChecklistForGrievance(g);
+    const updatedChecklist = baseChecklist.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            completed: !item.completed,
+            completedAt: !item.completed ? now : undefined,
+          }
+        : item
+    );
+    const allCompleted =
+      updatedChecklist.length > 0 && updatedChecklist.every((item) => item.completed);
+    updatedItem = {
+      ...g,
+      checklist: updatedChecklist,
+      solvedByLocalBody: allCompleted ? true : g.solvedByLocalBody,
+      status: allCompleted
+        ? "Resolved"
+        : g.status === "Resolved"
+        ? "In Progress"
+        : g.status,
+      resolvedAt: allCompleted ? g.resolvedAt ?? now : undefined,
+    };
+    return updatedItem;
+  });
+
+  saveGrievances(next);
+  return updatedItem;
+}
+
+export function setGrievanceSolvedState(
+  grievanceId: string,
+  solved: boolean,
+  note?: string
+): SimulatedGrievance | null {
+  const list = loadGrievances();
+  let updatedItem: SimulatedGrievance | null = null;
+  const now = new Date().toISOString();
+
+  const next = list.map((g) => {
+    if (g.id !== grievanceId) return g;
+    const baseChecklist = getChecklistForGrievance(g);
+    const updatedChecklist = solved
+      ? baseChecklist.map((item) => ({
+          ...item,
+          completed: true,
+          completedAt: item.completedAt ?? now,
+        }))
+      : baseChecklist;
+    updatedItem = {
+      ...g,
+      solvedByLocalBody: solved,
+      status: solved ? "Resolved" : "In Progress",
+      resolvedAt: solved ? now : undefined,
+      resolutionNote: note !== undefined ? note : g.resolutionNote,
+      checklist: updatedChecklist,
+    };
+    return updatedItem;
+  });
+
+  saveGrievances(next);
+  return updatedItem;
+}
+
+export function formatCivicDate(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
