@@ -2,8 +2,16 @@ from collections import defaultdict
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core.resilience import app_cache
+
+
 def detect_hotspots(db: Session = None, min_complaints: int = 2):
-    """Pure-Python geographic/category hotspot detector (zero pandas/sklearn DLL dependencies)."""
+    """Pure-Python geographic/category hotspot detector with cache-aside TTL."""
+    cache_key = f"analytics:hotspots:{min_complaints}"
+    cached = app_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
     rows = []
     if db is not None:
         try:
@@ -13,10 +21,11 @@ def detect_hotspots(db: Session = None, min_complaints: int = 2):
         except Exception:
             rows = []
 
-    clusters = defaultdict(lambda: {"count": 0, "categories": set(), "lat": 19.1692, "lng": 77.3197, "location": "General Ward"})
+    clusters = defaultdict(
+        lambda: {"count": 0, "categories": set(), "lat": 19.1692, "lng": 77.3197, "location": "General Ward"}
+    )
 
     for lat, lng, category, location in rows:
-        # Group nearby coordinates (~1.1 km grid) or fallback to location text
         try:
             latitude = float(lat) if lat is not None else None
             longitude = float(lng) if lng is not None else None
@@ -46,4 +55,5 @@ def detect_hotspots(db: Session = None, min_complaints: int = 2):
                 "severity": "High" if data["count"] >= 5 else "Medium",
             })
 
-    return sorted(hotspots, key=lambda x: x["complaint_count"], reverse=True)
+    result = sorted(hotspots, key=lambda x: x["complaint_count"], reverse=True)
+    return app_cache.set(cache_key, result, ttl_seconds=60.0)

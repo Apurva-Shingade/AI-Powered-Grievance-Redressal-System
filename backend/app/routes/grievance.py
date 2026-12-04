@@ -1,23 +1,26 @@
 from datetime import datetime, timedelta
+import logging
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Response, status
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
+from app.core.resilience import rate_limit
 from app.db import models, schemas
 from app.db.connection import get_db
-from app.services.authority_service import DEFAULT_AUTHORITIES
-from app.services.geocode_service import get_location
+from app.services.analytics_service import invalidate_analytics_cache
+from app.services.authority_service import get_cached_public_authorities
 from app.services.gemini_service import generate_solution
+from app.services.geocode_service import get_location
 from app.services.triage_service import classify_grievance
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/grievance", tags=["Grievance"])
 AI_ACTOR = "AI_SYSTEM"
 STATUS_VALUES = {
-    "Pending",
     "Pending",
     "Escalated to Rank #1",
     "AI Auto-Dispatched",
@@ -46,11 +49,26 @@ def _record_action(
     )
 
 
+def _post_mutation_dispatch(event: str, ticket_id: str, authority_id: Optional[str]) -> None:
+    """Offloaded post-response hook: invalidate derived analytics caches & log dispatch."""
+    invalidate_analytics_cache()
+    logger.info("background_dispatch event=%s ticket=%s authority=%s", event, ticket_id, authority_id)
+
+
 def _number_or_none(value):
     try:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _grievance_query(db: Session):
+    """Base query with eager-loaded triage, authority, actions, and checklist to avoid N+1 SQL."""
+    return db.query(models.Grievance).options(
+        joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
+        selectinload(models.Grievance.actions),
+        selectinload(models.Grievance.checklist_items),
+    )
 
 
 def _grievance_payload(grievance: models.Grievance) -> dict:
@@ -117,7 +135,7 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
 
 
 def _get_grievance(db: Session, grievance_id: int) -> models.Grievance:
-    grievance = db.query(models.Grievance).filter(models.Grievance.id == grievance_id).first()
+    grievance = _grievance_query(db).filter(models.Grievance.id == grievance_id).first()
     if not grievance:
         raise HTTPException(status_code=404, detail="Grievance not found")
     return grievance
@@ -145,37 +163,30 @@ def _ensure_admin_scope(grievance: models.Grievance, admin: models.User, db: Ses
     return authority
 
 
-@router.post("/submit", response_model=schemas.GrievanceResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/submit",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
 def submit_grievance(
     payload: schemas.GrievanceCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     if current_user.role != models.UserRole.user:
         raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
-    authorities = db.query(models.Authority).filter(models.Authority.active.is_(True)).all()
-    if not authorities:
-        authorities = DEFAULT_AUTHORITIES
+    authorities = get_cached_public_authorities(db)
     triage = classify_grievance(
         payload.description,
-        authorities=authorities,
+        authorities=authorities or None,
         region=payload.ward or payload.region,
     )
-    if authorities and isinstance(authorities[0], models.Authority):
-        assigned = next(
-            (a for a in authorities if a.id == triage["suggestedAuthorityId"]),
-            None,
-        )
-    else:
-        assigned = next(
-            (a for a in authorities if a.get("id") == triage["suggestedAuthorityId"]),
-            None,
-        )
     authority_id = triage["suggestedAuthorityId"]
-    sla_hours = getattr(assigned, "sla_hours", None) if assigned else None
-    if isinstance(assigned, dict):
-        sla_hours = assigned.get("sla_hours")
-    sla_hours = int(sla_hours or 24)
+    assigned = next((a for a in authorities if a["id"] == authority_id), None)
+    sla_hours = int((assigned or {}).get("sla_hours") or 24)
+
     is_routine = triage["tier"] == "TYPE_2_AUTOMATED"
     work_order_id = f"WO-{secrets.token_hex(3).upper()}" if is_routine else None
     status_value = "AI Auto-Dispatched" if is_routine else triage["status"]
@@ -206,6 +217,7 @@ def submit_grievance(
     try:
         db.add(grievance)
         db.flush()
+        ticket_id = f"GRV-{grievance.id:06d}"
         grievance.triage = models.GrievanceTriage(
             tier=triage["tier"],
             tier_label=triage["tierLabel"],
@@ -223,48 +235,47 @@ def submit_grievance(
             pin_code=payload.pin_code,
             sla_due_at=datetime.utcnow() + timedelta(hours=sla_hours),
         )
-        _record_action(
-            db,
-            grievance.id,
-            current_user.email,
-            "GRIEVANCE_SUBMITTED",
-            {"ticket_id": f"GRV-{grievance.id:06d}"},
-            current_user.id,
-        )
-        _record_action(
-            db,
-            grievance.id,
-            AI_ACTOR,
-            "TRIAGE_COMPLETED",
-            {
-                "tier": triage["tier"],
-                "category": triage["category"],
-                "priority": triage["priority"],
-                "confidence": triage["confidence"],
-                "status": status_value,
-            },
-        )
-        _record_action(
-            db,
-            grievance.id,
-            AI_ACTOR,
-            "AUTHORITY_ASSIGNED",
-            {"authority_id": authority_id, "work_order_id": work_order_id},
-        )
-        _record_action(
-            db,
-            grievance.id,
-            AI_ACTOR,
-            "SOLUTION_DRAFTED",
-            {"solution": solution},
-        )
+        actions = [
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=current_user.email,
+                actor_user_id=current_user.id,
+                action="GRIEVANCE_SUBMITTED",
+                details={"ticket_id": ticket_id},
+            ),
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=AI_ACTOR,
+                action="TRIAGE_COMPLETED",
+                details={
+                    "tier": triage["tier"],
+                    "category": triage["category"],
+                    "priority": triage["priority"],
+                    "confidence": triage["confidence"],
+                    "status": status_value,
+                },
+            ),
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=AI_ACTOR,
+                action="AUTHORITY_ASSIGNED",
+                details={"authority_id": authority_id, "work_order_id": work_order_id},
+            ),
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=AI_ACTOR,
+                action="SOLUTION_DRAFTED",
+                details={"solution": solution},
+            ),
+        ]
         if work_order_id:
-            _record_action(
-                db,
-                grievance.id,
-                AI_ACTOR,
-                "WORK_ORDER_CREATED",
-                {"work_order_id": work_order_id, "authority_id": authority_id},
+            actions.append(
+                models.GrievanceAction(
+                    grievance_id=grievance.id,
+                    actor=AI_ACTOR,
+                    action="WORK_ORDER_CREATED",
+                    details={"work_order_id": work_order_id, "authority_id": authority_id},
+                )
             )
 
         if triage["tier"] != "TYPE_3_INVALID":
@@ -283,31 +294,43 @@ def submit_grievance(
                 )
                 for index, label in enumerate(labels, start=1)
             )
-            _record_action(
-                db,
-                grievance.id,
-                AI_ACTOR,
-                "CHECKLIST_CREATED",
-                {"items": len(labels)},
+            actions.append(
+                models.GrievanceAction(
+                    grievance_id=grievance.id,
+                    actor=AI_ACTOR,
+                    action="CHECKLIST_CREATED",
+                    details={"items": len(labels)},
+                )
             )
+        db.add_all(actions)
         db.commit()
-        db.refresh(grievance)
+        grievance = _get_grievance(db, grievance.id)
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Could not submit grievance")
 
+    background_tasks.add_task(_post_mutation_dispatch, "SUBMITTED", f"GRV-{grievance.id:06d}", authority_id)
     return _grievance_payload(grievance)
 
 
 @router.get("/my-grievances", response_model=list[schemas.GrievanceResponse])
 def get_my_grievances(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    base = _grievance_query(db).filter(models.Grievance.user_id == current_user.id)
+    total = db.query(models.Grievance.id).filter(models.Grievance.user_id == current_user.id).count()
+    response.headers["X-Total-Count"] = str(total)
     grievances = (
-        db.query(models.Grievance)
-        .filter(models.Grievance.user_id == current_user.id)
-        .order_by(models.Grievance.created_at.desc())
+        base.order_by(models.Grievance.created_at.desc())
+        .offset(offset)
+        .limit(limit)
         .all()
     )
     return [_grievance_payload(item) for item in grievances]
@@ -315,13 +338,20 @@ def get_my_grievances(
 
 @router.get("/all", response_model=list[schemas.GrievanceResponse])
 def get_all_grievances(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
     authority = get_admin_authority(db, admin)
-    query = db.query(models.Grievance)
+    query = _grievance_query(db)
+    count_query = db.query(models.Grievance.id)
     if authority.tier_level == "LOCAL_BODY":
         query = query.join(models.GrievanceTriage).filter(
+            models.GrievanceTriage.assigned_authority_id == authority.id
+        )
+        count_query = count_query.join(models.GrievanceTriage).filter(
             models.GrievanceTriage.assigned_authority_id == authority.id
         )
     elif authority.tier_level == "TAHSIL":
@@ -332,10 +362,20 @@ def get_all_grievances(
                 models.Authority.tier_level == "LOCAL_BODY",
             ).all()
         ]
+        allowed_ids = [authority.id, *child_ids]
         query = query.join(models.GrievanceTriage).filter(
-            models.GrievanceTriage.assigned_authority_id.in_([authority.id, *child_ids])
+            models.GrievanceTriage.assigned_authority_id.in_(allowed_ids)
         )
-    grievances = query.order_by(models.Grievance.created_at.desc()).all()
+        count_query = count_query.join(models.GrievanceTriage).filter(
+            models.GrievanceTriage.assigned_authority_id.in_(allowed_ids)
+        )
+    response.headers["X-Total-Count"] = str(count_query.count())
+    grievances = (
+        query.order_by(models.Grievance.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     return [_grievance_payload(item) for item in grievances]
 
 
@@ -370,6 +410,7 @@ def get_grievance_actions(
 @router.put("/{grievance_id}/status", response_model=schemas.GrievanceResponse)
 def update_grievance_status(
     grievance_id: int,
+    background_tasks: BackgroundTasks,
     payload: Optional[schemas.StatusUpdate] = Body(default=None),
     status_query: Optional[str] = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
@@ -413,7 +454,13 @@ def update_grievance_status(
         admin.id,
     )
     db.commit()
-    db.refresh(grievance)
+    grievance = _get_grievance(db, grievance.id)
+    background_tasks.add_task(
+        _post_mutation_dispatch,
+        "STATUS_UPDATED",
+        f"GRV-{grievance.id:06d}",
+        triage.assigned_authority_id if triage else None,
+    )
     return _grievance_payload(grievance)
 
 
@@ -421,6 +468,7 @@ def update_grievance_status(
 def transfer_grievance(
     grievance_id: int,
     payload: schemas.TransferCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -473,7 +521,8 @@ def transfer_grievance(
         admin.id,
     )
     db.commit()
-    db.refresh(grievance)
+    grievance = _get_grievance(db, grievance.id)
+    background_tasks.add_task(_post_mutation_dispatch, "TRANSFERRED", f"GRV-{grievance.id:06d}", target.id)
     return _grievance_payload(grievance)
 
 
@@ -508,13 +557,14 @@ def update_checklist_item(
     )
     # Checklist completion never resolves a case by itself.
     db.commit()
-    db.refresh(grievance)
+    grievance = _get_grievance(db, grievance.id)
     return _grievance_payload(grievance)
 
 
 @router.post("/{grievance_id}/reopen", response_model=schemas.GrievanceResponse)
 def reopen_grievance(
     grievance_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
@@ -545,5 +595,6 @@ def reopen_grievance(
         user.id,
     )
     db.commit()
-    db.refresh(grievance)
+    grievance = _get_grievance(db, grievance.id)
+    background_tasks.add_task(_post_mutation_dispatch, "REOPENED", f"GRV-{grievance.id:06d}", district.id)
     return _grievance_payload(grievance)

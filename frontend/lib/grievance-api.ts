@@ -3,15 +3,97 @@ import {
   saveAuthorities,
   saveGrievances,
   type AuthorityNode,
+  type AuthorityTierLevel,
+  type ChecklistItem,
+  type GrievancePriority,
   type GrievanceStatus,
   type GrievanceTier,
   type SimulatedGrievance,
   STORAGE_KEYS,
+  type TransferRecord,
   type TriageEvaluationResult,
 } from "@/lib/grievance-store";
 
-type ApiGrievance = Record<string, any>;
-type ApiAuthority = Record<string, any>;
+interface ApiChecklistItem {
+  id?: string;
+  label?: string;
+  completed?: boolean;
+  completed_at?: string | null;
+}
+
+interface ApiTransferItem {
+  from?: string;
+  to?: string;
+  note?: string;
+  at?: string;
+}
+
+interface ApiGrievance {
+  id: number | string;
+  ticket_id?: string | null;
+  description?: string | null;
+  category?: string | null;
+  priority?: GrievancePriority | string | null;
+  region?: string | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+  status?: string | null;
+  created_at?: string | null;
+  tier?: GrievanceTier | string | null;
+  tier_label?: string | null;
+  title?: string | null;
+  assigned_authority_id?: string | null;
+  assigned_authority_name?: string | null;
+  assigned_rank?: number | string | null;
+  transfer_history?: ApiTransferItem[] | null;
+  ward?: string | null;
+  landmark?: string | null;
+  pin_code?: string | null;
+  source?: string | null;
+  language?: string | null;
+  ai_reasoning?: string | null;
+  confidence?: number | string | null;
+  action_plan?: string | null;
+  work_order_id?: string | null;
+  sla_eta?: string | null;
+  transferred_at?: string | null;
+  sla_due_at?: string | null;
+  resolved_at?: string | null;
+  checklist?: ApiChecklistItem[] | null;
+  solved_by_local_body?: boolean | null;
+  resolution_note?: string | null;
+}
+
+interface ApiEvaluation {
+  tier: GrievanceTier;
+  tierLabel: string;
+  category: string;
+  priority: GrievancePriority;
+  status: string;
+  suggestedAuthorityId: string;
+  aiReasoning: string;
+  confidence?: number;
+  actionPlan: string;
+  workOrderId?: string;
+  slaEta: string;
+  title: string;
+}
+
+interface ApiAuthority {
+  id: string;
+  rank?: number;
+  tier_level: AuthorityTierLevel;
+  parent_authority_id?: string | null;
+  name?: string;
+  department?: string;
+  jurisdiction?: string;
+  head_title?: string;
+  contact_email?: string;
+  sla_hours?: number;
+  equipment_status?: string | null;
+  is_apex?: boolean;
+  active?: boolean;
+}
 
 const FALLBACK_LATITUDE = 19.1692;
 const FALLBACK_LONGITUDE = 77.3212;
@@ -40,9 +122,24 @@ export function mapAuthorityFromApi(authority: ApiAuthority): AuthorityNode {
 export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
   const numericId = Number(value.id);
   const tier = (value.tier || "TYPE_3_INVALID") as GrievanceTier;
-  const status = STATUS_VALUES.has(value.status) ? value.status as GrievanceStatus : "Pending";
+  const status = value.status && STATUS_VALUES.has(value.status as GrievanceStatus)
+    ? (value.status as GrievanceStatus)
+    : "Pending";
   const latitude = Number(value.latitude);
   const longitude = Number(value.longitude);
+  const transferHistory: TransferRecord[] = (value.transfer_history || []).map((item) => ({
+    from: item.from || "",
+    to: item.to || "",
+    note: item.note || "",
+    at: item.at || "",
+  }));
+  const checklist: ChecklistItem[] = (value.checklist || []).map((item) => ({
+    id: item.id || "",
+    label: item.label || "",
+    completed: Boolean(item.completed),
+    completedAt: item.completed_at || undefined,
+  }));
+
   return {
     id: value.ticket_id || `GRV-${String(numericId).padStart(6, "0")}`,
     numericId,
@@ -51,17 +148,12 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     tier,
     tierLabel: value.tier_label || "Manual Review Required",
     category: value.category || "Needs Manual Review",
-    priority: value.priority || "None",
+    priority: (value.priority || "None") as GrievancePriority,
     status,
     assignedAuthorityId: value.assigned_authority_id || "",
     assignedAuthorityName: value.assigned_authority_name || "District Authority Review",
     assignedRank: Number(value.assigned_rank ?? 0),
-    transferHistory: (value.transfer_history || []).map((item: ApiGrievance) => ({
-      from: item.from || "",
-      to: item.to || "",
-      note: item.note || "",
-      at: item.at || "",
-    })),
+    transferHistory,
     ward: value.ward || value.region || "Location not provided",
     landmark: value.landmark || "",
     pinCode: value.pin_code || "",
@@ -78,24 +170,21 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     transferredAt: value.transferred_at || undefined,
     slaDueAt: value.sla_due_at || undefined,
     resolvedAt: value.resolved_at || undefined,
-    checklist: (value.checklist || []).map((item: ApiGrievance) => ({
-      id: item.id,
-      label: item.label,
-      completed: Boolean(item.completed),
-      completedAt: item.completed_at || undefined,
-    })),
+    checklist,
     solvedByLocalBody: Boolean(value.solved_by_local_body),
     resolutionNote: value.resolution_note || undefined,
   };
 }
 
-export function mapEvaluationFromApi(value: ApiGrievance): TriageEvaluationResult {
+export function mapEvaluationFromApi(value: ApiEvaluation): TriageEvaluationResult {
   return {
     tier: value.tier,
     tierLabel: value.tierLabel,
     category: value.category,
     priority: value.priority,
-    status: STATUS_VALUES.has(value.status) ? value.status : "Pending",
+    status: STATUS_VALUES.has(value.status as GrievanceStatus)
+      ? (value.status as GrievanceStatus)
+      : "Pending",
     suggestedAuthorityId: value.suggestedAuthorityId,
     aiReasoning: value.aiReasoning,
     confidence: Number(value.confidence ?? 0),
@@ -106,15 +195,19 @@ export function mapEvaluationFromApi(value: ApiGrievance): TriageEvaluationResul
   };
 }
 
-export async function fetchMyGrievances(): Promise<SimulatedGrievance[]> {
-  const { data } = await api.get<ApiGrievance[]>("/grievance/my-grievances");
+export async function fetchMyGrievances(limit = 50, offset = 0): Promise<SimulatedGrievance[]> {
+  const { data } = await api.get<ApiGrievance[]>("/grievance/my-grievances", {
+    params: { limit, offset },
+  });
   const mapped = data.map(mapGrievanceFromApi);
   saveGrievances(mapped);
   return mapped;
 }
 
-export async function fetchAdminGrievances(): Promise<SimulatedGrievance[]> {
-  const { data } = await api.get<ApiGrievance[]>("/grievance/all");
+export async function fetchAdminGrievances(limit = 100, offset = 0): Promise<SimulatedGrievance[]> {
+  const { data } = await api.get<ApiGrievance[]>("/grievance/all", {
+    params: { limit, offset },
+  });
   const mapped = data.map(mapGrievanceFromApi);
   saveGrievances(mapped);
   return mapped;
@@ -132,6 +225,15 @@ export async function fetchPublicAuthorities(): Promise<AuthorityNode[]> {
   return data.map(mapAuthorityFromApi).sort((a, b) => a.rank - b.rank);
 }
 
+export async function batchUpdateAuthorityRanks(
+  ranks: { id: string; rank: number }[],
+): Promise<AuthorityNode[]> {
+  const { data } = await api.patch<ApiAuthority[]>("/authorities/ranks", { ranks });
+  const mapped = data.map(mapAuthorityFromApi).sort((a, b) => a.rank - b.rank);
+  saveAuthorities(mapped);
+  return mapped;
+}
+
 export async function submitGrievance(payload: {
   description: string;
   ward: string;
@@ -142,7 +244,7 @@ export async function submitGrievance(payload: {
   source: "Web Portal" | "Voice Dictation";
   language: "en" | "hi" | "mr";
 }): Promise<SimulatedGrievance> {
-  const { data } = await api.post("/grievance/submit", payload);
+  const { data } = await api.post<ApiGrievance>("/grievance/submit", payload);
   const grievance = mapGrievanceFromApi(data);
   saveGrievances([grievance, ...getCachedGrievancesWithout(grievance.id)]);
   return grievance;
@@ -163,7 +265,7 @@ export async function sendAdminStatusUpdate(
   status: GrievanceStatus,
   resolutionNote?: string,
 ): Promise<SimulatedGrievance> {
-  const { data } = await api.put(`/grievance/${grievance.numericId}/status`, {
+  const { data } = await api.put<ApiGrievance>(`/grievance/${grievance.numericId}/status`, {
     status,
     resolution_note: resolutionNote,
   });
@@ -175,7 +277,7 @@ export async function sendGrievanceTransfer(
   authorityId: string,
   note: string,
 ): Promise<SimulatedGrievance> {
-  const { data } = await api.post(`/grievance/${grievance.numericId}/transfer`, {
+  const { data } = await api.post<ApiGrievance>(`/grievance/${grievance.numericId}/transfer`, {
     authority_id: authorityId,
     note,
   });
@@ -187,7 +289,7 @@ export async function sendChecklistUpdate(
   itemId: string,
   completed: boolean,
 ): Promise<SimulatedGrievance> {
-  const { data } = await api.patch(
+  const { data } = await api.patch<ApiGrievance>(
     `/grievance/${grievance.numericId}/checklist/${encodeURIComponent(itemId)}`,
     { completed },
   );
@@ -195,7 +297,7 @@ export async function sendChecklistUpdate(
 }
 
 export async function reopenGrievance(numericId: number): Promise<SimulatedGrievance> {
-  const { data } = await api.post(`/grievance/${numericId}/reopen`);
+  const { data } = await api.post<ApiGrievance>(`/grievance/${numericId}/reopen`);
   return mapGrievanceFromApi(data);
 }
 

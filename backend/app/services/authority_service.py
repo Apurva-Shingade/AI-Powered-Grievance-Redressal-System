@@ -1,5 +1,6 @@
 from sqlalchemy.orm import Session
 
+from app.core.resilience import app_cache
 from app.db.models import Authority
 
 
@@ -152,3 +153,24 @@ def authority_payload(authority: Authority) -> dict:
         "is_apex": authority.is_apex,
         "active": authority.active,
     }
+
+
+def get_cached_public_authorities(db: Session) -> list[dict]:
+    """Cache-aside loader for active authorities ordered by rank."""
+    return app_cache.get_or_set(
+        "authorities:public",
+        ttl_seconds=300.0,
+        loader=lambda: [
+            authority_payload(a)
+            for a in (
+                db.query(Authority)
+                .filter(Authority.active.is_(True))
+                .order_by(Authority.rank, Authority.name)
+                .all()
+            )
+        ],
+    )
+
+
+def invalidate_authority_cache() -> None:
+    app_cache.invalidate_prefix("authorities:")

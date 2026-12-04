@@ -112,6 +112,15 @@ class AuthorityUpdate(BaseModel):
     active: Optional[bool] = None
 
 
+class AuthorityRankItem(BaseModel):
+    id: str = Field(min_length=1, max_length=80)
+    rank: float = Field(ge=1, le=100)
+
+
+class AuthorityRankBatchUpdate(BaseModel):
+    ranks: list[AuthorityRankItem] = Field(min_length=1, max_length=100)
+
+
 class ActionResponse(BaseModel):
     id: int
     grievance_id: int

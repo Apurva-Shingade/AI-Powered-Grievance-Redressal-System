@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, Eye, EyeSlash, ShieldCheck, UserCheck } from "@phosphor-icons/react";
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import { setAuthSession, type UserRole } from "@/lib/auth-session";
 import Navbar from "@/components/Navbar";
 import SpotlightCard from "@/components/SpotlightCard";
@@ -53,8 +53,7 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
       }
       throw new Error("The server returned an invalid citizen session.");
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setError(detail || (requestError instanceof Error ? requestError.message : "Could not connect to the SamadhanAI server."));
+      setError(extractApiError(requestError, "Could not connect to the SamadhanAI server."));
     } finally {
       setLoading(false);
     }
@@ -201,7 +200,9 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
                   <div className="relative">
                     <input
                       type={showPassword ? "text" : "password"}
-                      placeholder="Enter password"
+                      placeholder={type === "register" ? "Minimum 8 characters" : "Enter password"}
+                      minLength={type === "register" ? 8 : 1}
+                      maxLength={72}
                       value={form.password}
                       onChange={(e) => setForm({ ...form, password: e.target.value })}
                       className="w-full h-11 pl-3 pr-11 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"

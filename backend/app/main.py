@@ -5,10 +5,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.routes import router as auth_router
 from app.config import ALLOWED_ORIGINS
+from app.core.resilience import analytics_bulkhead, external_ai_bulkhead
 from app.db.connection import SessionLocal, initialize_database
 from app.routes import ai_router, analytics, authorities, grievance
+from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import seed_default_authorities
-from app.services.forecast_manager import load_forecast_models
 
 
 @asynccontextmanager
@@ -17,7 +18,11 @@ async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         seed_default_authorities(db)
     load_forecast_models()
-    yield
+    try:
+        yield
+    finally:
+        external_ai_bulkhead.shutdown()
+        analytics_bulkhead.shutdown()
 
 
 app = FastAPI(
@@ -33,6 +38,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=[
+        "X-Total-Count",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "Retry-After",
+    ],
 )
 
 app.include_router(auth_router)

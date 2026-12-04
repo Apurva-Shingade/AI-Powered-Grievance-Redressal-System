@@ -122,7 +122,9 @@ class GrievanceTriage(Base):
     tier = Column(String(40), nullable=False, index=True)
     tier_label = Column(String(120), nullable=False)
     title = Column(String(300), nullable=False)
-    assigned_authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=True)
+    assigned_authority_id = Column(
+        String(80), ForeignKey("authorities.id"), nullable=True, index=True
+    )
     confidence = Column(Float, nullable=False)
     ai_reasoning = Column(Text, nullable=False)
     action_plan = Column(Text, nullable=False)
@@ -134,7 +136,7 @@ class GrievanceTriage(Base):
     landmark = Column(String(240), nullable=True)
     pin_code = Column(String(20), nullable=True)
     transferred_at = Column(DateTime, nullable=True)
-    sla_due_at = Column(DateTime, nullable=True)
+    sla_due_at = Column(DateTime, nullable=True, index=True)
     resolved_at = Column(DateTime, nullable=True)
     solved_by_local_body = Column(Boolean, nullable=False, default=False)
     resolution_note = Column(Text, nullable=True)

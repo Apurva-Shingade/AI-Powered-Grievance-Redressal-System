@@ -1,25 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user, resolve_user_authority
 from app.auth.schemas import TokenResponse, UserLogin, UserRegister, UserResponse
 from app.auth.utils import create_access_token, hash_password, verify_password
+from app.core.resilience import rate_limit
 from app.db.connection import get_db
-from app.db.models import Authority, User, UserAuthority, UserRole
+from app.db.models import User, UserAuthority, UserRole
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 def _user_payload(user: User, db: Session) -> dict:
-    authority = None
-    assignment = db.query(UserAuthority).filter(UserAuthority.user_id == user.id).first()
-    authority_id = assignment.authority_id if assignment else (
-        "auth-district-collector" if user.role == UserRole.admin else None
-    )
-    if authority_id:
-        authority = db.query(Authority).filter(Authority.id == authority_id).first()
+    authority = resolve_user_authority(db, user)
     return {
         "id": user.id,
         "name": user.name,
@@ -44,7 +39,12 @@ def _token_for(user: User, db: Session) -> dict:
     }
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("auth-register", max_requests=5, window_seconds=60))],
+)
 def register_user(data: UserRegister, db: Session = Depends(get_db)):
     if db.query(User.id).filter(User.email == data.email).first():
         raise HTTPException(status_code=409, detail="Email already registered")
@@ -69,9 +69,18 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
     return _token_for(user, db)
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit("auth-login", max_requests=10, window_seconds=60))],
+)
 def login_user(data: UserLogin, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == data.email).first()
+    user = (
+        db.query(User)
+        .options(joinedload(User.authority_assignment).joinedload(UserAuthority.authority))
+        .filter(User.email == data.email)
+        .first()
+    )
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

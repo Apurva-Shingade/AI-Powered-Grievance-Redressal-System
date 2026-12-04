@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Buildings, Crown, Key, MapPin, ShieldCheck } from "@phosphor-icons/react";
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import { setAdminBodySession, type ProvisionedAuthority } from "@/lib/admin-auth";
 import type { AuthorityTierLevel } from "@/lib/grievance-store";
 
@@ -19,8 +19,10 @@ const LEVEL_OPTIONS: { key: AuthorityTierLevel; label: string; sublabel: string 
 ];
 
 function apiError(error: unknown): string {
-  const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-  return detail || "Could not reach the SamadhanAI server. Check the backend connection and try again.";
+  return extractApiError(
+    error,
+    "Could not reach the SamadhanAI server. Check the backend connection and try again.",
+  );
 }
 
 export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLoginCardProps) {

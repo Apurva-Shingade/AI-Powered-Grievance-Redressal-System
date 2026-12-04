@@ -21,7 +21,7 @@ import StarBorder from "@/components/StarBorder";
 import DecryptedText from "@/components/DecryptedText";
 import ClickSpark from "@/components/ClickSpark";
 import { useLanguage } from "@/components/LanguageContext";
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import { mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
 import {
   DEMO_PRESETS,
@@ -100,6 +100,7 @@ export default function GrievanceForm({
     () => false
   );
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const lastClassifiedRef = useRef<{ text: string; result: TriageEvaluationResult } | null>(null);
 
   const handleUseCurrentLocation = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -181,7 +182,9 @@ export default function GrievanceForm({
   };
 
   const handleRunTriage = async () => {
-    if (!description.trim()) {
+    if (evaluating) return;
+    const trimmed = description.trim();
+    if (!trimmed) {
       setErrorMsg("Please describe your grievance or select one of the quick demo presets above.");
       return;
     }
@@ -189,16 +192,23 @@ export default function GrievanceForm({
       setErrorMsg("Use My Current Location to capture your GPS location before running AI triage.");
       return;
     }
+    if (lastClassifiedRef.current?.text === trimmed) {
+      setErrorMsg("");
+      setEvaluation(lastClassifiedRef.current.result);
+      setStep(2);
+      return;
+    }
     setErrorMsg("");
     setEvaluating(true);
 
     try {
-      const { data } = await api.post("/ai/classify", { text: description.trim() });
-      setEvaluation(mapEvaluationFromApi(data));
+      const { data } = await api.post("/ai/classify", { text: trimmed });
+      const mapped = mapEvaluationFromApi(data);
+      lastClassifiedRef.current = { text: trimmed, result: mapped };
+      setEvaluation(mapped);
       setStep(2);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setErrorMsg(detail || "AI triage could not reach the server. Please try again.");
+      setErrorMsg(extractApiError(requestError, "AI triage could not reach the server. Please try again."));
     } finally {
       setEvaluating(false);
     }
@@ -228,8 +238,7 @@ export default function GrievanceForm({
       onSubmitted?.(record);
       setStep(3);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setErrorMsg(detail || "Could not submit the grievance. Please sign in and retry.");
+      setErrorMsg(extractApiError(requestError, "Could not submit the grievance. Please sign in and retry."));
     } finally {
       setSubmitting(false);
     }

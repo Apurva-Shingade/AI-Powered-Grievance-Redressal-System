@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, LockKey, ShieldCheck, UserCheck } from "@phosphor-icons/react";
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import { setAuthSession, useAuthSession } from "@/lib/auth-session";
 import SpotlightCard from "@/components/SpotlightCard";
 
@@ -11,27 +11,6 @@ interface CitizenAuthGateProps {
   pageTitle: string;
   pageSubtitle: string;
   children: React.ReactNode;
-}
-
-function getAuthErrorMessage(requestError: unknown): string {
-  const detail = (requestError as {
-    response?: { data?: { detail?: unknown } };
-  })?.response?.data?.detail;
-
-  if (typeof detail === "string") return detail;
-
-  const validationIssues = Array.isArray(detail) ? detail : [detail];
-  const messages = validationIssues.flatMap((issue) => {
-    if (typeof issue === "object" && issue !== null && "msg" in issue && typeof issue.msg === "string") {
-      return [issue.msg];
-    }
-    return [];
-  });
-
-  if (messages.length > 0) return messages.join(" ");
-  return requestError instanceof Error
-    ? requestError.message
-    : "Could not connect to the SamadhanAI server.";
 }
 
 export default function CitizenAuthGate({
@@ -71,7 +50,7 @@ export default function CitizenAuthGate({
       }
       throw new Error("Invalid auth response");
     } catch (requestError) {
-      setError(getAuthErrorMessage(requestError));
+      setError(extractApiError(requestError, "Could not connect to the SamadhanAI server."));
     } finally {
       setLoading(false);
     }

@@ -2,49 +2,75 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_admin, require_district_admin
+from app.core.resilience import BulkheadFullError, analytics_bulkhead, rate_limit
+from app.db.connection import SessionLocal, get_db
 from app.db.models import User
-from app.db.connection import get_db
-from app.services.analytics_service import generate_forecast
-from app.services.retrain_service import retrain_forecast_models
+from app.services.analytics_service import generate_forecast, retrain_forecast_models
 from app.services.hotspot_service import detect_hotspots
 from app.services.hotspot_trend_service import get_hotspot_trends
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 
-@router.get("/forecast/{category}")
-def get_forecast(category: str, db: Session = Depends(get_db)):
-    """Return forecast + smart summary for a grievance category."""
-    result = generate_forecast(db=db, category=category)
+def _run_analytics(fn):
+    def _worker():
+        # Open an isolated session inside the analytics worker thread.
+        with SessionLocal() as worker_db:
+            return fn(worker_db)
+
+    try:
+        return analytics_bulkhead.run(_worker, timeout_seconds=10.0)
+    except BulkheadFullError:
+        raise HTTPException(
+            status_code=503,
+            detail="Analytics engine is temporarily busy. Please retry shortly.",
+        )
+
+
+@router.get(
+    "/forecast/{category}",
+    dependencies=[Depends(rate_limit("analytics-read", max_requests=60, window_seconds=60))],
+)
+def get_forecast(category: str):
+    """Return cached forecast + smart summary for a grievance category."""
+    result = _run_analytics(lambda worker_db: generate_forecast(db=worker_db, category=category))
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return {"category": category, **result}
 
 
-@router.post("/retrain")
+@router.post(
+    "/retrain",
+    dependencies=[Depends(rate_limit("analytics-retrain", max_requests=5, window_seconds=60))],
+)
 def retrain_model(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Refresh pure-Python forecast baseline using real grievance data."""
+    """Refresh forecast baselines using real grievance data and invalidate cache."""
     require_district_admin(db, admin)
-    result = retrain_forecast_models(db=db)
+    result = _run_analytics(lambda worker_db: retrain_forecast_models(db=worker_db))
     if not result:
         return {"message": "Not enough data yet. Using trained data model."}
     return {"message": "Model retrained successfully using real data.", **result}
 
 
-@router.get("/hotspots/trends")
-def get_hotspot_trend(limit: int = Query(default=5, ge=1, le=100), db: Session = Depends(get_db)):
+@router.get(
+    "/hotspots/trends",
+    dependencies=[Depends(rate_limit("analytics-read", max_requests=60, window_seconds=60))],
+)
+def get_hotspot_trend(limit: int = Query(default=5, ge=1, le=100)):
     """Hybrid insight: real hotspots + predicted trend."""
-    return get_hotspot_trends(limit=limit, db=db)
+    return _run_analytics(lambda worker_db: get_hotspot_trends(limit=limit, db=worker_db))
 
 
-@router.get("/hotspots")
+@router.get(
+    "/hotspots",
+    dependencies=[Depends(rate_limit("analytics-read", max_requests=60, window_seconds=60))],
+)
 def get_hotspots(
     limit: int = Query(default=10, ge=1, le=100),
     use_clustering: bool = True,
-    db: Session = Depends(get_db),
 ):
     """Return macro and micro hotspots."""
-    return detect_hotspots(db=db)[:limit]
+    return _run_analytics(lambda worker_db: detect_hotspots(db=worker_db)[:limit])

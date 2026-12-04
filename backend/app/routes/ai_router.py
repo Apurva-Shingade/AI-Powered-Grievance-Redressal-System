@@ -2,8 +2,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.resilience import rate_limit
 from app.db.connection import get_db
-from app.db.models import Authority
+from app.services.authority_service import get_cached_public_authorities
 from app.services.gemini_service import generate_solution
 from app.services.triage_service import classify_grievance
 
@@ -16,14 +17,19 @@ class GrievanceRequest(BaseModel):
     category: str = Field(default="General", max_length=100)
 
 
-@router.post("/classify")
+@router.post(
+    "/classify",
+    dependencies=[Depends(rate_limit("ai-classify", max_requests=30, window_seconds=60))],
+)
 def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db)):
-    authorities = db.query(Authority).filter(Authority.active.is_(True)).all()
-    result = classify_grievance(req.text, authorities=authorities or None)
-    return result
+    authorities = get_cached_public_authorities(db)
+    return classify_grievance(req.text, authorities=authorities or None)
 
 
-@router.post("/solution")
+@router.post(
+    "/solution",
+    dependencies=[Depends(rate_limit("ai-solution", max_requests=20, window_seconds=60))],
+)
 def generate_solution_route(req: GrievanceRequest):
     return {
         "solution": generate_solution(

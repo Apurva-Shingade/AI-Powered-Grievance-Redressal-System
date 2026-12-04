@@ -5,25 +5,27 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_admin, require_district_admin
+from app.core.resilience import rate_limit
 from app.db.connection import get_db
 from app.db.models import Authority, Grievance, GrievanceAction, GrievanceTriage, User, UserAuthority
-from app.db.schemas import AuthorityCreate, AuthorityUpdate
-from app.services.authority_service import authority_payload
+from app.db.schemas import AuthorityCreate, AuthorityRankBatchUpdate, AuthorityUpdate
+from app.services.authority_service import (
+    authority_payload,
+    get_cached_public_authorities,
+    invalidate_authority_cache,
+)
 
 
 router = APIRouter(prefix="/authorities", tags=["Authorities"])
 AI_ACTOR = "AI_SYSTEM"
 
 
-@router.get("/public")
+@router.get(
+    "/public",
+    dependencies=[Depends(rate_limit("authorities-public", max_requests=60, window_seconds=60))],
+)
 def list_public_authorities(db: Session = Depends(get_db)):
-    authorities = (
-        db.query(Authority)
-        .filter(Authority.active.is_(True))
-        .order_by(Authority.rank, Authority.name)
-        .all()
-    )
-    return [authority_payload(authority) for authority in authorities]
+    return get_cached_public_authorities(db)
 
 
 def _active_children_exist(db: Session, authority_id: str) -> bool:
@@ -48,13 +50,15 @@ def _reassign_active_grievances(
         )
         .all()
     )
+    now = datetime.utcnow()
+    actions = []
     for grievance, triage in assigned:
         triage.assigned_authority_id = district.id
-        triage.transferred_at = datetime.utcnow()
+        triage.transferred_at = now
         triage.sla_eta = f"{district.sla_hours}h Mandatory Evaluation"
-        triage.sla_due_at = datetime.utcnow() + timedelta(hours=district.sla_hours)
+        triage.sla_due_at = now + timedelta(hours=district.sla_hours)
         grievance.status = "Escalated to Rank #1"
-        db.add(
+        actions.append(
             GrievanceAction(
                 grievance_id=grievance.id,
                 actor=AI_ACTOR,
@@ -67,6 +71,8 @@ def _reassign_active_grievances(
                 },
             )
         )
+    if actions:
+        db.add_all(actions)
     return len(assigned)
 
 
@@ -112,7 +118,33 @@ def create_authority(
     db.add(authority)
     db.commit()
     db.refresh(authority)
+    invalidate_authority_cache()
     return authority_payload(authority)
+
+
+@router.patch("/ranks")
+def batch_update_authority_ranks(
+    payload: AuthorityRankBatchUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Batch-update subordinate authority ranks inside one atomic DB transaction."""
+    require_district_admin(db, admin)
+    rank_map = {item.id: item.rank for item in payload.ranks}
+    authorities = db.query(Authority).filter(Authority.id.in_(rank_map.keys())).all()
+    found_ids = {a.id for a in authorities}
+    if len(found_ids) != len(rank_map):
+        raise HTTPException(status_code=404, detail="One or more authorities were not found")
+
+    for authority in authorities:
+        if authority.is_apex:
+            raise HTTPException(status_code=409, detail="Apex District Authority rank cannot be reordered")
+        authority.rank = rank_map[authority.id]
+
+    db.commit()
+    invalidate_authority_cache()
+    updated = db.query(Authority).order_by(Authority.rank, Authority.name).all()
+    return [authority_payload(a) for a in updated]
 
 
 @router.put("/{authority_id}")
@@ -164,6 +196,7 @@ def update_authority(
         setattr(authority, key, value)
     db.commit()
     db.refresh(authority)
+    invalidate_authority_cache()
     return {**authority_payload(authority), "reassigned_grievances": reassigned_count}
 
 
@@ -190,6 +223,7 @@ def deactivate_authority(
     reassigned_count = _reassign_active_grievances(db, authority, district)
     authority.active = False
     db.commit()
+    invalidate_authority_cache()
     return {
         "message": "Authority deactivated",
         "reassigned_grievances": reassigned_count,

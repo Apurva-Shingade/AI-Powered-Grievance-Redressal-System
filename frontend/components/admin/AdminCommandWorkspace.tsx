@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   Activity,
   ArrowDown,
@@ -30,31 +31,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  LabelList,
-  Pie,
-  PieChart,
-  XAxis,
-} from "recharts";
 
 import OfficerKpiGrid from "@/components/admin/OfficerKpiGrid";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
-import AdminGrievanceMap, { type HotspotPoint, type MapGrievance } from "@/components/AdminGrievanceMap";
-import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from "@/components/ui/chart";
+import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap";
+import { useDebounce } from "@/hooks/use-debounce";
 import { useAdminSession } from "@/lib/admin-auth";
-import api from "@/lib/api";
+import api, { extractApiError } from "@/lib/api";
 import {
+  batchUpdateAuthorityRanks,
   fetchAdminGrievances,
   fetchAuthorities,
   replaceCachedGrievance,
@@ -62,6 +48,24 @@ import {
   sendChecklistUpdate,
   sendGrievanceTransfer,
 } from "@/lib/grievance-api";
+
+const AdminGrievanceMap = dynamic(() => import("@/components/AdminGrievanceMap"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[320px] flex items-center justify-center rounded-md border border-[#E4E4E7] bg-[#FAFAFA] font-mono text-xs text-[#52525B]">
+      Loading GIS map…
+    </div>
+  ),
+});
+
+const AdminAnalyticsPanel = dynamic(() => import("@/components/AdminAnalyticsPanel"), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[320px] flex items-center justify-center rounded-lg border border-[#E4E4E7] bg-white font-mono text-xs text-[#52525B]">
+      Loading forecast analytics…
+    </div>
+  ),
+});
 import {
   formatCivicDate,
   getChecklistForGrievance,
@@ -88,22 +92,7 @@ const ALL_STATUSES: GrievanceStatus[] = [
   "Resolved",
 ];
 
-const forecastConfig = {
-  predicted: { label: "Predicted Inflow", color: "#18181B" },
-  upper: { label: "Peak Capacity", color: "#1D4ED8" },
-} satisfies ChartConfig;
-
-const categoryConfig = {
-  count: { label: "Grievances", color: "#18181B" },
-} satisfies ChartConfig;
-
-const statusPieConfig = {
-  value: { label: "Tickets" },
-  Escalated: { label: "Rank #1 Escalated", color: "#DC2626" },
-  Automated: { label: "In Progress / Routed", color: "#059669" },
-  Resolved: { label: "Resolved", color: "#18181B" },
-  Review: { label: "Manual Review", color: "#D97706" },
-} satisfies ChartConfig;
+const QUEUE_PAGE_SIZE = 15;
 
 export default function AdminCommandWorkspace({
   initialTab = "queue",
@@ -116,11 +105,13 @@ export default function AdminCommandWorkspace({
   const [tierFilter, setTierFilter] = useState<"ALL" | GrievanceTier>("ALL");
   const [tahsilScope, setTahsilScope] = useState<"OWN_QUEUE" | "LOCAL_BODIES">("OWN_QUEUE");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounce(searchQuery, 250);
+  const [queuePage, setQueuePage] = useState(0);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
-  const [forecastDept, setForecastDept] = useState("All Municipal Categories");
   const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
   const [workflowError, setWorkflowError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [busyTicketKey, setBusyTicketKey] = useState<string | null>(null);
 
   const [showAddAuthority, setShowAddAuthority] = useState(false);
   const [newAuth, setNewAuth] = useState({
@@ -141,8 +132,7 @@ export default function AdminCommandWorkspace({
     try {
       await Promise.all([fetchAdminGrievances(), fetchAuthorities()]);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not load the command desk data from the server.");
+      setWorkflowError(extractApiError(requestError, "Could not load the command desk data from the server."));
     } finally {
       setRefreshing(false);
     }
@@ -222,7 +212,7 @@ export default function AdminCommandWorkspace({
   }, [scopedGrievances]);
 
   const filteredGrievances = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = debouncedSearch.trim().toLowerCase();
     return scopedGrievances.filter((g) => {
       if (tierFilter !== "ALL" && g.tier !== tierFilter) return false;
       if (!q) return true;
@@ -235,13 +225,25 @@ export default function AdminCommandWorkspace({
         g.assignedAuthorityName.toLowerCase().includes(q)
       );
     });
-  }, [scopedGrievances, tierFilter, searchQuery]);
+  }, [scopedGrievances, tierFilter, debouncedSearch]);
+
+  const queuePageCount = Math.max(1, Math.ceil(filteredGrievances.length / QUEUE_PAGE_SIZE));
+  const safeQueuePage = Math.min(queuePage, queuePageCount - 1);
+  const pagedGrievances = useMemo(
+    () =>
+      filteredGrievances.slice(
+        safeQueuePage * QUEUE_PAGE_SIZE,
+        (safeQueuePage + 1) * QUEUE_PAGE_SIZE
+      ),
+    [filteredGrievances, safeQueuePage]
+  );
 
   const handleTransferTicket = async (grievanceId: string, targetAuthId: string) => {
-    if (!targetAuthId) return;
+    if (!targetAuthId || busyTicketKey) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
     setWorkflowError("");
+    setBusyTicketKey(`transfer:${grievanceId}`);
     try {
       const updated = await sendGrievanceTransfer(
         grievance,
@@ -250,8 +252,9 @@ export default function AdminCommandWorkspace({
       );
       replaceCachedGrievance(updated);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not transfer this grievance.");
+      setWorkflowError(extractApiError(requestError, "Could not transfer this grievance."));
+    } finally {
+      setBusyTicketKey(null);
     }
   };
 
@@ -260,6 +263,7 @@ export default function AdminCommandWorkspace({
     nextStatus: GrievanceStatus,
     resolutionNote?: string,
   ) => {
+    if (busyTicketKey) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
     if (nextStatus === "Resolved" && grievance.tier === "TYPE_1_SENSITIVE" && !resolutionNote?.trim()) {
@@ -269,25 +273,30 @@ export default function AdminCommandWorkspace({
       return;
     }
     setWorkflowError("");
+    setBusyTicketKey(`status:${grievanceId}`);
     try {
       const updated = await sendAdminStatusUpdate(grievance, nextStatus, resolutionNote);
       replaceCachedGrievance(updated);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not update grievance status.");
+      setWorkflowError(extractApiError(requestError, "Could not update grievance status."));
+    } finally {
+      setBusyTicketKey(null);
     }
   };
 
   const handleChecklistToggle = async (grievanceId: string, itemId: string, completed: boolean) => {
+    if (busyTicketKey) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
     setWorkflowError("");
+    setBusyTicketKey(`chk:${grievanceId}:${itemId}`);
     try {
       const updated = await sendChecklistUpdate(grievance, itemId, completed);
       replaceCachedGrievance(updated);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not update the field checklist.");
+      setWorkflowError(extractApiError(requestError, "Could not update the field checklist."));
+    } finally {
+      setBusyTicketKey(null);
     }
   };
 
@@ -316,8 +325,7 @@ export default function AdminCommandWorkspace({
       setShowAddAuthority(false);
       setNewAuth({ name: "", department: "", jurisdiction: "", headTitle: "", contactEmail: "", slaHours: 24, rank: authorities.length + 1 });
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || (requestError instanceof Error ? requestError.message : "Could not add this authority."));
+      setWorkflowError(extractApiError(requestError, "Could not add this authority."));
     }
   };
 
@@ -333,12 +341,12 @@ export default function AdminCommandWorkspace({
     subs[swapIndex] = temp;
 
     try {
-      await Promise.all(subs.map((item, idx) => api.put(`/authorities/${item.id}`, { rank: idx + 2 })));
-      await fetchAuthorities();
+      await batchUpdateAuthorityRanks(
+        subs.map((item, idx) => ({ id: item.id, rank: idx + 2 }))
+      );
       setWorkflowError("");
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not reorder authorities.");
+      setWorkflowError(extractApiError(requestError, "Could not reorder authorities."));
       await fetchAuthorities();
     }
   };
@@ -364,8 +372,7 @@ export default function AdminCommandWorkspace({
       setEditingAuthId(null);
       setEditDraft(null);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not save authority changes.");
+      setWorkflowError(extractApiError(requestError, "Could not save authority changes."));
     }
   };
 
@@ -377,8 +384,7 @@ export default function AdminCommandWorkspace({
       await api.put(`/authorities/${id}`, { active: !authority.active });
       await Promise.all([fetchAuthorities(), fetchAdminGrievances()]);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not change authority availability.");
+      setWorkflowError(extractApiError(requestError, "Could not change authority availability."));
     }
   };
 
@@ -390,8 +396,7 @@ export default function AdminCommandWorkspace({
       await api.delete(`/authorities/${id}`);
       await Promise.all([fetchAuthorities(), fetchAdminGrievances()]);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setWorkflowError(detail || "Could not remove this authority.");
+      setWorkflowError(extractApiError(requestError, "Could not remove this authority."));
     }
   };
 
@@ -437,50 +442,18 @@ export default function AdminCommandWorkspace({
     }));
   }, [scopedGrievances]);
 
-  const forecastSeries = useMemo(() => {
-    const base =
-      forecastDept === "All Municipal Categories"
-        ? Math.max(4, scopedGrievances.length)
-        : Math.max(2, Math.round(scopedGrievances.length * 0.45));
-    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-    const multipliers = [0.9, 1.15, 1.05, 1.3, 1.22, 0.95, 1.1];
-    return days.map((day, idx) => {
-      const predicted = Math.round(base * multipliers[idx]);
-      return {
-        date: day,
-        predicted,
-        upper: predicted + 3,
-      };
-    });
-  }, [forecastDept, scopedGrievances.length]);
-
-  const categoryBreakdown = useMemo(() => {
-    const counts = new Map<string, number>();
-    scopedGrievances
-      .filter((g) => g.tier !== "TYPE_3_INVALID")
-      .forEach((g) => counts.set(g.category, (counts.get(g.category) ?? 0) + 1));
-    return Array.from(counts.entries())
-      .map(([category, count]) => ({ category, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
-  }, [scopedGrievances]);
-
-  const pieData = useMemo(() => {
-    const escalated = scopedGrievances.filter((g) => g.status === "Escalated to Rank #1").length;
-    const automated = scopedGrievances.filter(
+  const analyticsStatusCounts = useMemo(() => {
+    const pending = scopedGrievances.filter(
+      (g) => g.status === "Pending" || g.status === "Escalated to Rank #1"
+    ).length;
+    const inProgress = scopedGrievances.filter(
       (g) =>
         g.status === "AI Auto-Dispatched" ||
         g.status === "Transferred" ||
         g.status === "In Progress"
     ).length;
     const resolved = scopedGrievances.filter((g) => g.status === "Resolved").length;
-    const review = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID").length;
-    return [
-      { status: "Escalated", value: escalated, fill: "var(--color-Escalated)" },
-      { status: "Automated", value: automated, fill: "var(--color-Automated)" },
-      { status: "Resolved", value: resolved, fill: "var(--color-Resolved)" },
-      { status: "Review", value: review, fill: "var(--color-Review)" },
-    ].filter((d) => d.value > 0);
+    return { pending, inProgress, resolved, total: scopedGrievances.length };
   }, [scopedGrievances]);
 
   const tierBadge = (tier: GrievanceTier) => {
@@ -675,7 +648,10 @@ export default function AdminCommandWorkspace({
                 <button
                   key={chip.key}
                   type="button"
-                  onClick={() => setTierFilter(chip.key)}
+                  onClick={() => {
+                    setTierFilter(chip.key);
+                    setQueuePage(0);
+                  }}
                   className={`px-3.5 py-2 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
                     tierFilter === chip.key
                       ? "bg-[#18181B] text-white"
@@ -692,7 +668,10 @@ export default function AdminCommandWorkspace({
               <input
                 type="text"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setQueuePage(0);
+                }}
                 placeholder="Search ID, ward, PIN, category..."
                 className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
               />
@@ -700,7 +679,7 @@ export default function AdminCommandWorkspace({
           </div>
 
           <div className="space-y-3">
-            {filteredGrievances.map((g) => {
+            {pagedGrievances.map((g) => {
               const checklist = getChecklistForGrievance(g);
               const doneCount = checklist.filter((c) => c.completed).length;
 
@@ -921,6 +900,33 @@ export default function AdminCommandWorkspace({
             {filteredGrievances.length === 0 && (
               <div className="rounded-lg border border-[#E4E4E7] bg-white p-10 text-center text-base text-[#52525B]">
                 No grievances assigned to this view right now.
+              </div>
+            )}
+            {filteredGrievances.length > QUEUE_PAGE_SIZE && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4E4E7] bg-white px-4 py-3 text-xs font-mono text-[#52525B]">
+                <span>
+                  Showing {safeQueuePage * QUEUE_PAGE_SIZE + 1}–
+                  {Math.min((safeQueuePage + 1) * QUEUE_PAGE_SIZE, filteredGrievances.length)} of{" "}
+                  {filteredGrievances.length} grievances (Page {safeQueuePage + 1}/{queuePageCount})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeQueuePage === 0}
+                    onClick={() => setQueuePage((p) => Math.max(0, p - 1))}
+                    className="h-8 px-3 rounded-md border border-[#D4D4D8] bg-white text-[#18181B] font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeQueuePage >= queuePageCount - 1}
+                    onClick={() => setQueuePage((p) => Math.min(queuePageCount - 1, p + 1))}
+                    className="h-8 px-3 rounded-md border border-[#D4D4D8] bg-white text-[#18181B] font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1305,93 +1311,12 @@ export default function AdminCommandWorkspace({
       )}
 
       {activeTab === "analytics" && tierLevel !== "LOCAL_BODY" && (
-        <div className="space-y-6">
-          <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-extrabold text-[#18181B]">
-                  7-Day Civic Demand Forecasting
-                </h2>
-                <p className="text-sm text-[#52525B]">
-                  Projected grievance inflow & category distribution across District & Tahsil tiers
-                </p>
-              </div>
-              <select
-                value={forecastDept}
-                onChange={(e) => setForecastDept(e.target.value)}
-                className="h-10 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold text-[#18181B]"
-              >
-                <option value="All Municipal Categories">All Municipal Categories</option>
-                <option value="Hospital & Health Safety">Hospital & Health Safety</option>
-                <option value="Water Supply & Sanitation">Water Supply & Sanitation</option>
-                <option value="PWD Roads & MSEDCL Power">PWD Roads & MSEDCL Power</option>
-              </select>
-            </div>
-
-            <ChartContainer config={forecastConfig} className="h-[260px] w-full">
-              <AreaChart data={forecastSeries} margin={{ left: 8, right: 8, top: 10 }}>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E4E4E7" />
-                <XAxis dataKey="date" tickLine={false} axisLine={false} fontSize={13} />
-                <ChartTooltip content={<ChartTooltipContent />} />
-                <Area
-                  dataKey="upper"
-                  type="monotone"
-                  fill="#1D4ED8"
-                  fillOpacity={0.1}
-                  stroke="#1D4ED8"
-                  strokeDasharray="4 4"
-                />
-                <Area
-                  dataKey="predicted"
-                  type="monotone"
-                  fill="#18181B"
-                  fillOpacity={0.14}
-                  stroke="#18181B"
-                  strokeWidth={2.5}
-                />
-              </AreaChart>
-            </ChartContainer>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-3 shadow-xs">
-              <h3 className="text-lg font-extrabold text-[#18181B]">Top Active Categories</h3>
-              <ChartContainer config={categoryConfig} className="h-[240px] w-full">
-                <BarChart data={categoryBreakdown} margin={{ left: 4, right: 4, top: 18 }}>
-                  <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E4E4E7" />
-                  <XAxis
-                    dataKey="category"
-                    tickLine={false}
-                    axisLine={false}
-                    fontSize={12}
-                    tickFormatter={(v: string) => (v.length > 14 ? `${v.slice(0, 14)}…` : v)}
-                  />
-                  <ChartTooltip content={<ChartTooltipContent />} />
-                  <Bar dataKey="count" fill="#18181B" radius={[4, 4, 0, 0]}>
-                    <LabelList position="top" fontSize={12} fill="#18181B" />
-                  </Bar>
-                </BarChart>
-              </ChartContainer>
-            </div>
-
-            <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-3 shadow-xs">
-              <h3 className="text-lg font-extrabold text-[#18181B]">Triage Outcome Split</h3>
-              <ChartContainer config={statusPieConfig} className="h-[240px] w-full">
-                <PieChart>
-                  <ChartTooltip content={<ChartTooltipContent />} />
-                  <Pie
-                    data={pieData}
-                    dataKey="value"
-                    nameKey="status"
-                    innerRadius={52}
-                    outerRadius={88}
-                    paddingAngle={2}
-                  />
-                </PieChart>
-              </ChartContainer>
-            </div>
-          </div>
-        </div>
+        <AdminAnalyticsPanel
+          pendingCount={analyticsStatusCounts.pending}
+          inProgressCount={analyticsStatusCounts.inProgress}
+          resolvedCount={analyticsStatusCounts.resolved}
+          totalCount={analyticsStatusCounts.total}
+        />
       )}
 
       {/* Detailed Grievance Inspector Drawer: Leaflet Map + Dates + Checklist + Tier Transfer */}

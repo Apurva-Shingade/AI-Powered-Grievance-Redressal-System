@@ -20,6 +20,7 @@ import SplitText from "@/components/SplitText";
 import RotatingText from "@/components/RotatingText";
 import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
+import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance } from "@/lib/grievance-api";
 import {
@@ -40,14 +41,16 @@ export default function CitizenDashboardWorkspace() {
   const session = useAuthSession();
   const grievances = useGrievancesStore();
   const [statusTab, setStatusTab] = useState<StatusTab>("PENDING");
+  const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dashboardError, setDashboardError] = useState("");
+  const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const pageSize = 10;
 
   useEffect(() => {
     if (!session || session.role !== "user") return;
     fetchMyGrievances().catch((requestError) => {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setDashboardError(detail || "Could not load your grievances from the server.");
+      setDashboardError(extractApiError(requestError, "Could not load your grievances from the server."));
     });
   }, [session?.token, session?.role]);
 
@@ -81,23 +84,30 @@ export default function CitizenDashboardWorkspace() {
     return grievances;
   }, [grievances, statusTab]);
 
+  const pageCount = Math.max(1, Math.ceil(filteredGrievances.length / pageSize));
+  const safePage = Math.min(page, pageCount - 1);
+  const pagedGrievances = useMemo(
+    () => filteredGrievances.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    [filteredGrievances, safePage, pageSize]
+  );
+
   const selectedGrievance = useMemo(
     () =>
-      filteredGrievances.find((g) => g.id === selectedId) ??
-      filteredGrievances[0] ??
+      pagedGrievances.find((g) => g.id === selectedId) ??
+      pagedGrievances[0] ??
       null,
-    [filteredGrievances, selectedId]
+    [pagedGrievances, selectedId]
   );
 
   const listItems: AnimatedListItem[] = useMemo(
     () =>
-      filteredGrievances.map((g) => ({
+      pagedGrievances.map((g) => ({
         id: g.id,
         title: `${g.id} · ${g.title}`,
         description: `${g.ward} • ${g.assignedAuthorityName}`,
         meta: g.status,
       })),
-    [filteredGrievances]
+    [pagedGrievances]
   );
 
   const getBadgeStyle = (g: SimulatedGrievance) => {
@@ -114,15 +124,18 @@ export default function CitizenDashboardWorkspace() {
   };
 
   const handleDisputeReopen = async (grievanceId: string) => {
+    if (reopeningId) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
     setDashboardError("");
+    setReopeningId(grievanceId);
     try {
       const updated = await reopenGrievance(grievance.numericId);
       replaceCachedGrievance(updated);
     } catch (requestError) {
-      const detail = (requestError as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setDashboardError(detail || "Could not reopen this grievance. Please try again.");
+      setDashboardError(extractApiError(requestError, "Could not reopen this grievance. Please try again."));
+    } finally {
+      setReopeningId(null);
     }
   };
 
@@ -258,7 +271,10 @@ export default function CitizenDashboardWorkspace() {
                   <button
                     key={tab.key}
                     type="button"
-                    onClick={() => setStatusTab(tab.key)}
+                    onClick={() => {
+                      setStatusTab(tab.key);
+                      setPage(0);
+                    }}
                     className={`px-3.5 py-2 button-sm transition-colors cursor-pointer ${
                       statusTab === tab.key
                         ? "bg-[#18181B] text-white"
@@ -284,11 +300,11 @@ export default function CitizenDashboardWorkspace() {
                     radius={10}
                     accentColor="#1D4ED8"
                     onItemSelect={(_, index) => {
-                      const picked = filteredGrievances[index];
+                      const picked = pagedGrievances[index];
                       if (picked) setSelectedId(picked.id);
                     }}
                     renderItem={(_, index, isSelected) => {
-                      const g = filteredGrievances[index];
+                      const g = pagedGrievances[index];
                       if (!g) return null;
                       return (
                         <div
@@ -341,6 +357,31 @@ export default function CitizenDashboardWorkspace() {
                       <NotePencil size={15} weight="regular" />
                       <span>File a New Complaint</span>
                     </Link>
+                  </div>
+                )}
+                {filteredGrievances.length > pageSize && (
+                  <div className="mt-3 flex items-center justify-between rounded-lg border border-[#E4E4E7] bg-white px-4 py-2.5 text-xs font-mono text-[#52525B]">
+                    <span>
+                      Page {safePage + 1} of {pageCount} ({filteredGrievances.length} total)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safePage === 0}
+                        onClick={() => setPage((p) => Math.max(0, p - 1))}
+                        className="px-2.5 py-1 rounded border border-[#D4D4D8] bg-white text-[#18181B] disabled:opacity-40 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safePage >= pageCount - 1}
+                        onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+                        className="px-2.5 py-1 rounded border border-[#D4D4D8] bg-white text-[#18181B] disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -427,10 +468,13 @@ export default function CitizenDashboardWorkspace() {
                     {selectedGrievance.status === "Resolved" && (
                       <button
                         type="button"
+                        disabled={reopeningId === selectedGrievance.id}
                         onClick={() => handleDisputeReopen(selectedGrievance.id)}
-                        className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] button-sm cursor-pointer transition-colors"
+                        className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-60 text-[#B91C1C] button-sm cursor-pointer transition-colors"
                       >
-                        Not resolved properly? Dispute & Reopen to Rank 1
+                        {reopeningId === selectedGrievance.id
+                          ? "Reopening grievance…"
+                          : "Not resolved properly? Dispute & Reopen to Rank 1"}
                       </button>
                     )}
                   </div>
