@@ -82,6 +82,21 @@ export interface SimulatedGrievance {
   checklist?: ChecklistItem[];
   solvedByLocalBody?: boolean;
   resolutionNote?: string;
+  rootIncidentId?: number;
+  incidentRootGrievanceId?: number;
+  incidentMemberCount?: number;
+  duplicateScore?: number;
+  duplicateFactors?: string[];
+  groundTruthCaseId?: string;
+  precedentCount?: number;
+  precedentMatches?: {
+    ticket_id?: string;
+    category?: string;
+    similarity?: number;
+    resolution_note?: string;
+  }[];
+  auditUrl?: string;
+  langfuseTraceUrl?: string;
 }
 
 export interface TriageEvaluationResult {
@@ -97,6 +112,8 @@ export interface TriageEvaluationResult {
   workOrderId?: string;
   slaEta: string;
   title: string;
+  groundTruthCaseId?: string;
+  policyVersion?: string;
 }
 
 export const STORAGE_KEYS = {

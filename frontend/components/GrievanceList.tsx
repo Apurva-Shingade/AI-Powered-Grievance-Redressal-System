@@ -12,6 +12,9 @@ export interface Grievance {
   region?: string;
   solution?: string;
   created_at?: string;
+  root_incident_id?: number | null;
+  incident_root_grievance_id?: number | null;
+  duplicate_score?: number | null;
 }
 
 interface GrievanceListProps {
@@ -67,6 +70,12 @@ export default function GrievanceList({ grievances }: GrievanceListProps) {
             </div>
 
             <p className="text-sm text-[#14171A] leading-relaxed mb-3">{g.description}</p>
+            {g.incident_root_grievance_id && g.incident_root_grievance_id !== g.id && (
+              <div className="mb-3 rounded-[4px] border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 font-mono text-[11px] text-[#92400E]">
+                Linked to Root Incident #{g.incident_root_grievance_id}
+                {typeof g.duplicate_score === "number" ? ` · ${Math.round(g.duplicate_score * 100)}% match` : ""}
+              </div>
+            )}
 
             {/* Minimal 2px SLA rule */}
             <div className="h-0.5 w-full bg-[#ECEAE3] mb-3">

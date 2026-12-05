@@ -16,6 +16,31 @@ interface DraftAnalysis {
   priority?: string;
   region?: string;
   original: string;
+  normalizedDescription: string;
+  groundTruthCaseId?: string | null;
+  precedentCount?: number;
+}
+
+interface IntakeTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+interface IntakeDraftResponse {
+  language: "en" | "hi" | "mr";
+  original_description: string;
+  normalized_description: string;
+  missing_details: string[];
+  ready_to_submit: boolean;
+  assistant_message: string;
+  ground_truth_case_id?: string | null;
+  precedent_count?: number;
+  turn_count?: number;
+  triage?: {
+    category?: string;
+    priority?: string;
+    region?: string;
+  } | null;
 }
 
 interface SpeechRecognitionAlternative {
@@ -56,6 +81,7 @@ export default function GrievanceChatbot({
   const { locale, t } = useLanguage();
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const intakeSessionIdRef = useRef<string>("");
 
   const [chat, setChat] = useState<ChatMessage[]>([
     {
@@ -65,6 +91,7 @@ export default function GrievanceChatbot({
   ]);
 
   const [description, setDescription] = useState("");
+  const [conversation, setConversation] = useState<IntakeTurn[]>([]);
   const [step, setStep] = useState<"ask" | "confirm">("ask");
   const [analysis, setAnalysis] = useState<DraftAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
@@ -133,19 +160,28 @@ export default function GrievanceChatbot({
     try {
       const res = await api.post<Grievance>("/grievance/submit", {
         description: analysis.original,
+        normalized_description: analysis.normalizedDescription,
+        language: locale,
+        session_id: intakeSessionIdRef.current || undefined,
       });
 
       onSubmitted(res.data);
+      const rootTicketId = res.data.incident_root_grievance_id;
+      const linkedDuplicate = Boolean(rootTicketId && rootTicketId !== res.data.id);
 
       setChat((prev) => [
         ...prev,
         {
           sender: "bot",
-          text: `Filed successfully. Ticket **#${res.data?.id ?? "New"}** has been added to your ledger.`,
+          text: linkedDuplicate
+            ? `Filed successfully as ticket **#${res.data?.id ?? "New"}** and linked to the existing root incident **#${rootTicketId}**. Your report remains in your ledger.`
+            : `Filed successfully. Ticket **#${res.data?.id ?? "New"}** has been added to your ledger.`,
         },
       ]);
       setAnalysis(null);
       setStep("ask");
+      setConversation([]);
+      intakeSessionIdRef.current = "";
     } catch (err) {
       console.error(err);
       setChat((prev) => [
@@ -155,8 +191,11 @@ export default function GrievanceChatbot({
           text: "Could not submit your ticket. Please verify you are signed in and try again.",
         },
       ]);
+      setDescription(analysis.original);
       setAnalysis(null);
       setStep("ask");
+      setConversation([]);
+      intakeSessionIdRef.current = "";
     } finally {
       setLoading(false);
     }
@@ -172,6 +211,8 @@ export default function GrievanceChatbot({
     }
     setAnalysis(null);
     setStep("ask");
+    setConversation([]);
+    intakeSessionIdRef.current = "";
   };
 
   const sendMessage = async () => {
@@ -198,19 +239,36 @@ export default function GrievanceChatbot({
 
     setLoading(true);
     try {
-      const res = await api.post("/ai/classify", { text: userText });
+      if (!intakeSessionIdRef.current) {
+        intakeSessionIdRef.current = typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
+      const res = await api.post<IntakeDraftResponse>("/intake/draft", {
+        message: userText,
+        language: locale,
+        session_id: intakeSessionIdRef.current,
+        conversation,
+      });
       const parsed = res.data;
-      setAnalysis({ ...parsed, original: userText });
-      setChat((prev) => [
-        ...prev,
-        {
-          sender: "bot",
-          text: "Review the extracted routing record below and confirm to file (or type **Yes**).",
-        },
-      ]);
-      setStep("confirm");
+      const nextConversation = [
+        ...conversation,
+        { role: "user" as const, content: userText },
+        { role: "assistant" as const, content: parsed.assistant_message },
+      ];
+      setConversation(nextConversation);
+      setAnalysis({
+        ...(parsed.triage || {}),
+        original: parsed.original_description,
+        normalizedDescription: parsed.normalized_description,
+        groundTruthCaseId: parsed.ground_truth_case_id,
+        precedentCount: parsed.precedent_count,
+      });
+      setChat((prev) => [...prev, { sender: "bot", text: parsed.assistant_message }]);
+      setStep(parsed.ready_to_submit ? "confirm" : "ask");
     } catch (e) {
       console.error("Chatbot Error:", e);
+      setDescription(userText);
       setChat((prev) => [
         ...prev,
         {
@@ -230,7 +288,7 @@ export default function GrievanceChatbot({
         <div>
           <h3 className="text-sm font-semibold">Intake Assistant</h3>
           <p className="font-mono text-[11px] text-[#A1A9B2]">
-            Voice & text classification via /ai/classify
+            Multilingual follow-up via /intake/draft
           </p>
         </div>
         <span className="font-mono text-[11px] text-[#A7F3D0] border border-[#2A3036] px-2 py-0.5 rounded-[4px]">
@@ -270,13 +328,15 @@ export default function GrievanceChatbot({
                   : "bg-[#154D3E] text-white border-[#154D3E]"
               }`}
             >
-              <p
-                dangerouslySetInnerHTML={{
-                  __html: msg.text
-                    .replace(/\n/g, "<br/>")
-                    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>"),
-                }}
-              />
+              <p className="whitespace-pre-line">
+                {msg.text.split(/(\*\*.*?\*\*)/g).map((part, partIndex) =>
+                  part.startsWith("**") && part.endsWith("**") ? (
+                    <strong key={partIndex}>{part.slice(2, -2)}</strong>
+                  ) : (
+                    <span key={partIndex}>{part}</span>
+                  ),
+                )}
+              </p>
             </div>
           </div>
         ))}
@@ -303,6 +363,25 @@ export default function GrievanceChatbot({
             <p className="text-xs text-[#525860] border-l-2 border-[#154D3E] pl-2.5">
               “{analysis.original}”
             </p>
+            {analysis.normalizedDescription !== analysis.original && (
+              <p className="text-xs text-[#525860]">
+                English routing summary: {analysis.normalizedDescription}
+              </p>
+            )}
+            {(analysis.groundTruthCaseId || (analysis.precedentCount ?? 0) > 0) && (
+              <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+                {analysis.groundTruthCaseId && (
+                  <span className="rounded-[4px] border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[#047857]">
+                    Policy ground truth: {analysis.groundTruthCaseId}
+                  </span>
+                )}
+                {(analysis.precedentCount ?? 0) > 0 && (
+                  <span className="rounded-[4px] border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[#1D4ED8]">
+                    {analysis.precedentCount} similar resolved precedent{analysis.precedentCount === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

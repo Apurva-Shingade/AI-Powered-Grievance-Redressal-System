@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import threading
 
@@ -27,27 +28,58 @@ def _get_genai_client(api_key: str):
         return _cached_client
 
 
-def _fallback_solution(category: str) -> str:
-    return (
+def _fallback_solution(category: str, precedents: list[dict] | None = None) -> str:
+    base = (
         f"{category} staff should verify the reported issue and location, document their findings, "
         "and recommend an appropriate remedy for human approval. Sensitive cases require District "
         "Authority oversight and must not be closed automatically."
     )
+    if precedents:
+        top = next((p for p in precedents if str(p.get("resolution_note") or "").strip()), None)
+        if top:
+            note = str(top["resolution_note"]).strip()[:240]
+            ref = top.get("ticket_id") or "master policy"
+            return f"{base} Precedent reference ({ref}): {note}"
+    return base
 
 
-def generate_solution(title: str, description: str = "", category: str = "General") -> str:
+def generate_solution(
+    title: str,
+    description: str = "",
+    category: str = "General",
+    precedents: list[dict] | None = None,
+) -> str:
     """Generate a draft field plan using google-genai with circuit-breaking, caching, and bulkhead isolation."""
-    fallback = _fallback_solution(category)
+    fallback = _fallback_solution(category, precedents=precedents)
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return fallback
 
-    digest = hashlib.sha256(f"{category}|{title}|{description}".encode("utf-8")).hexdigest()[:24]
+    precedent_fingerprint = json.dumps(
+        [
+            {"category": item.get("category"), "resolution_note": item.get("resolution_note")}
+            for item in (precedents or [])[:3]
+        ],
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    digest = hashlib.sha256(f"{category}|{title}|{description}|{precedent_fingerprint}".encode("utf-8")).hexdigest()[:24]
     cache_key = f"ai:solution:{digest}"
     cached = app_cache.get(cache_key)
     if cached is not None:
         return cached
 
+    precedent_context = ""
+    if precedents:
+        safe_precedents = [
+            {
+                "category": str(item.get("category") or "")[:100],
+                "similarity": round(float(item.get("similarity") or 0), 2),
+                "resolution_note": str(item.get("resolution_note") or "")[:700],
+            }
+            for item in precedents[:3]
+        ]
+        precedent_context = f"\nResolved similar case outcomes for reference only: {safe_precedents}\n"
     prompt = (
         "Draft a short decision-support plan for a government grievance.\n"
         "Do not decide that the report is false, reject it, or close it. Do not claim that\n"
@@ -56,6 +88,7 @@ def generate_solution(title: str, description: str = "", category: str = "Genera
         f"Category: {category}\n"
         f"Title: {title}\n"
         f"Description: {description}\n"
+        f"{precedent_context}"
     )
     model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
@@ -75,3 +108,26 @@ def generate_solution(title: str, description: str = "", category: str = "Genera
         return result
     except (CircuitOpenError, BulkheadFullError, Exception):
         return fallback
+
+
+def generate_intake_response(prompt: str) -> str | None:
+    """Return a bounded Gemini response for conversational intake, or None when unavailable."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+
+    def _invoke() -> str:
+        client = _get_genai_client(api_key)
+        response = client.models.generate_content(model=model_name, contents=prompt)
+        return (getattr(response, "text", None) or "").strip()
+
+    try:
+        generated = external_ai_bulkhead.run(
+            lambda: _gemini_breaker.call(_invoke),
+            timeout_seconds=7.0,
+        )
+        return generated[:5000] if generated else None
+    except (CircuitOpenError, BulkheadFullError, Exception):
+        return None

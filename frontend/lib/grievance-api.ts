@@ -62,6 +62,21 @@ interface ApiGrievance {
   checklist?: ApiChecklistItem[] | null;
   solved_by_local_body?: boolean | null;
   resolution_note?: string | null;
+  root_incident_id?: number | null;
+  incident_root_grievance_id?: number | null;
+  incident_member_count?: number | null;
+  duplicate_score?: number | null;
+  duplicate_factors?: string[] | null;
+  ground_truth_case_id?: string | null;
+  precedent_count?: number | null;
+  precedent_matches?: {
+    ticket_id?: string;
+    category?: string;
+    similarity?: number;
+    resolution_note?: string;
+  }[] | null;
+  audit_url?: string | null;
+  langfuse_trace_url?: string | null;
 }
 
 interface ApiEvaluation {
@@ -77,6 +92,8 @@ interface ApiEvaluation {
   workOrderId?: string;
   slaEta: string;
   title: string;
+  ground_truth_case_id?: string | null;
+  policy_version?: string | null;
 }
 
 interface ApiAuthority {
@@ -173,6 +190,16 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     checklist,
     solvedByLocalBody: Boolean(value.solved_by_local_body),
     resolutionNote: value.resolution_note || undefined,
+    rootIncidentId: value.root_incident_id ?? undefined,
+    incidentRootGrievanceId: value.incident_root_grievance_id ?? undefined,
+    incidentMemberCount: value.incident_member_count ?? undefined,
+    duplicateScore: value.duplicate_score ?? undefined,
+    duplicateFactors: value.duplicate_factors || undefined,
+    groundTruthCaseId: value.ground_truth_case_id || undefined,
+    precedentCount: value.precedent_count ?? undefined,
+    precedentMatches: value.precedent_matches || undefined,
+    auditUrl: value.audit_url || undefined,
+    langfuseTraceUrl: value.langfuse_trace_url || undefined,
   };
 }
 
@@ -192,6 +219,8 @@ export function mapEvaluationFromApi(value: ApiEvaluation): TriageEvaluationResu
     workOrderId: value.workOrderId,
     slaEta: value.slaEta,
     title: value.title,
+    groundTruthCaseId: value.ground_truth_case_id || undefined,
+    policyVersion: value.policy_version || undefined,
   };
 }
 
@@ -243,6 +272,7 @@ export async function submitGrievance(payload: {
   longitude: number;
   source: "Web Portal" | "Voice Dictation";
   language: "en" | "hi" | "mr";
+  session_id?: string;
 }): Promise<SimulatedGrievance> {
   const { data } = await api.post<ApiGrievance>("/grievance/submit", payload);
   const grievance = mapGrievanceFromApi(data);

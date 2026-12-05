@@ -1,17 +1,6 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { LanguageProvider } from "@/components/LanguageContext";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: "SamadhanAI — Civic Grievance Redressal & District Authority Command",
@@ -34,7 +23,7 @@ export default function RootLayout({
   return (
     <html lang="en" style={{ colorScheme: "light" }}>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} font-sans text-base antialiased bg-[#FAFAFA] text-[#18181B] selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]`}
+        className="font-sans text-base antialiased bg-[#FAFAFA] text-[#18181B] selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]"
       >
         <LanguageProvider>{children}</LanguageProvider>
       </body>

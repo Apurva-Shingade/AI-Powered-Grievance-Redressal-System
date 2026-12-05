@@ -1,0 +1,4 @@
+case_id,description,category,priority,tier,authority_id,region,resolution_note
+DEMO-WATER-01,"Water is leaking from the municipal pipeline at Vazirabad Chowk, Nanded.",Water Supply & Drainage,Medium,TYPE_2_AUTOMATED,auth-water,Nanded,
+DEMO-ROAD-01,"A pothole is blocking the outer road at Nanded railway station.",Roads & Civil Patchwork,Medium,TYPE_2_AUTOMATED,auth-pwd,Nanded,
+DEMO-LIGHT-01,"Streetlights are out along the service road near Shankar Nagar, Nanded.",Streetlights & Grid Maintenance,Medium,TYPE_2_AUTOMATED,auth-msedcl,Nanded,

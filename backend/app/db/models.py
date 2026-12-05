@@ -109,6 +109,12 @@ class Grievance(Base):
         cascade="all, delete-orphan",
         order_by="GrievanceChecklistItem.id",
     )
+    incident_membership = relationship(
+        "IncidentMembership",
+        back_populates="grievance",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
 
 class GrievanceTriage(Base):
@@ -181,4 +187,88 @@ class GrievanceAction(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance", back_populates="actions")
+
+
+class RootIncident(Base):
+    """Shared field incident; each linked grievance retains its own ticket and audit."""
+
+    __tablename__ = "root_incidents"
+
+    id = Column(Integer, primary_key=True)
+    root_grievance_id = Column(Integer, ForeignKey("grievances.id"), nullable=False, unique=True)
+    status = Column(String(20), nullable=False, default="OPEN", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    root_grievance = relationship("Grievance", foreign_keys=[root_grievance_id])
+    members = relationship(
+        "IncidentMembership",
+        back_populates="root_incident",
+        cascade="all, delete-orphan",
+    )
+
+
+class IncidentMembership(Base):
+    __tablename__ = "incident_memberships"
+    __table_args__ = (UniqueConstraint("root_incident_id", "grievance_id"),)
+
+    id = Column(Integer, primary_key=True)
+    root_incident_id = Column(Integer, ForeignKey("root_incidents.id", ondelete="CASCADE"), nullable=False, index=True)
+    grievance_id = Column(Integer, ForeignKey("grievances.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    similarity_score = Column(Float, nullable=False, default=1.0)
+    matched_factors = Column(JSON, nullable=False, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    root_incident = relationship("RootIncident", back_populates="members")
+    grievance = relationship("Grievance", back_populates="incident_membership")
+
+
+class SupervisorAlert(Base):
+    __tablename__ = "supervisor_alerts"
+
+    id = Column(Integer, primary_key=True)
+    event_key = Column(String(180), nullable=False, unique=True)
+    grievance_id = Column(Integer, ForeignKey("grievances.id", ondelete="CASCADE"), nullable=False, index=True)
+    authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=True, index=True)
+    alert_type = Column(String(40), nullable=False, default="SLA_75_PERCENT")
+    threshold_percent = Column(Float, nullable=False, default=75.0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    acknowledged_at = Column(DateTime, nullable=True)
+    acknowledged_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+
+    grievance = relationship("Grievance")
+    authority = relationship("Authority")
+    acknowledged_by = relationship("User")
+
+
+class WebhookOutbox(Base):
+    """PII-free, retryable delivery queue for dispatch and supervisor events."""
+
+    __tablename__ = "webhook_outbox"
+
+    id = Column(Integer, primary_key=True)
+    idempotency_key = Column(String(100), nullable=False, unique=True)
+    event_type = Column(String(80), nullable=False, index=True)
+    payload = Column(JSON, nullable=False)
+    status = Column(String(20), nullable=False, default="PENDING", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime, nullable=True, index=True)
+    last_status_code = Column(Integer, nullable=True)
+    last_error = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    delivered_at = Column(DateTime, nullable=True)
+
+
+class AdminProvisionAudit(Base):
+    __tablename__ = "admin_provision_audit"
+
+    id = Column(Integer, primary_key=True)
+    actor_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    target_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    actor = relationship("User", foreign_keys=[actor_user_id])
+    target = relationship("User", foreign_keys=[target_user_id])
+    authority = relationship("Authority")
 

@@ -1,11 +1,12 @@
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class GrievanceCreate(BaseModel):
     description: str = Field(min_length=1, max_length=5000)
+    normalized_description: Optional[str] = Field(default=None, max_length=5000)
     ward: Optional[str] = Field(default=None, max_length=180)
     landmark: Optional[str] = Field(default=None, max_length=240)
     pin_code: Optional[str] = Field(default=None, max_length=20)
@@ -14,6 +15,7 @@ class GrievanceCreate(BaseModel):
     longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     source: Literal["Web Portal", "Voice Dictation"] = "Web Portal"
     language: Literal["en", "hi", "mr"] = "en"
+    session_id: Optional[str] = Field(default=None, min_length=8, max_length=80)
 
     @field_validator("description")
     @classmethod
@@ -22,6 +24,56 @@ class GrievanceCreate(BaseModel):
         if not cleaned:
             raise ValueError("Description cannot be blank")
         return cleaned
+
+    @field_validator("normalized_description")
+    @classmethod
+    def trim_normalized_description(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class IntakeTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1200)
+
+    @field_validator("content")
+    @classmethod
+    def require_nonblank_content(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Conversation messages cannot be blank")
+        return cleaned
+
+
+class IntakeDraftRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1200)
+    language: Literal["en", "hi", "mr"] = "en"
+    session_id: Optional[str] = Field(default=None, min_length=8, max_length=80)
+    conversation: list[IntakeTurn] = Field(default_factory=list, max_length=20)
+
+    @field_validator("message")
+    @classmethod
+    def require_nonblank_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message cannot be blank")
+        return cleaned
+
+
+class IntakeDraftResponse(BaseModel):
+    language: Literal["en", "hi", "mr"]
+    original_description: str
+    normalized_description: str
+    missing_details: list[Literal["issue", "location"]]
+    ready_to_submit: bool
+    assistant_message: str
+    triage: Optional[dict[str, Any]] = None
+    precedent_count: int = 0
+    ground_truth_case_id: Optional[str] = None
+    policy_version: str = "policy-gate-v1"
+    turn_count: int = 0
 
 
 class GrievanceResponse(BaseModel):
@@ -59,6 +111,16 @@ class GrievanceResponse(BaseModel):
     checklist: list[dict] = Field(default_factory=list)
     solved_by_local_body: bool = False
     resolution_note: Optional[str] = None
+    root_incident_id: Optional[int] = None
+    incident_root_grievance_id: Optional[int] = None
+    incident_member_count: int = 1
+    duplicate_score: Optional[float] = None
+    duplicate_factors: list[str] = Field(default_factory=list)
+    ground_truth_case_id: Optional[str] = None
+    precedent_count: int = 0
+    precedent_matches: list[dict[str, Any]] = Field(default_factory=list)
+    audit_url: Optional[str] = None
+    langfuse_trace_url: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -130,3 +192,36 @@ class ActionResponse(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class SupervisorAlertResponse(BaseModel):
+    id: int
+    ticket_id: str
+    alert_type: str
+    threshold_percent: float
+    authority_id: Optional[str] = None
+    authority_name: Optional[str] = None
+    category: Optional[str] = None
+    status: Literal["OPEN", "ACKNOWLEDGED", "CLOSED"]
+    sla_due_at: Optional[datetime] = None
+    created_at: datetime
+    acknowledged_at: Optional[datetime] = None
+
+
+class MasterPolicyRowCreate(BaseModel):
+    case_id: str = Field(min_length=1, max_length=60)
+    description: str = Field(min_length=5, max_length=2000)
+    category: str = Field(min_length=1, max_length=100)
+    priority: Literal["Critical", "High", "Medium", "Low", "None"] = "Medium"
+    tier: Literal["TYPE_1_SENSITIVE", "TYPE_2_AUTOMATED", "TYPE_3_INVALID"]
+    authority_id: Optional[str] = Field(default=None, max_length=80)
+    region: Optional[str] = Field(default=None, max_length=150)
+    resolution_note: Optional[str] = Field(default=None, max_length=1200)
+
+    @field_validator("case_id", "description", "category")
+    @classmethod
+    def require_nonblank_fields(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Field cannot be blank")
+        return cleaned

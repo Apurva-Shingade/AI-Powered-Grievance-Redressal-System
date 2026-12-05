@@ -408,6 +408,17 @@ export default function CitizenDashboardWorkspace() {
                     </div>
 
                     <p className="body-3 text-[#52525B]">{selectedGrievance.description}</p>
+                    {selectedGrievance.incidentRootGrievanceId &&
+                      selectedGrievance.incidentRootGrievanceId !== selectedGrievance.numericId && (
+                        <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-xs font-semibold text-[#92400E]">
+                          Linked to Root Incident GRV-
+                          {String(selectedGrievance.incidentRootGrievanceId).padStart(6, "0")}
+                          {typeof selectedGrievance.duplicateScore === "number"
+                            ? ` (${Math.round(selectedGrievance.duplicateScore * 100)}% match)`
+                            : ""}
+                          . Your report stays independently tracked.
+                        </div>
+                      )}
 
                     <div className="rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] p-4 space-y-2.5 body-6">
                       <div className="flex items-center justify-between gap-2">

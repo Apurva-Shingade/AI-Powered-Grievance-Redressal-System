@@ -1,0 +1,115 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { BellRing, Check, RefreshCw } from "lucide-react";
+
+import api, { extractApiError } from "@/lib/api";
+import { useAdminSession } from "@/lib/admin-auth";
+
+interface SupervisorAlert {
+  id: number;
+  ticket_id: string;
+  alert_type: string;
+  threshold_percent: number;
+  authority_name?: string | null;
+  category?: string | null;
+  status: "OPEN" | "ACKNOWLEDGED" | "CLOSED";
+  sla_due_at?: string | null;
+  created_at: string;
+}
+
+function parseUtcDate(value?: string | null): string {
+  if (!value) return "";
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : `${value}Z`;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+export default function SupervisorAlertsPanel() {
+  const session = useAdminSession();
+  const sessionToken = session?.token;
+  const [alerts, setAlerts] = useState<SupervisorAlert[]>([]);
+  const [error, setError] = useState("");
+  const [pendingId, setPendingId] = useState<number | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  const load = useCallback(async () => {
+    const response = await api.get<SupervisorAlert[]>("/grievance/sla-alerts", { params: { limit: 30 } });
+    setAlerts(response.data);
+  }, []);
+
+  useEffect(() => {
+    if (!sessionToken) return;
+    load().catch((cause) => setError(extractApiError(cause, "Could not load supervisor alerts.")));
+    const timer = window.setInterval(() => {
+      load().catch((cause) => setError(extractApiError(cause, "Could not refresh supervisor alerts.")));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [load, sessionToken]);
+
+  const acknowledge = async (id: number) => {
+    setPendingId(id);
+    setError("");
+    try {
+      await api.patch(`/grievance/sla-alerts/${id}/acknowledge`);
+      await load();
+    } catch (cause) {
+      setError(extractApiError(cause, "Could not acknowledge this alert."));
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  const scanNow = async () => {
+    setScanning(true);
+    setError("");
+    try {
+      await api.post("/grievance/sla-alerts/scan");
+      await load();
+    } catch (cause) {
+      setError(extractApiError(cause, "Could not run SLA pre-breach scan."));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  if (!alerts.length && !error) return null;
+  return (
+    <section aria-label="Supervisor SLA alerts" className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[#92400E]">
+        <div className="flex items-center gap-2">
+          <BellRing size={17} />
+          <h2 className="text-sm font-extrabold">SLA pre-breach supervisor alerts</h2>
+        </div>
+        <button
+          type="button"
+          disabled={scanning}
+          onClick={scanNow}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#F59E0B]/40 bg-white px-2.5 text-xs font-bold text-[#92400E] hover:bg-[#FEF3C7] disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw size={12} className={scanning ? "animate-spin" : ""} />
+          {scanning ? "Scanning…" : "Scan SLA Now"}
+        </button>
+      </div>
+      {error && <p role="alert" className="mb-2 text-sm font-semibold text-[#B91C1C]">{error}</p>}
+      <div className="space-y-2">
+        {alerts.map((alert) => (
+          <div key={alert.id} className="flex flex-col gap-2 rounded-md border border-[#FDE68A] bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm text-[#18181B]">
+              <strong>{alert.ticket_id}</strong> · {alert.category || "Grievance"} · {alert.threshold_percent}% SLA elapsed
+              <div className="mt-0.5 text-xs text-[#71717A]">
+                {alert.authority_name || "Assigned authority"}
+                {alert.sla_due_at ? ` · due ${parseUtcDate(alert.sla_due_at)}` : ""}
+              </div>
+            </div>
+            {alert.status === "OPEN" ? (
+              <button type="button" disabled={pendingId === alert.id} onClick={() => acknowledge(alert.id)} className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#D4D4D8] px-3 text-xs font-bold text-[#18181B] disabled:opacity-50 cursor-pointer">
+                <Check size={13} />{pendingId === alert.id ? "Saving…" : "Acknowledge"}
+              </button>
+            ) : <span className="text-xs font-bold text-[#047857]">{alert.status === "CLOSED" ? "Closed" : "Acknowledged"}</span>}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

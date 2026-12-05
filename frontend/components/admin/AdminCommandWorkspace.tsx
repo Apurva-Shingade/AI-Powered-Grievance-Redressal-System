@@ -33,6 +33,10 @@ import {
 } from "lucide-react";
 
 import OfficerKpiGrid from "@/components/admin/OfficerKpiGrid";
+import AdminProvisioningPanel from "@/components/admin/AdminProvisioningPanel";
+import OfficerAuditPanel from "@/components/admin/OfficerAuditPanel";
+import PolicyReadinessPanel from "@/components/admin/PolicyReadinessPanel";
+import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
 import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap";
@@ -532,6 +536,8 @@ export default function AdminCommandWorkspace({
         slaCompliancePct={metrics.slaPct}
       />
 
+      <SupervisorAlertsPanel />
+
       {tierLevel !== "LOCAL_BODY" && metrics.activeEscalated > 0 && (
         <ElectricBorder
           theme="light"
@@ -720,6 +726,15 @@ export default function AdminCommandWorkspace({
                             {doneCount}/{checklist.length} Checked
                           </span>
                         )}
+                        {g.incidentRootGrievanceId && g.incidentRootGrievanceId !== g.numericId ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">
+                            Linked to GRV-{String(g.incidentRootGrievanceId).padStart(6, "0")}
+                          </span>
+                        ) : (g.incidentMemberCount ?? 1) > 1 ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]">
+                            Root Incident · {g.incidentMemberCount} reports
+                          </span>
+                        ) : null}
                       </div>
 
                       <h3 className="text-base sm:text-lg font-bold text-[#18181B]">{g.title}</h3>
@@ -935,6 +950,8 @@ export default function AdminCommandWorkspace({
 
       {activeTab === "hierarchy" && tierLevel !== "LOCAL_BODY" && (
         <div className="space-y-6">
+          <PolicyReadinessPanel authorities={authorities} />
+          <AdminProvisioningPanel />
           <SpotlightCard
             theme="light"
             spotlightColor="#1D4ED8"
@@ -1367,7 +1384,36 @@ export default function AdminCommandWorkspace({
                 <p className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 text-[15px] text-[#18181B] leading-relaxed">
                   {inspected.description}
                 </p>
+                {inspected.incidentRootGrievanceId && inspected.incidentRootGrievanceId !== inspected.numericId ? (
+                  <p className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-semibold text-[#92400E]">
+                    Linked duplicate report · root ticket GRV-{String(inspected.incidentRootGrievanceId).padStart(6, "0")} · match {Math.round((inspected.duplicateScore || 0) * 100)}%
+                    {inspected.duplicateFactors?.length ? ` (${inspected.duplicateFactors.join(", ")})` : ""}
+                  </p>
+                ) : (inspected.incidentMemberCount ?? 1) > 1 ? (
+                  <p className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1D4ED8]">
+                    Root Incident Cluster · {inspected.incidentMemberCount} linked citizen reports share this incident
+                  </p>
+                ) : null}
+                {inspected.groundTruthCaseId && (
+                  <p className="text-xs font-semibold text-[#047857]">Master CSV ground truth: {inspected.groundTruthCaseId}</p>
+                )}
+                {(inspected.precedentCount ?? 0) > 0 && (
+                  <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 space-y-1.5">
+                    <div className="text-xs font-bold text-[#1D4ED8]">
+                      ChromaDB Case Memory: {inspected.precedentCount} resolved precedent{inspected.precedentCount === 1 ? "" : "s"} applied
+                    </div>
+                    {(inspected.precedentMatches || []).map((match, idx) => (
+                      <div key={`${match.ticket_id || "gt"}-${idx}`} className="text-xs text-[#52525B]">
+                        <strong className="font-mono text-[#18181B]">{match.ticket_id || "Master CSV"}</strong>
+                        {typeof match.similarity === "number" ? ` (${Math.round(match.similarity * 100)}%)` : ""}:{" "}
+                        {match.resolution_note || "Resolved"}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              <OfficerAuditPanel grievanceId={inspected.numericId} />
 
               {/* Timeline & Dates Card */}
               <div className="rounded-lg border border-[#E4E4E7] bg-white p-4 space-y-2.5">

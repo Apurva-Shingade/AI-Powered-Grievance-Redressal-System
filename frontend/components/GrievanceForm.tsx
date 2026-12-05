@@ -475,6 +475,11 @@ export default function GrievanceForm({
                     <p className="text-[15px] text-[#52525B] leading-relaxed">
                       {evaluation.aiReasoning}
                     </p>
+                    {evaluation?.groundTruthCaseId && (
+                      <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#FECACA] text-[#B91C1C]">
+                        Master CSV Ground Truth Match: {evaluation.groundTruthCaseId}
+                      </p>
+                    )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 text-sm">
                       <div className="rounded-md bg-white border border-[#FECACA] p-3">
@@ -528,6 +533,11 @@ export default function GrievanceForm({
                   <p className="text-[15px] text-[#52525B] leading-relaxed">
                     {evaluation.aiReasoning}
                   </p>
+                  {evaluation?.groundTruthCaseId && (
+                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
+                      Master CSV Ground Truth Match: {evaluation.groundTruthCaseId}
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
@@ -575,6 +585,11 @@ export default function GrievanceForm({
                   <p className="text-[15px] text-[#52525B] leading-relaxed">
                     {evaluation.aiReasoning}
                   </p>
+                  {evaluation?.groundTruthCaseId && (
+                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
+                      Master CSV Ground Truth Match: {evaluation.groundTruthCaseId}
+                    </p>
+                  )}
 
                   <div className="rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#52525B]">
                     This report stays open in the District queue. An officer can request clarification,
@@ -654,6 +669,15 @@ export default function GrievanceForm({
                     </span>
                     . Open <strong>Officer Command</strong> to inspect coordinates or transfer Rank #1 escalations.
                   </p>
+                  {submittedGrievance.incidentRootGrievanceId &&
+                    submittedGrievance.incidentRootGrievanceId !== submittedGrievance.numericId && (
+                      <p className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-semibold text-[#92400E]">
+                        Linked to active Root Incident ticket GRV-
+                        {String(submittedGrievance.incidentRootGrievanceId).padStart(6, "0")} (
+                        {Math.round((submittedGrievance.duplicateScore || 0) * 100)}% multi-factor match).
+                        Your ticket remains independently tracked in your ledger.
+                      </p>
+                    )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
