@@ -1,8 +1,8 @@
 from collections import defaultdict
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.resilience import app_cache
+from app.db.models import Grievance
 
 
 def detect_hotspots(db: Session = None, min_complaints: int = 2):
@@ -15,9 +15,9 @@ def detect_hotspots(db: Session = None, min_complaints: int = 2):
     rows = []
     if db is not None:
         try:
-            rows = db.execute(
-                text("SELECT latitude, longitude, category, region FROM grievances")
-            ).fetchall()
+            rows = db.query(
+                Grievance.latitude, Grievance.longitude, Grievance.category, Grievance.region
+            ).all()
         except Exception:
             rows = []
 

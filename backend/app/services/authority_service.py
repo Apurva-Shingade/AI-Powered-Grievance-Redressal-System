@@ -1,7 +1,9 @@
 from sqlalchemy.orm import Session
 
+from app.auth.utils import hash_password
 from app.core.resilience import app_cache
-from app.db.models import Authority
+from app.db.models import Authority, User, UserAuthority, UserRole
+import os
 
 
 DEFAULT_AUTHORITIES = [
@@ -135,6 +137,62 @@ def seed_default_authorities(db: Session) -> None:
         db.add(Authority(**values))
         db.flush()
     db.commit()
+
+
+AUTHORITY_PASSWORD_ENVS = (
+    ("auth-district-collector", "DISTRICT_ADMIN_PASSWORD"),
+    ("auth-tahsil-nanded", "TAHSIL_ADMIN_PASSWORD"),
+    ("auth-health", "HOSPITAL_ADMIN_PASSWORD"),
+    ("auth-fire", "FIRE_ADMIN_PASSWORD"),
+    ("auth-water", "WATER_ADMIN_PASSWORD"),
+    ("auth-sanitation", "SANITATION_ADMIN_PASSWORD"),
+    ("auth-pwd", "PWD_ADMIN_PASSWORD"),
+    ("auth-msedcl", "MSEDCL_ADMIN_PASSWORD"),
+)
+
+
+def seed_configured_admins(db: Session) -> None:
+    """Create missing provisioned admin accounts from .env without overwriting existing users."""
+    specs: list[tuple[str, str, str, str]] = []
+    primary_email = os.getenv("ADMIN_EMAIL", "").strip().lower()
+    primary_password = os.getenv("ADMIN_PASSWORD", "").strip()
+    if primary_email and primary_password:
+        specs.append(
+            (
+                primary_email,
+                primary_password,
+                os.getenv("ADMIN_AUTHORITY_ID", "auth-district-collector").strip(),
+                os.getenv("ADMIN_NAME", "District Admin").strip() or "District Admin",
+            )
+        )
+
+    authorities = {a.id: a for a in db.query(Authority).filter(Authority.active.is_(True)).all()}
+    for authority_id, env_key in AUTHORITY_PASSWORD_ENVS:
+        password = os.getenv(env_key, "").strip()
+        authority = authorities.get(authority_id)
+        if password and authority:
+            specs.append(
+                (authority.contact_email.strip().lower(), password, authority_id, authority.head_title)
+            )
+
+    created = False
+    for email, password, authority_id, name in specs:
+        if authority_id not in authorities:
+            continue
+        if db.query(User.id).filter(User.email == email).first():
+            continue
+        user = User(
+            name=name,
+            email=email,
+            password_hash=hash_password(password),
+            role=UserRole.admin,
+        )
+        db.add(user)
+        db.flush()
+        db.add(UserAuthority(user_id=user.id, authority_id=authority_id))
+        created = True
+    if created:
+        db.commit()
 
 
 def authority_payload(authority: Authority) -> dict:
