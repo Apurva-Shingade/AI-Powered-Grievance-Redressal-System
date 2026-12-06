@@ -54,7 +54,7 @@ export const API_BASE_URL = (
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15_000,
+  timeout: 60_000,
 });
 
 api.interceptors.request.use((config) => {
@@ -82,7 +82,7 @@ api.interceptors.response.use(
     const method = (config?.method || "get").toLowerCase();
     const status = error.response?.status;
 
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
+    if (!error.response && typeof navigator !== "undefined" && !navigator.onLine) {
       emitNetworkEvent({
         status: "degraded",
         reason: "offline",
@@ -151,15 +151,15 @@ api.interceptors.response.use(
 
 /** Safely convert FastAPI string errors, network timeouts, or 422 Pydantic validation arrays into plain text. */
 export function extractApiError(error: unknown, fallback: string): string {
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    return "You are currently offline. Check your connection and try again.";
-  }
-
   const axiosErr = error as {
     code?: string;
     message?: string;
     response?: { status?: number; headers?: Record<string, string>; data?: { detail?: unknown } };
   };
+
+  if (!axiosErr?.response && typeof navigator !== "undefined" && !navigator.onLine) {
+    return "You are currently offline. Check your connection and try again.";
+  }
 
   if (axiosErr?.code === "ECONNABORTED" || (axiosErr?.message && /timeout/i.test(axiosErr.message))) {
     return "The server took too long to respond on this connection. Please retry.";

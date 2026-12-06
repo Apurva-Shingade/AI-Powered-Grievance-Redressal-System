@@ -33,25 +33,27 @@ export function emitNetworkEvent(payload: NetworkEventPayload): void {
 }
 
 export function useNetworkStatus(): NetworkStatusState {
-  const [online, setOnline] = useState<boolean>(() =>
-    typeof navigator !== "undefined" ? navigator.onLine : true,
-  );
+  const [online, setOnline] = useState<boolean>(true);
   const [effectiveType, setEffectiveType] = useState<string | null>(null);
   const [issue, setIssue] = useState<NetworkIssueReason | null>(null);
   const [detail, setDetail] = useState("");
   const [updatedAt, setUpdatedAt] = useState(0);
 
   useEffect(() => {
-    const syncOnline = () => {
-      const nextOnline = navigator.onLine;
-      setOnline(nextOnline);
+    const handleOnline = () => {
+      setOnline(true);
       setUpdatedAt(Date.now());
-      if (!nextOnline) {
-        setIssue("offline");
-        setDetail("Your device appears offline. Submissions are paused until connectivity returns.");
-      } else {
-        setIssue((current) => (current === "offline" ? null : current));
-      }
+      setIssue((current) => (current === "offline" ? null : current));
+      setDetail((current) =>
+        current.includes("offline") ? "" : current,
+      );
+    };
+
+    const handleOffline = () => {
+      setOnline(false);
+      setUpdatedAt(Date.now());
+      setIssue("offline");
+      setDetail("Your device appears offline. Submissions are paused until connectivity returns.");
     };
 
     const nav = navigator as Navigator & { connection?: NetworkConnectionLike };
@@ -70,9 +72,14 @@ export function useNetworkStatus(): NetworkStatusState {
       if (!payload) return;
       setUpdatedAt(Date.now());
       if (payload.status === "recovered") {
-        setIssue((current) => (current === "offline" && !navigator.onLine ? "offline" : null));
+        // Any successful API response proves network connectivity is live.
+        setOnline(true);
+        setIssue(null);
         setDetail("");
         return;
+      }
+      if (payload.reason === "offline") {
+        setOnline(false);
       }
       setIssue(payload.reason ?? "server");
       setDetail(
@@ -80,16 +87,15 @@ export function useNetworkStatus(): NetworkStatusState {
       );
     };
 
-    syncOnline();
     syncConnection();
-    window.addEventListener("online", syncOnline);
-    window.addEventListener("offline", syncOnline);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     window.addEventListener(NETWORK_EVENT_NAME, onNetworkEvent);
     nav.connection?.addEventListener?.("change", syncConnection);
 
     return () => {
-      window.removeEventListener("online", syncOnline);
-      window.removeEventListener("offline", syncOnline);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       window.removeEventListener(NETWORK_EVENT_NAME, onNetworkEvent);
       nav.connection?.removeEventListener?.("change", syncConnection);
     };
@@ -102,6 +108,7 @@ export function useNetworkStatus(): NetworkStatusState {
     detail,
     updatedAt,
     dismissIssue: () => {
+      setOnline(true);
       setIssue(null);
       setDetail("");
     },

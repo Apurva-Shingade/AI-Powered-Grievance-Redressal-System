@@ -39,16 +39,14 @@ export default function NetworkStatusBanner() {
           {detail || "Network connectivity interrupted. Check your connection and try again."}
         </p>
       </div>
-      {!isOffline && (
-        <button
-          type="button"
-          onClick={dismissIssue}
-          aria-label="Dismiss network status notice"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
-        >
-          <X size={14} />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={dismissIssue}
+        aria-label="Dismiss network status notice"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-black/5 cursor-pointer"
+      >
+        <X size={14} />
+      </button>
     </div>
   );
 }
