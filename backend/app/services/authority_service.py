@@ -1,9 +1,14 @@
+from datetime import datetime, timedelta
+import json
+import os
+
 from sqlalchemy.orm import Session
 
 from app.auth.utils import hash_password
+from app.config import BACKEND_DIR
 from app.core.resilience import app_cache
-from app.db.models import Authority, User, UserAuthority, UserRole
-import os
+from app.db.models import Authority, Grievance, GrievanceTriage, User, UserAuthority, UserRole
+from app.services.ground_truth_service import load_master_rows
 
 
 DEFAULT_AUTHORITIES = [
@@ -228,6 +233,96 @@ def get_cached_public_authorities(db: Session) -> list[dict]:
             )
         ],
     )
+
+
+def seed_demo_grievances_if_empty(db: Session) -> int:
+    """Seed initial civic grievances from Master CSV (or bundled demo CSV) when DB is empty."""
+    if os.getenv("SEED_DEMO_DATA", "true").strip().lower() not in {"1", "true", "yes", "on"}:
+        return 0
+    if db.query(Grievance.id).first() is not None:
+        return 0
+
+    rows, _error = load_master_rows()
+    if not rows:
+        rows, _error = load_master_rows(BACKEND_DIR / "data" / "demo_master_policy.csv")
+    if not rows:
+        return 0
+
+    authorities = {
+        a.id: a for a in db.query(Authority).filter(Authority.active.is_(True)).all()
+    }
+    fallback_authority = next(
+        (a for a in authorities.values() if a.tier_level == "LOCAL_BODY"),
+        next(iter(authorities.values()), None),
+    )
+    tier_labels = {
+        "TYPE_1_SENSITIVE": "Type 1 · Sensitive Escalation",
+        "TYPE_2_AUTOMATED": "Type 2 · Routine Civic Action",
+        "TYPE_3_INVALID": "Type 3 · Manual Review Required",
+    }
+
+    inserted = 0
+    now = datetime.utcnow()
+    for row in rows:
+        description = (row.get("description") or "").strip()
+        if not description:
+            continue
+        tier = (row.get("tier") or "TYPE_2_AUTOMATED").upper()
+        if tier not in tier_labels:
+            tier = "TYPE_2_AUTOMATED"
+        requested_auth_id = (row.get("authority_id") or "").strip()
+        authority = authorities.get(requested_auth_id) or fallback_authority
+        resolution_note = (row.get("resolution_note") or "").strip() or None
+        status = (
+            "Resolved"
+            if resolution_note
+            else "Escalated to Rank #1"
+            if tier == "TYPE_1_SENSITIVE"
+            else "Pending"
+            if tier == "TYPE_3_INVALID"
+            else "AI Auto-Dispatched"
+        )
+        sla_hours = authority.sla_hours if authority else 24
+
+        grievance = Grievance(
+            description=description,
+            category=(row.get("category") or "General Civic").strip(),
+            priority=(row.get("priority") or "Medium").strip(),
+            region=(row.get("region") or "Nanded").strip(),
+            status=status,
+            user_id=None,
+        )
+        db.add(grievance)
+        db.flush()
+        db.add(
+            GrievanceTriage(
+                grievance_id=grievance.id,
+                tier=tier,
+                tier_label=tier_labels[tier],
+                title=description[:160],
+                assigned_authority_id=authority.id if authority else None,
+                confidence=0.92,
+                ai_reasoning="Bootstrapped from SamadhanAI reference policy dataset.",
+                action_plan=json.dumps(
+                    [
+                        "Inspect reported ward location and civic infrastructure.",
+                        "Coordinate assigned field desk and update ticket progress.",
+                    ]
+                ),
+                sla_eta=f"{sla_hours} hours",
+                sla_due_at=now + timedelta(hours=sla_hours),
+                resolved_at=now if status == "Resolved" else None,
+                solved_by_local_body=bool(
+                    status == "Resolved" and authority and authority.tier_level == "LOCAL_BODY"
+                ),
+                resolution_note=resolution_note,
+            )
+        )
+        inserted += 1
+
+    if inserted:
+        db.commit()
+    return inserted
 
 
 def invalidate_authority_cache() -> None:

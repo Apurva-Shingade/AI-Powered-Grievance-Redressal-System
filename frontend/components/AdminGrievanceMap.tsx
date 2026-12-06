@@ -63,7 +63,7 @@ const getMarkerIcon = () => {
 export default function AdminGrievanceMap({
   grievances,
   hotspots = [],
-  heightClass = "h-[580px]",
+  heightClass = "h-[360px] sm:h-[460px] lg:h-[580px]",
 }: {
   grievances: MapGrievance[];
   hotspots?: HotspotPoint[];

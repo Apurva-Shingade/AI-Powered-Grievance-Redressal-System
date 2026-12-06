@@ -39,6 +39,8 @@ const STATUS_TABS: { key: StatusTab; label: string }[] = [
 
 export default function CitizenDashboardWorkspace() {
   const session = useAuthSession();
+  const sessionToken = session?.token;
+  const sessionRole = session?.role;
   const grievances = useGrievancesStore();
   const [statusTab, setStatusTab] = useState<StatusTab>("PENDING");
   const [page, setPage] = useState(0);
@@ -48,11 +50,11 @@ export default function CitizenDashboardWorkspace() {
   const pageSize = 10;
 
   useEffect(() => {
-    if (!session || session.role !== "user") return;
+    if (!sessionToken || sessionRole !== "user") return;
     fetchMyGrievances().catch((requestError) => {
       setDashboardError(extractApiError(requestError, "Could not load your grievances from the server."));
     });
-  }, [session?.token, session?.role]);
+  }, [sessionToken, sessionRole]);
 
   const isPendingTicket = (g: SimulatedGrievance) =>
     g.status !== "Resolved";
@@ -215,8 +217,8 @@ export default function CitizenDashboardWorkspace() {
 
         <main className="max-w-7xl mx-auto px-4 sm:px-8 py-10 space-y-8">
           {/* 4-Column Status KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-white rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-[#E4E4E7] shadow-xs">
-            <div className="p-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-[#E4E4E7] gap-px rounded-xl overflow-hidden shadow-xs">
+            <div className="bg-white p-5">
               <span className="font-mono caption-3 uppercase text-[#B45309]">
                 Pending Action
               </span>
@@ -226,7 +228,7 @@ export default function CitizenDashboardWorkspace() {
               <p className="body-6 text-[#52525B] mt-1">Open & active grievances</p>
             </div>
 
-            <div className="p-5">
+            <div className="bg-white p-5">
               <span className="font-mono caption-3 uppercase text-[#B91C1C]">
                 Rank 1 / Transferred
               </span>
@@ -236,7 +238,7 @@ export default function CitizenDashboardWorkspace() {
               <p className="body-6 text-[#52525B] mt-1">Under senior review</p>
             </div>
 
-            <div className="p-5">
+            <div className="bg-white p-5">
               <span className="font-mono caption-3 uppercase text-[#1D4ED8]">
                 Work Orders Active
               </span>
@@ -246,7 +248,7 @@ export default function CitizenDashboardWorkspace() {
               <p className="body-6 text-[#52525B] mt-1">Field crews assigned</p>
             </div>
 
-            <div className="p-5">
+            <div className="bg-white p-5">
               <span className="font-mono caption-3 uppercase text-[#047857]">
                 Resolved
               </span>
@@ -266,7 +268,7 @@ export default function CitizenDashboardWorkspace() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap border border-[#D4D4D8] rounded-lg bg-white divide-x divide-[#E4E4E7] overflow-hidden">
+              <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#D4D4D8] bg-white p-1">
                 {STATUS_TABS.map((tab) => (
                   <button
                     key={tab.key}
@@ -275,7 +277,7 @@ export default function CitizenDashboardWorkspace() {
                       setStatusTab(tab.key);
                       setPage(0);
                     }}
-                    className={`px-3.5 py-2 button-sm transition-colors cursor-pointer ${
+                    className={`px-3.5 py-2 rounded-lg button-sm transition-colors cursor-pointer ${
                       statusTab === tab.key
                         ? "bg-[#18181B] text-white"
                         : "text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#18181B]"

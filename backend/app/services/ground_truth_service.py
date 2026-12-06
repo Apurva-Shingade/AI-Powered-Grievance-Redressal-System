@@ -43,8 +43,8 @@ def master_csv_path() -> Path:
     return Path(configured).expanduser() if configured else DEFAULT_MASTER_CSV
 
 
-def load_master_rows() -> tuple[list[dict[str, str]], str | None]:
-    path = master_csv_path()
+def load_master_rows(csv_path: Path | None = None) -> tuple[list[dict[str, str]], str | None]:
+    path = csv_path or master_csv_path()
     if not path.is_file():
         return [], f"Master CSV not found: {path}"
     try:

@@ -191,11 +191,11 @@ export default function AdminAnalyticsPanel({
           )}
 
           {loading ? (
-            <div className="h-[260px] flex items-center justify-center font-mono text-xs text-[#525860]">
+            <div className="h-[210px] sm:h-[260px] flex items-center justify-center font-mono text-xs text-[#525860]">
               Loading projection series...
             </div>
           ) : forecastData.length > 0 ? (
-            <ChartContainer config={forecastChartConfig} className="h-[260px] w-full">
+            <ChartContainer config={forecastChartConfig} className="h-[210px] sm:h-[260px] w-full">
               <AreaChart accessibilityLayer data={forecastData}>
                 <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#DCD9D0" />
                 <XAxis
@@ -228,7 +228,7 @@ export default function AdminAnalyticsPanel({
               </AreaChart>
             </ChartContainer>
           ) : (
-            <div className="h-[260px] flex items-center justify-center text-xs text-[#525860]">
+            <div className="h-[210px] sm:h-[260px] flex items-center justify-center text-xs text-[#525860]">
               No forecast points returned.
             </div>
           )}
@@ -268,7 +268,7 @@ export default function AdminAnalyticsPanel({
             <p className="text-xs text-[#525860] mt-0.5">Reported volume across active departments</p>
           </div>
           {topCategories.length > 0 ? (
-            <ChartContainer config={categoryChartConfig} className="h-[230px] w-full">
+            <ChartContainer config={categoryChartConfig} className="h-[200px] sm:h-[230px] w-full">
               <BarChart accessibilityLayer data={topCategories}>
                 <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#DCD9D0" />
                 <XAxis dataKey="category" tickLine={false} tickMargin={8} axisLine={false} />

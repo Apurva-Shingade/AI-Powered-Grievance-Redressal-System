@@ -282,7 +282,7 @@ export default function GrievanceChatbot({
   };
 
   return (
-    <div className="w-full bg-white rounded-[4px] border border-[#DCD9D0] h-[590px] flex flex-col overflow-hidden">
+    <div className="w-full bg-white rounded-[4px] border border-[#DCD9D0] h-[460px] sm:h-[540px] lg:h-[590px] flex flex-col overflow-hidden">
       {/* Header */}
       <div className="bg-[#14171A] px-5 py-3.5 flex items-center justify-between text-white">
         <div>
@@ -346,7 +346,7 @@ export default function GrievanceChatbot({
             <div className="font-mono text-[11px] uppercase tracking-wider text-[#154D3E] font-semibold">
               Confirmation Summary
             </div>
-            <div className="grid grid-cols-3 border border-[#DCD9D0] rounded-[4px] divide-x divide-[#DCD9D0] bg-[#FAF9F6] text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 border border-[#DCD9D0] rounded-[4px] divide-y sm:divide-y-0 sm:divide-x divide-[#DCD9D0] bg-[#FAF9F6] text-xs">
               <div className="p-2.5">
                 <span className="block font-mono text-[10px] uppercase text-[#525860]">Dept</span>
                 <span className="font-semibold text-[#14171A]">{analysis.category || "General"}</span>

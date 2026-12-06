@@ -127,9 +127,11 @@ function subscribeAdminAuth(onStoreChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   window.addEventListener("storage", onStoreChange);
   window.addEventListener(AUTH_EVENT, onStoreChange);
+  window.addEventListener("samadhan:unauthorized", onStoreChange);
   return () => {
     window.removeEventListener("storage", onStoreChange);
     window.removeEventListener(AUTH_EVENT, onStoreChange);
+    window.removeEventListener("samadhan:unauthorized", onStoreChange);
   };
 }
 

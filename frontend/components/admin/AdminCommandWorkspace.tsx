@@ -640,7 +640,7 @@ export default function AdminCommandWorkspace({
       {activeTab === "queue" && (
         <div className="space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E4E4E7] p-4 shadow-xs">
-            <div className="flex flex-wrap border border-[#D4D4D8] rounded-md bg-[#FAFAFA] divide-x divide-[#E4E4E7] overflow-hidden">
+            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
               {(
                 [
                   { key: "ALL", label: `All (${scopedGrievances.length})` },
@@ -658,7 +658,7 @@ export default function AdminCommandWorkspace({
                     setTierFilter(chip.key);
                     setQueuePage(0);
                   }}
-                  className={`px-3.5 py-2 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-3 py-2 rounded-sm text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
                     tierFilter === chip.key
                       ? "bg-[#18181B] text-white"
                       : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
@@ -1049,7 +1049,7 @@ export default function AdminCommandWorkspace({
                     className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
                       Rank (≥ 3)
@@ -1322,7 +1322,7 @@ export default function AdminCommandWorkspace({
           <AdminGrievanceMap
             grievances={mapGrievances}
             hotspots={mapHotspots}
-            heightClass="h-[520px]"
+            heightClass="h-[340px] sm:h-[440px] lg:h-[520px]"
           />
         </div>
       )}
@@ -1345,9 +1345,9 @@ export default function AdminCommandWorkspace({
           className="fixed inset-0 z-50 bg-[#18181B]/55 flex items-center justify-end p-0 sm:p-4"
         >
           <div className="w-full max-w-2xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-lg bg-white border border-[#E4E4E7] flex flex-col overflow-hidden shadow-lg">
-            <div className="flex items-center justify-between gap-4 border-b border-[#E4E4E7] px-6 py-4 bg-[#FAFAFA]">
-              <div>
-                <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] px-4 sm:px-6 py-4 bg-[#FAFAFA]">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-sm font-extrabold text-[#18181B]">
                     {inspected.id}
                   </span>

@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { LayoutDashboard, BarChart3, Map as MapIcon, LogOut, ShieldCheck } from "lucide-react";
 import { Link000, Link001 } from "@/components/ui/skiper-ui/skiper40";
 import { Button } from "@/components/ui/button";
+import { API_BASE_URL } from "@/lib/api";
 
 export default function AdminNav() {
   const pathname = usePathname();
@@ -33,7 +34,7 @@ export default function AdminNav() {
           </h1>
           <div className="flex items-center gap-4 text-xs text-[#52525B]">
             <Link000 href="/">Citizen Home</Link000>
-            <Link001 href="http://127.0.0.1:8000/docs">API Docs</Link001>
+            <Link001 href={`${API_BASE_URL}/docs`}>API Docs</Link001>
           </div>
         </div>
       </div>

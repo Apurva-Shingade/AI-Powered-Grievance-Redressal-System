@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_admin, require_district_admin
-from app.core.resilience import BulkheadFullError, analytics_bulkhead, rate_limit
+from app.core.resilience import BulkheadFullError, analytics_bulkhead, app_cache, rate_limit
 from app.db.connection import SessionLocal, get_db
 from app.db.models import User
 from app.services.analytics_service import generate_forecast, retrain_forecast_models
@@ -12,7 +12,12 @@ from app.services.hotspot_trend_service import get_hotspot_trends
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
 
-def _run_analytics(fn):
+def _run_analytics(fn, cache_key: str | None = None):
+    if cache_key:
+        cached = app_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     def _worker():
         # Open an isolated session inside the analytics worker thread.
         with SessionLocal() as worker_db:
@@ -33,7 +38,11 @@ def _run_analytics(fn):
 )
 def get_forecast(category: str):
     """Return cached forecast + smart summary for a grievance category."""
-    result = _run_analytics(lambda worker_db: generate_forecast(db=worker_db, category=category))
+    cache_key = f"analytics:forecast:{category.casefold()}:7"
+    result = _run_analytics(
+        lambda worker_db: generate_forecast(db=worker_db, category=category),
+        cache_key=cache_key,
+    )
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return {"category": category, **result}
@@ -61,6 +70,9 @@ def retrain_model(
 )
 def get_hotspot_trend(limit: int = Query(default=5, ge=1, le=100)):
     """Hybrid insight: real hotspots + predicted trend."""
+    cached = app_cache.get("analytics:trends:7")
+    if cached is not None:
+        return cached[:limit]
     return _run_analytics(lambda worker_db: get_hotspot_trends(limit=limit, db=worker_db))
 
 
@@ -73,4 +85,7 @@ def get_hotspots(
     use_clustering: bool = True,
 ):
     """Return macro and micro hotspots."""
-    return _run_analytics(lambda worker_db: detect_hotspots(db=worker_db)[:limit])
+    cached = app_cache.get("analytics:hotspots:2")
+    if cached is not None:
+        return cached[:limit]
+    return _run_analytics(lambda worker_db: detect_hotspots(db=worker_db))[:limit]

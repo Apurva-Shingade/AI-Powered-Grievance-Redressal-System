@@ -287,7 +287,7 @@ export default function HomePage() {
 
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema).replace(/</g, "\\u003c") }}
         />
 
         {/* ============================================================
@@ -860,7 +860,7 @@ export default function HomePage() {
             <div className="caption-3 font-mono text-[#18181B]">
               © {new Date().getFullYear()} SAMADHANAI · PUBLIC GRIEVANCE RECORD
             </div>
-            <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-6 body-2 text-[#18181B]">
+            <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-x-5 gap-y-2.5 body-2 text-[#18181B]">
               <Link000 href="/user" className="hover:text-[#1D4ED8]">
                 {t.citizenPortal}
               </Link000>

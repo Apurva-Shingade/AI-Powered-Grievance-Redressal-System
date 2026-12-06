@@ -209,3 +209,22 @@
     @apply text-xs font-normal leading-4;
   }
 }
+
+/* Responsive safeguard for Bento KPI grid across SSR and narrow viewports */
+.kpi-bento-grid {
+  grid-template-columns: repeat(1, minmax(0, 1fr)) !important;
+  grid-auto-rows: minmax(112px, auto) !important;
+}
+
+@media (min-width: 540px) {
+  .kpi-bento-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  .kpi-bento-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    grid-auto-rows: 132px !important;
+  }
+}

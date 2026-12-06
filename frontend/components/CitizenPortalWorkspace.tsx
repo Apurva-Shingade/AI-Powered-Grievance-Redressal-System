@@ -150,8 +150,8 @@ export default function CitizenPortalWorkspace() {
 
       <main className="max-w-7xl mx-auto px-4 sm:px-8 py-10 space-y-10">
         {/* 4-Column Tabular KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-[#E4E4E7] shadow-xs">
-          <div className="p-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-[#E4E4E7] gap-px rounded-lg overflow-hidden shadow-xs">
+          <div className="bg-white p-5">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#52525B]">
               Total Logged
             </span>
@@ -161,7 +161,7 @@ export default function CitizenPortalWorkspace() {
             <p className="text-sm text-[#52525B] mt-1">Active citizen ledger</p>
           </div>
 
-          <div className="p-5">
+          <div className="bg-white p-5">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
               Type 1 · Sensitive
             </span>
@@ -215,13 +215,13 @@ export default function CitizenPortalWorkspace() {
               </p>
             </div>
 
-            <div className="flex flex-wrap border border-[#D4D4D8] rounded-md bg-white divide-x divide-[#E4E4E7] overflow-hidden">
+            <div className="flex flex-wrap gap-1.5 rounded-lg border border-[#D4D4D8] bg-white p-1">
               {FILTER_TABS.map((tab) => (
                 <button
                   key={tab.key}
                   type="button"
                   onClick={() => setTierFilter(tab.key)}
-                  className={`px-3.5 py-2 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-3.5 py-2 rounded-md text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
                     tierFilter === tab.key
                       ? "bg-[#18181B] text-white"
                       : "text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#18181B]"
