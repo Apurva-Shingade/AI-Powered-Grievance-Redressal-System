@@ -119,7 +119,7 @@ class CitizenPortalSmokeTests(unittest.TestCase):
 
     def test_homepage_signup_opens_citizen_registration(self):
         self.open_path("/")
-        self.wait.until(EC.title_contains("SamadhanAI"))
+        self.wait.until(EC.title_contains("LokvaniAi"))
         self.wait.until(EC.element_to_be_clickable((By.LINK_TEXT, "Sign up"))).click()
 
         self.find_heading("Create Citizen Account")

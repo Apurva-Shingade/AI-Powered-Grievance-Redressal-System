@@ -2,6 +2,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 import type { AuthorityTierLevel } from "@/lib/grievance-store";
+import { migrateLegacyAuthStorage } from "@/lib/auth-session";
 
 export interface ProvisionedAuthority {
   id: string;
@@ -24,18 +25,18 @@ export interface AdminSession {
   subject: string;
 }
 
-const AUTH_EVENT = "samadhan-auth-changed";
+const AUTH_EVENT = "lokvani-auth-changed";
 const ADMIN_KEYS = {
   token: "token",
   role: "role",
-  name: "samadhan_user_name",
-  email: "samadhan_user_email",
-  authorityId: "samadhan_admin_authority_id",
-  level: "samadhan_admin_level",
-  levelLabel: "samadhan_admin_level_label",
-  bodyName: "samadhan_admin_body_name",
-  roleTitle: "samadhan_admin_role_title",
-  username: "samadhan_admin_username",
+  name: "lokvani_user_name",
+  email: "lokvani_user_email",
+  authorityId: "lokvani_admin_authority_id",
+  level: "lokvani_admin_level",
+  levelLabel: "lokvani_admin_level_label",
+  bodyName: "lokvani_admin_body_name",
+  roleTitle: "lokvani_admin_role_title",
+  username: "lokvani_admin_username",
 } as const;
 
 function authorityLevelLabel(level: AuthorityTierLevel, rank: number): string {
@@ -90,6 +91,7 @@ export function setAdminBodySession(token: string, user: {
 
 export function getAdminSession(): AdminSession | null {
   if (typeof window === "undefined") return null;
+  migrateLegacyAuthStorage();
   const token = localStorage.getItem(ADMIN_KEYS.token);
   if (!token || localStorage.getItem(ADMIN_KEYS.role) !== "admin") return null;
   // Drop sessions created by the previous browser-only demo login.
@@ -127,9 +129,11 @@ function subscribeAdminAuth(onStoreChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   window.addEventListener("storage", onStoreChange);
   window.addEventListener(AUTH_EVENT, onStoreChange);
+  window.addEventListener("samadhan:unauthorized", onStoreChange);
   return () => {
     window.removeEventListener("storage", onStoreChange);
     window.removeEventListener(AUTH_EVENT, onStoreChange);
+    window.removeEventListener("samadhan:unauthorized", onStoreChange);
   };
 }
 
@@ -147,6 +151,7 @@ export function useAdminSession(): AdminSession | null {
 
 export function clearAdminSession() {
   if (typeof window === "undefined") return;
+  migrateLegacyAuthStorage();
   Object.values(ADMIN_KEYS).forEach((key) => localStorage.removeItem(key));
   window.dispatchEvent(new Event(AUTH_EVENT));
 }

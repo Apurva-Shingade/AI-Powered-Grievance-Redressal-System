@@ -149,7 +149,7 @@ def classify_grievance(
     authorities: Optional[Iterable[Any]] = None,
     region: Optional[str] = None,
 ) -> dict:
-    """Apply the SamadhanAI three-tier triage rules without rejecting or closing cases."""
+    """Apply the LokvaniAi three-tier triage rules without rejecting or closing cases."""
     text = " ".join((problem or "").strip().split())
     lower = text.casefold()
     authority_list = list(authorities or DEFAULT_AUTHORITIES)

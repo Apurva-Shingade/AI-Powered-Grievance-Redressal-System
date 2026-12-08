@@ -61,18 +61,18 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-6xl rounded-2xl border border-[#E4E4E7] bg-white/90 backdrop-blur-md px-4 py-2">
-        <div className="flex items-center justify-between gap-4">
+      <header className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-6xl rounded-2xl border border-[#E4E4E7] bg-white/90 backdrop-blur-md px-3 sm:px-4 py-2">
+        <div className="flex items-center justify-between gap-2 sm:gap-4">
           {/* Institutional Brand Mark (nested radius: 16 - 8 = 8px) */}
           <Link
             href="/"
-            className="flex items-center gap-3 text-[#18181B] hover:opacity-85 transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded-lg shrink-0"
+            className="flex items-center gap-2 sm:gap-3 text-[#18181B] hover:opacity-85 transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded-lg shrink-0"
           >
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#18181B] text-white font-mono title-3">
+            <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-[#18181B] text-white font-mono title-3 shrink-0">
               S
             </span>
             <span className="flex items-baseline gap-2">
-              <span className="heading-6 text-[#18181B]">{t.portalName}</span>
+              <span className="text-base sm:text-xl font-semibold tracking-tight leading-7 text-[#18181B]">{t.portalName}</span>
               <span className="hidden lg:inline caption-4 font-mono uppercase text-[#52525B]">
                 Civic Desk
               </span>
@@ -129,7 +129,7 @@ export default function Navbar() {
             </div>
 
             {session ? (
-              <div className="hidden sm:flex items-center gap-2">
+              <div className="hidden md:flex items-center gap-2">
                 <Link
                   href={session.role === "admin" ? "/admin" : "/user/dashboard"}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] caption-3 text-[#18181B]"
@@ -151,7 +151,7 @@ export default function Navbar() {
                 </button>
               </div>
             ) : (
-              <div className="hidden sm:flex items-center gap-2">
+              <div className="hidden md:flex items-center gap-2">
                 <Link
                   href="/auth/login/user"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] button-sm text-[#18181B] transition-colors"

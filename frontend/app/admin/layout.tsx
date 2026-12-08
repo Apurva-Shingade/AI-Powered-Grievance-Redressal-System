@@ -24,7 +24,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </span>
             <div>
               <span className="text-base font-extrabold text-[#18181B] block leading-none">
-                SamadhanAI Admin
+                LokvaniAi Admin
               </span>
               <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
                 3-Tier Administrative Authentication

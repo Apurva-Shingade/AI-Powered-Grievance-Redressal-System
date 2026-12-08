@@ -1,9 +1,9 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.resilience import app_cache
+from app.db.models import Grievance
 
 
 def detect_hotspot_trends(db: Session = None, window_days: int = 7):
@@ -13,21 +13,20 @@ def detect_hotspot_trends(db: Session = None, window_days: int = 7):
     if cached is not None:
         return cached
 
-    rows = []
-    if db is not None:
-        try:
-            now = datetime.utcnow()
-            prior_cutoff = (now - timedelta(days=window_days * 2)).isoformat()
-            rows = db.execute(
-                text("SELECT region, category, created_at FROM grievances WHERE created_at >= :cutoff"),
-                {"cutoff": prior_cutoff},
-            ).fetchall()
-        except Exception:
-            rows = []
-
     now = datetime.utcnow()
     recent_cutoff = now - timedelta(days=window_days)
     prior_cutoff = now - timedelta(days=window_days * 2)
+
+    rows = []
+    if db is not None:
+        try:
+            rows = (
+                db.query(Grievance.region, Grievance.category, Grievance.created_at)
+                .filter(Grievance.created_at >= prior_cutoff)
+                .all()
+            )
+        except Exception:
+            rows = []
 
     stats = defaultdict(lambda: {"recent": 0, "prior": 0, "categories": set()})
 

@@ -117,12 +117,22 @@ export interface TriageEvaluationResult {
 }
 
 export const STORAGE_KEYS = {
-  grievances: "samadhan_grievances_cache_v3",
-  authorities: "samadhan_authorities_cache_v3",
+  grievances: "lokvani_grievances_cache_v3",
+  authorities: "lokvani_authorities_cache_v3",
 } as const;
 
-export const STORE_EVENT = "samadhan_sim_updated";
+export const STORE_EVENT = "lokvani_sim_updated";
 const EMPTY_GRIEVANCES: SimulatedGrievance[] = [];
+
+function readMigratedCache(key: string, legacyKey: string): string | null {
+  const currentValue = localStorage.getItem(key);
+  const legacyValue = localStorage.getItem(legacyKey);
+  if (currentValue === null && legacyValue !== null) {
+    localStorage.setItem(key, legacyValue);
+  }
+  localStorage.removeItem(legacyKey);
+  return currentValue ?? legacyValue;
+}
 
 export function buildDefaultChecklist(category: string): ChecklistItem[] {
   const lower = category.toLowerCase();
@@ -335,7 +345,10 @@ export function subscribeSimulationStore(onStoreChange: () => void): () => void 
 export function getGrievancesSnapshot(): SimulatedGrievance[] {
   if (typeof window === "undefined") return EMPTY_GRIEVANCES;
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.grievances);
+    const raw = readMigratedCache(
+      STORAGE_KEYS.grievances,
+      "samadhan_grievances_cache_v3"
+    );
     if (!raw) {
       localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify([]));
       cachedGrievancesRaw = null;
@@ -356,7 +369,10 @@ export function getGrievancesSnapshot(): SimulatedGrievance[] {
 export function getAuthoritiesSnapshot(): AuthorityNode[] {
   if (typeof window === "undefined") return DEFAULT_AUTHORITIES;
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.authorities);
+    const raw = readMigratedCache(
+      STORAGE_KEYS.authorities,
+      "samadhan_authorities_cache_v3"
+    );
     if (!raw) {
       localStorage.setItem(STORAGE_KEYS.authorities, JSON.stringify(DEFAULT_AUTHORITIES));
       cachedAuthoritiesRaw = null;

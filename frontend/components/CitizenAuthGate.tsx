@@ -50,7 +50,7 @@ export default function CitizenAuthGate({
       }
       throw new Error("Invalid auth response");
     } catch (requestError) {
-      setError(extractApiError(requestError, "Could not connect to the SamadhanAI server."));
+      setError(extractApiError(requestError, "Could not connect to the LokvaniAi server."));
     } finally {
       setLoading(false);
     }
@@ -131,7 +131,7 @@ export default function CitizenAuthGate({
             <input
               type="email"
               required
-              placeholder="resident@samadhan.in"
+              placeholder="resident@example.com"
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
               className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"

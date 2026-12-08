@@ -116,6 +116,7 @@ export default function OfficerKpiGrid({
     <MagicBento
       items={items}
       columns={4}
+      className="kpi-bento-grid"
       rowHeight={156}
       gap={14}
       radius={8}

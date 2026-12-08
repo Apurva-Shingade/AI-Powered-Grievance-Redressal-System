@@ -21,7 +21,7 @@ const LEVEL_OPTIONS: { key: AuthorityTierLevel; label: string; sublabel: string 
 function apiError(error: unknown): string {
   return extractApiError(
     error,
-    "Could not reach the SamadhanAI server. Check the backend connection and try again.",
+    "Could not reach the LokvaniAi server. Check the backend connection and try again.",
   );
 }
 
@@ -111,12 +111,12 @@ export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLog
         </p>
       </div>
 
-      <div role="tablist" aria-label="Administrative Hierarchy Level" className="grid grid-cols-3 gap-1 rounded-xl border border-[#E4E4E7] bg-[#F4F4F5] p-1">
+      <div role="tablist" aria-label="Administrative Hierarchy Level" className="grid grid-cols-1 sm:grid-cols-3 gap-1 rounded-xl border border-[#E4E4E7] bg-[#F4F4F5] p-1">
         {LEVEL_OPTIONS.map((level) => {
           const active = selectedLevel === level.key;
           return (
             <button key={level.key} type="button" role="tab" aria-selected={active} onClick={() => handleSelectLevel(level.key)}
-              className={`flex flex-col items-center justify-center py-2 px-2 rounded-lg text-center transition-colors cursor-pointer ${active ? "bg-[#18181B] text-white" : "text-[#52525B] hover:text-[#18181B] hover:bg-white/70"}`}>
+              className={`flex flex-col items-center justify-center min-h-[44px] py-2 px-2 rounded-lg text-center transition-colors cursor-pointer ${active ? "bg-[#18181B] text-white" : "text-[#52525B] hover:text-[#18181B] hover:bg-white/70"}`}>
               <span className="text-xs sm:text-sm font-bold leading-tight">{level.label}</span>
               <span className={`font-mono text-[10px] mt-0.5 ${active ? "text-[#93C5FD]" : "text-[#71717A]"}`}>{level.sublabel}</span>
             </button>

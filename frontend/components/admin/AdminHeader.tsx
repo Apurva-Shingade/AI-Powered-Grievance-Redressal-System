@@ -137,6 +137,7 @@ export default function AdminHeader({ session }: { session: AdminSession }) {
         <button
           type="button"
           onClick={handleSignOut}
+          aria-label="Sign out of Officer Command"
           className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-bold text-[#B91C1C] transition-colors cursor-pointer"
         >
           <LogOut className="size-3.5" />

@@ -1,9 +1,10 @@
 from collections import Counter
 from datetime import datetime, timedelta
-from sqlalchemy import text
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.resilience import app_cache
+from app.db.models import Grievance
 
 _DEFAULT_BASELINES: dict[str, dict[str, object]] = {
     "Water Supply": {"daily_baseline": 2.0, "trend": "stable"},
@@ -32,9 +33,11 @@ def retrain_forecast_models(db: Session = None) -> dict:
     """Recalibrate forecast baselines from stored grievances and invalidate stale caches."""
     invalidate_analytics_cache()
     if db is not None:
-        rows = db.execute(
-            text("SELECT COALESCE(category, 'General'), COUNT(*) FROM grievances GROUP BY category")
-        ).fetchall()
+        rows = (
+            db.query(func.coalesce(Grievance.category, "General"), func.count(Grievance.id))
+            .group_by(Grievance.category)
+            .all()
+        )
         for category, count in rows:
             app_cache.set(
                 f"analytics:baseline:{str(category).casefold()}",
@@ -58,12 +61,10 @@ def generate_forecast(db: Session = None, days_ahead: int = 7, category: str = N
     rows = []
     if db is not None:
         try:
-            query = "SELECT category, created_at FROM grievances"
-            params = {}
+            q = db.query(Grievance.category, Grievance.created_at)
             if category:
-                query += " WHERE lower(category) = lower(:category)"
-                params["category"] = category
-            rows = db.execute(text(query), params).fetchall()
+                q = q.filter(func.lower(Grievance.category) == category.lower())
+            rows = q.all()
         except Exception:
             rows = []
 

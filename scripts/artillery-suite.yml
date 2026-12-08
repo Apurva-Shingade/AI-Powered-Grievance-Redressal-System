@@ -1,0 +1,59 @@
+# Artillery v2 multi-phase suite: Performance -> Peak Load -> Sudden Spike -> Stress
+# Usage:
+#   1. Build & start frontend in production mode:
+#        cd frontend && npm run build && npm run start
+#   2. Start backend in another terminal:
+#        backend\venv\Scripts\python.exe backend\run.py
+#   3. Run this suite:
+#        npx.cmd --yes --package=artillery@2.0.34 artillery run scripts/artillery-suite.yml
+
+config:
+  target: "http://127.0.0.1:3000"
+  phases:
+    - name: "1. Performance baseline (steady light load)"
+      duration: 15
+      arrivalRate: 3
+    - name: "2. Expected peak load"
+      duration: 20
+      arrivalRate: 12
+    - name: "3. Sudden traffic spike"
+      duration: 10
+      arrivalRate: 30
+    - name: "4. Stress ramp"
+      duration: 15
+      arrivalRate: 20
+      rampTo: 45
+  defaults:
+    headers:
+      Accept: "text/html,application/json"
+  ensure:
+    thresholds:
+      - http.response_time.p95: 1500
+      - http.codes.500: 0
+
+scenarios:
+  - name: "Frontend pages & SEO"
+    weight: 4
+    flow:
+      - get:
+          url: "/"
+      - get:
+          url: "/user/dashboard"
+      - get:
+          url: "/user/complaint"
+      - get:
+          url: "/auth/login/user"
+      - get:
+          url: "/robots.txt"
+
+  - name: "Backend public & readiness APIs"
+    weight: 3
+    flow:
+      - get:
+          url: "http://127.0.0.1:8000/health"
+      - get:
+          url: "http://127.0.0.1:8000/health/ready"
+      - get:
+          url: "http://127.0.0.1:8000/authorities/public"
+      - get:
+          url: "http://127.0.0.1:8000/analytics/hotspots"

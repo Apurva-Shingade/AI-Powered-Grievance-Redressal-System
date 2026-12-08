@@ -1,4 +1,4 @@
-"""Production traffic-management primitives for SamadhanAI FastAPI backend.
+"""Production traffic-management primitives for LokvaniAi FastAPI backend.
 
 Provides:
 - SlidingWindowRateLimiter: per-client sliding-window rate limiter with bounded buckets.
@@ -12,13 +12,20 @@ from __future__ import annotations
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import math
 import threading
 import time
 from typing import Callable, Deque, Generic, Optional, TypeVar
+from weakref import WeakSet
 
 from fastapi import HTTPException, Request, Response, status
 
+from app import config
+
 T = TypeVar("T")
+
+_RATE_LIMITERS: WeakSet["SlidingWindowRateLimiter"] = WeakSet()
+_CIRCUIT_BREAKERS: WeakSet["CircuitBreaker"] = WeakSet()
 
 
 class CircuitOpenError(RuntimeError):
@@ -38,11 +45,13 @@ class SlidingWindowRateLimiter:
         self.max_clients = max_clients
         self._buckets: OrderedDict[str, Deque[float]] = OrderedDict()
         self._lock = threading.Lock()
+        _RATE_LIMITERS.add(self)
 
-    def check(self, key: str) -> tuple[bool, int, int]:
+    def check(self, key: str, max_requests_override: Optional[int] = None) -> tuple[bool, int, int]:
         """Return (allowed, remaining, retry_after_seconds) for key."""
         now = time.monotonic()
         cutoff = now - self.window_seconds
+        effective_limit = max(1, max_requests_override if max_requests_override is not None else self.max_requests)
 
         with self._lock:
             bucket = self._buckets.get(key)
@@ -57,13 +66,32 @@ class SlidingWindowRateLimiter:
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
 
-            if len(bucket) >= self.max_requests:
+            if len(bucket) >= effective_limit:
                 retry_after = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
                 return False, 0, retry_after
 
             bucket.append(now)
-            remaining = max(0, self.max_requests - len(bucket))
+            remaining = max(0, effective_limit - len(bucket))
             return True, remaining, 0
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+def reset_all_rate_limiters() -> None:
+    """Clear all active rate-limiter buckets (for controlled load/test isolation)."""
+    for limiter in list(_RATE_LIMITERS):
+        limiter.clear()
+
+
+def _resolve_client_ip(request: Request) -> str:
+    peer_ip = request.client.host if request.client else "unknown"
+    if config.TRUST_PROXY_HEADERS and peer_ip in config.TRUSTED_PROXY_IPS:
+        forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded_for:
+            return forwarded_for
+    return peer_ip
 
 
 def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Callable:
@@ -71,10 +99,17 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Calla
     limiter = SlidingWindowRateLimiter(max_requests=max_requests, window_seconds=window_seconds)
 
     def _dependency(request: Request, response: Response) -> None:
-        forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        client_ip = forwarded_for or (request.client.host if request.client else "unknown")
-        allowed, remaining, retry_after = limiter.check(f"{scope}:{client_ip}")
-        response.headers["X-RateLimit-Limit"] = str(max_requests)
+        scaled_limit = max(1, math.ceil(max_requests * config.RATE_LIMIT_SCALE))
+        if not config.RATE_LIMIT_ENABLED:
+            response.headers["X-RateLimit-Limit"] = str(scaled_limit)
+            response.headers["X-RateLimit-Remaining"] = str(scaled_limit)
+            return
+        client_ip = _resolve_client_ip(request)
+        allowed, remaining, retry_after = limiter.check(
+            f"{scope}:{client_ip}",
+            max_requests_override=scaled_limit,
+        )
+        response.headers["X-RateLimit-Limit"] = str(scaled_limit)
         response.headers["X-RateLimit-Remaining"] = str(remaining)
         if not allowed:
             raise HTTPException(
@@ -82,7 +117,7 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Calla
                 detail=f"Rate limit exceeded for {scope}. Retry after {retry_after}s.",
                 headers={
                     "Retry-After": str(retry_after),
-                    "X-RateLimit-Limit": str(max_requests),
+                    "X-RateLimit-Limit": str(scaled_limit),
                     "X-RateLimit-Remaining": "0",
                 },
             )
@@ -114,6 +149,7 @@ class CircuitBreaker:
         self._opened_at: Optional[float] = None
         self._half_open_in_flight = False
         self._lock = threading.Lock()
+        _CIRCUIT_BREAKERS.add(self)
 
     def _before_call(self) -> None:
         with self._lock:
@@ -172,19 +208,24 @@ class TTLCache(Generic[T]):
     def __init__(self, max_entries: int = 512) -> None:
         self.max_entries = max_entries
         self._store: OrderedDict[str, tuple[float, T]] = OrderedDict()
+        self._inflight: dict[str, list] = {}
         self._lock = threading.Lock()
+
+    def _get_unlocked(self, key: str, now: float) -> tuple[bool, Optional[T]]:
+        entry = self._store.get(key)
+        if entry is None:
+            return False, None
+        expires_at, value = entry
+        if expires_at <= now:
+            self._store.pop(key, None)
+            return False, None
+        self._store.move_to_end(key)
+        return True, value
 
     def get(self, key: str) -> Optional[T]:
         now = time.monotonic()
         with self._lock:
-            entry = self._store.get(key)
-            if entry is None:
-                return None
-            expires_at, value = entry
-            if expires_at <= now:
-                self._store.pop(key, None)
-                return None
-            self._store.move_to_end(key)
+            _, value = self._get_unlocked(key, now)
             return value
 
     def set(self, key: str, value: T, ttl_seconds: float) -> T:
@@ -198,11 +239,34 @@ class TTLCache(Generic[T]):
         return value
 
     def get_or_set(self, key: str, ttl_seconds: float, loader: Callable[[], T]) -> T:
-        cached = self.get(key)
-        if cached is not None:
-            return cached
-        value = loader()
-        return self.set(key, value, ttl_seconds)
+        # Single-flight per cache key prevents duplicate backend/DB work under traffic spikes.
+        with self._lock:
+            hit, value = self._get_unlocked(key, time.monotonic())
+            if hit:
+                return value  # type: ignore[return-value]
+            inflight = self._inflight.get(key)
+            if inflight is None:
+                inflight = [threading.Lock(), 0]
+                self._inflight[key] = inflight
+            inflight[1] += 1
+            key_lock: threading.Lock = inflight[0]
+
+        key_lock.acquire()
+        try:
+            with self._lock:
+                hit, value = self._get_unlocked(key, time.monotonic())
+                if hit:
+                    return value  # type: ignore[return-value]
+            loaded = loader()
+            return self.set(key, loaded, ttl_seconds)
+        finally:
+            key_lock.release()
+            with self._lock:
+                current = self._inflight.get(key)
+                if current is not None:
+                    current[1] -= 1
+                    if current[1] <= 0:
+                        self._inflight.pop(key, None)
 
     def invalidate_prefix(self, prefix: str) -> int:
         with self._lock:
@@ -215,26 +279,72 @@ class TTLCache(Generic[T]):
         with self._lock:
             self._store.clear()
 
+    def stats(self) -> dict[str, int]:
+        now = time.monotonic()
+        with self._lock:
+            active = sum(1 for expires_at, _ in self._store.values() if expires_at > now)
+            return {
+                "entries": len(self._store),
+                "active_entries": active,
+                "max_entries": self.max_entries,
+                "inflight_keys": len(self._inflight),
+            }
+
 
 class BulkheadPool:
     """Isolated bounded thread pool + admission semaphore per workload tier."""
 
     def __init__(self, name: str, max_workers: int, max_queued: int) -> None:
         self.name = name
+        self.max_workers = max_workers
+        self.max_queued = max_queued
+        self.capacity = max_workers + max_queued
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=f"bh-{name}")
-        self._slots = threading.BoundedSemaphore(max_workers + max_queued)
+        self._slots = threading.BoundedSemaphore(self.capacity)
+        self._active = 0
+        self._rejected = 0
+        self._lock = threading.Lock()
 
     def run(self, fn: Callable[[], T], timeout_seconds: Optional[float] = None) -> T:
         if not self._slots.acquire(blocking=False):
+            with self._lock:
+                self._rejected += 1
             raise BulkheadFullError(f"Bulkhead '{self.name}' is saturated")
+        with self._lock:
+            self._active += 1
         try:
             future = self._executor.submit(fn)
             return future.result(timeout=timeout_seconds)
         finally:
+            with self._lock:
+                self._active -= 1
             self._slots.release()
+
+    def snapshot(self) -> dict[str, int | str]:
+        with self._lock:
+            return {
+                "name": self.name,
+                "max_workers": self.max_workers,
+                "max_queued": self.max_queued,
+                "capacity": self.capacity,
+                "in_flight": self._active,
+                "rejected": self._rejected,
+            }
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+def get_circuit_breaker_snapshots() -> dict[str, dict[str, object]]:
+    """Return status snapshots for all registered circuit breakers."""
+    return {
+        breaker.name: {
+            "state": stats.state,
+            "failures": stats.failures,
+        }
+        for breaker in list(_CIRCUIT_BREAKERS)
+        for stats in [breaker.snapshot()]
+    }
 
 
 # Shared application-level cache & isolated workload bulkheads.

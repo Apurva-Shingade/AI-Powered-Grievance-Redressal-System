@@ -39,7 +39,7 @@ interface Translations {
 
 const DICTIONARY: Record<Locale, Translations> = {
   en: {
-    portalName: "SamadhanAI",
+    portalName: "LokvaniAi",
     portalSub: "Public Grievance Portal",
     citizenPortal: "Citizen Portal",
     officerPortal: "Officer Portal",
@@ -72,7 +72,7 @@ const DICTIONARY: Record<Locale, Translations> = {
     logout: "Logout",
   },
   hi: {
-    portalName: "समाधानAI",
+    portalName: "LokvaniAi",
     portalSub: "जन शिकायत निवारण पोर्टल",
     citizenPortal: "नागरिक पोर्टल",
     officerPortal: "अधिकारी पोर्टल",
@@ -105,7 +105,7 @@ const DICTIONARY: Record<Locale, Translations> = {
     logout: "लॉगआउट",
   },
   mr: {
-    portalName: "समाधानAI",
+    portalName: "LokvaniAi",
     portalSub: "सार्वजनिक तक्रार निवारण पोर्टल",
     citizenPortal: "नागरिक पोर्टल",
     officerPortal: "अधिकारी पोर्टल",
@@ -151,7 +151,7 @@ const LanguageContext = createContext<LanguageContextValue>({
   t: DICTIONARY.en,
 });
 
-const LOCALE_EVENT = "samadhan-locale-change";
+const LOCALE_EVENT = "lokvani-locale-change";
 
 function subscribeLocale(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
@@ -163,7 +163,13 @@ function subscribeLocale(onStoreChange: () => void) {
 }
 
 function getLocaleSnapshot(): Locale {
-  const saved = localStorage.getItem("samadhan_locale");
+  const current = localStorage.getItem("lokvani_locale");
+  const legacy = localStorage.getItem("samadhan_locale");
+  if (current === null && legacy !== null) {
+    localStorage.setItem("lokvani_locale", legacy);
+  }
+  localStorage.removeItem("samadhan_locale");
+  const saved = current ?? legacy;
   return saved === "hi" || saved === "mr" ? saved : "en";
 }
 
@@ -176,7 +182,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
 
   const setLocale = (next: Locale) => {
     if (typeof window !== "undefined") {
-      localStorage.setItem("samadhan_locale", next);
+      localStorage.setItem("lokvani_locale", next);
       window.dispatchEvent(new Event(LOCALE_EVENT));
     }
   };

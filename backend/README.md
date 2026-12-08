@@ -1,6 +1,6 @@
-# SamadhanAI backend
+# LokvaniAi backend
 
-FastAPI service for the SamadhanAI (IGRS 2.0) three-tier grievance workflow.
+FastAPI service for the LokvaniAi (IGRS 2.0) three-tier grievance workflow.
 
 ## Run locally
 

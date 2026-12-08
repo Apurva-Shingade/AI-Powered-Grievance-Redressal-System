@@ -89,7 +89,7 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
             <SidebarMenuButton
               size="lg"
               render={<Link href="/admin" />}
-              tooltip={`SamadhanAI · ${session.bodyName}`}
+              tooltip={`LokvaniAi · ${session.bodyName}`}
               className="rounded-md"
             >
               <div className="flex aspect-square size-9 items-center justify-center rounded-md bg-[#18181B] text-white font-mono text-sm font-bold shrink-0">
@@ -97,7 +97,7 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
               </div>
               <div className="grid flex-1 text-left leading-tight">
                 <span className="truncate text-base font-extrabold text-[#18181B]">
-                  SamadhanAI
+                  LokvaniAi
                 </span>
                 <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
                   {session.levelLabel}
