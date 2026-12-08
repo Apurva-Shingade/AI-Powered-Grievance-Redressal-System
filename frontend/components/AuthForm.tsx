@@ -53,7 +53,7 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
       }
       throw new Error("The server returned an invalid citizen session.");
     } catch (requestError) {
-      setError(extractApiError(requestError, "Could not connect to the LokvaniAi server."));
+      setError(extractApiError(requestError, "Could not connect to the LokVani AI server."));
     } finally {
       setLoading(false);
     }

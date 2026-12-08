@@ -69,7 +69,7 @@ export default function Navbar() {
             className="flex items-center gap-2 sm:gap-3 text-[#18181B] hover:opacity-85 transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded-lg shrink-0"
           >
             <span className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-lg bg-[#18181B] text-white font-mono title-3 shrink-0">
-              S
+              L
             </span>
             <span className="flex items-baseline gap-2">
               <span className="text-base sm:text-xl font-semibold tracking-tight leading-7 text-[#18181B]">{t.portalName}</span>

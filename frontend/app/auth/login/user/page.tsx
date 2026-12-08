@@ -3,9 +3,9 @@ import type { Metadata } from "next";
 import AuthForm from "@/components/AuthForm";
 
 export const metadata: Metadata = {
-  title: "Citizen Sign In | SamadhanAI",
+  title: "Citizen Sign In | LokVani AI",
   description:
-    "Sign in to the SamadhanAI citizen portal to file grievances and track municipal resolution progress.",
+    "Sign in to the LokVani AI citizen portal to file grievances and track municipal resolution progress.",
 };
 
 export default function UserLoginPage() {

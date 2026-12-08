@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import CitizenDashboardWorkspace from "@/components/CitizenDashboardWorkspace";
 
 export const metadata: Metadata = {
-  title: "Citizen Portal | SamadhanAI",
+  title: "Citizen Portal | LokVani AI",
   description:
     "Access your civic grievance records, monitor SLA status, and collaborate with local resolution desks.",
 };

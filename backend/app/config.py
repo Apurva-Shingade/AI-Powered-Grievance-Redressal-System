@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BACKEND_DIR / ".env")
 
-_config_logger = logging.getLogger("samadhan.config")
+_config_logger = logging.getLogger("lokvani.config")
 
 
 def _env_bool(name: str, default: bool) -> bool:

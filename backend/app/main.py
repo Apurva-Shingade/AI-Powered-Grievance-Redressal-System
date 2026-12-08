@@ -37,7 +37,7 @@ from app.services.case_memory_service import case_memory_status, rebuild_case_in
 from app.services.policy_gate import close_policy_gate, configure_policy_gate, policy_gate_status
 from app.services.webhook_service import run_sla_worker
 
-_app_logger = logging.getLogger("samadhan.api")
+_app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 _NO_STORE_PREFIXES = ("/auth/", "/grievance/", "/policy/")
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
@@ -179,7 +179,7 @@ class SecurityAndHardeningMiddleware:
 
 
 app = FastAPI(
-    title="LokvaniAi — IGRS 2.0",
+    title="LokVani AI — IGRS 2.0",
     description="Three-tier grievance triage and District Authority command APIs.",
     version="2.0.0",
     lifespan=lifespan,
@@ -227,7 +227,7 @@ app.include_router(policy.router)
 
 @app.get("/")
 def root():
-    return {"message": "LokvaniAi IGRS 2.0 backend is running"}
+    return {"message": "LokVani AI IGRS 2.0 backend is running"}
 
 
 @app.get("/health")

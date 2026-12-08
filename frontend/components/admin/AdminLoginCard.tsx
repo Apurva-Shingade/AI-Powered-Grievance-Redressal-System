@@ -21,7 +21,7 @@ const LEVEL_OPTIONS: { key: AuthorityTierLevel; label: string; sublabel: string 
 function apiError(error: unknown): string {
   return extractApiError(
     error,
-    "Could not reach the LokvaniAi server. Check the backend connection and try again.",
+    "Could not reach the LokVani AI server. Check the backend connection and try again.",
   );
 }
 

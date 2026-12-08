@@ -79,7 +79,7 @@ const FAQ_ITEMS = [
 const LEGAL_COPY = {
   privacy: {
     title: "Privacy Notice",
-    body: "LokvaniAi collects only the grievance text, selected municipal ward, and optional contact details needed for civic resolution. Diagnostic logs redact personal identifiers before entering audit traces.",
+    body: "LokVani AI collects only the grievance text, selected municipal ward, and optional contact details needed for civic resolution. Diagnostic logs redact personal identifiers before entering audit traces.",
   },
   terms: {
     title: "Terms of Civic Service",
@@ -351,7 +351,7 @@ export default function HomePage() {
                 </div>
 
                 <p className="max-w-[680px] text-lg font-normal leading-7 text-[#52525B]">
-                  Speak or write in English, Hindi, or Marathi. LokvaniAi triages urgency in seconds, pins exact ward coordinates, and keeps every citizen updated from filing to closure.
+                  Speak or write in English, Hindi, or Marathi. LokVani AI triages urgency in seconds, pins exact ward coordinates, and keeps every citizen updated from filing to closure.
                 </p>
 
                 {/* Single Primary CTA Above the Fold + Social Proof Line */}
@@ -858,7 +858,7 @@ export default function HomePage() {
 
           <div className="relative z-10 max-w-7xl mx-auto rounded-2xl bg-white border border-[#E4E4E7] px-6 py-4 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="caption-3 font-mono text-[#18181B]">
-              © {new Date().getFullYear()} LokvaniAi · PUBLIC GRIEVANCE RECORD
+              © {new Date().getFullYear()} LOKVANI AI · PUBLIC GRIEVANCE RECORD
             </div>
             <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-x-5 gap-y-2.5 body-2 text-[#18181B]">
               <Link000 href="/user" className="hover:text-[#1D4ED8]">

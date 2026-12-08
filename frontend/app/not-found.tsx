@@ -5,7 +5,7 @@ export default function NotFound() {
     <main className="min-h-screen bg-[#FAFAFA] text-[#18181B] flex items-center justify-center px-6 py-16">
       <div className="max-w-lg w-full rounded-2xl bg-white border border-[#E4E4E7] p-8 space-y-6">
         <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[#18181B] text-white font-mono title-3">
-          S
+          L
         </div>
         <div className="space-y-2">
           <p className="caption-3 font-mono text-[#1D4ED8]">ERROR 404</p>

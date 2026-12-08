@@ -1,6 +1,6 @@
-# LokvaniAi backend
+# LokVani AI Backend
 
-FastAPI service for the LokvaniAi (IGRS 2.0) three-tier grievance workflow.
+FastAPI service for the LokVani AI (IGRS 2.0) three-tier grievance workflow.
 
 ## Run locally
 

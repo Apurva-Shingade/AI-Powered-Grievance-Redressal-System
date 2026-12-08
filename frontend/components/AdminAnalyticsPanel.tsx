@@ -121,7 +121,15 @@ export default function AdminAnalyticsPanel({
   }, []);
 
   useEffect(() => {
-    loadAnalytics(selectedCategory);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadAnalytics(selectedCategory);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [selectedCategory, loadAnalytics]);
 
   const handleRetrain = async () => {

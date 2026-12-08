@@ -392,7 +392,7 @@ export default function VoiceOrbAssistant({
               <span>MULTILINGUAL VOICE ASSISTANT · EN / हिंदी / मराठी</span>
             </div>
             <h2 className="heading-4 text-[#18181B]">
-              Speak your civic issue directly to LokvaniAi
+              Speak your civic issue directly to LokVani AI
             </h2>
             <p className="body-3 text-[#52525B]">{assistantNote}</p>
           </div>

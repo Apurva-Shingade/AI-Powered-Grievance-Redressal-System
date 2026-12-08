@@ -302,7 +302,7 @@ def seed_demo_grievances_if_empty(db: Session) -> int:
                 title=description[:160],
                 assigned_authority_id=authority.id if authority else None,
                 confidence=0.92,
-                ai_reasoning="Bootstrapped from SamadhanAI reference policy dataset.",
+                ai_reasoning="Bootstrapped from LokVani AI reference policy dataset.",
                 action_plan=json.dumps(
                     [
                         "Inspect reported ward location and civic infrastructure.",

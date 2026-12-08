@@ -143,7 +143,16 @@ export default function AdminCommandWorkspace({
   }, []);
 
   useEffect(() => {
-    if (session?.token) void refreshBackend();
+    if (!session?.token) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void refreshBackend();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [session?.token, refreshBackend]);
 
   const tierLevel = session?.level ?? "DISTRICT";

@@ -6,7 +6,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from app.db.connection import SessionLocal, initialize_database
 from app.services.authority_service import seed_default_authorities
 
-print("Creating LokvaniAi database tables...")
+print("Creating LokVani AI database tables...")
 
 try:
     initialize_database()

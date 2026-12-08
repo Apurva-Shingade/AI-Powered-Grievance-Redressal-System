@@ -221,7 +221,10 @@ const AnimatedList = ({
     fadeSize
   };
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+
+  useIsomorphicLayoutEffect(() => {
+    settingsRef.current = settings;
+  });
 
   useIsomorphicLayoutEffect(() => {
     const root = rootRef.current;

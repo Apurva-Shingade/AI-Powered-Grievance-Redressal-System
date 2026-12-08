@@ -85,7 +85,15 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
 
   useEffect(() => {
     if (!sessionToken) return;
-    void load();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void load();
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [load, sessionToken]);
 
   const handleAddRow = async (event: FormEvent<HTMLFormElement>) => {

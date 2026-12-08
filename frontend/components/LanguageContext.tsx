@@ -39,7 +39,7 @@ interface Translations {
 
 const DICTIONARY: Record<Locale, Translations> = {
   en: {
-    portalName: "LokvaniAi",
+    portalName: "LokVani AI",
     portalSub: "Public Grievance Portal",
     citizenPortal: "Citizen Portal",
     officerPortal: "Officer Portal",
@@ -72,7 +72,7 @@ const DICTIONARY: Record<Locale, Translations> = {
     logout: "Logout",
   },
   hi: {
-    portalName: "LokvaniAi",
+    portalName: "LokVani AI",
     portalSub: "जन शिकायत निवारण पोर्टल",
     citizenPortal: "नागरिक पोर्टल",
     officerPortal: "अधिकारी पोर्टल",
@@ -105,7 +105,7 @@ const DICTIONARY: Record<Locale, Translations> = {
     logout: "लॉगआउट",
   },
   mr: {
-    portalName: "LokvaniAi",
+    portalName: "LokVani AI",
     portalSub: "सार्वजनिक तक्रार निवारण पोर्टल",
     citizenPortal: "नागरिक पोर्टल",
     officerPortal: "अधिकारी पोर्टल",
@@ -163,13 +163,7 @@ function subscribeLocale(onStoreChange: () => void) {
 }
 
 function getLocaleSnapshot(): Locale {
-  const current = localStorage.getItem("lokvani_locale");
-  const legacy = localStorage.getItem("samadhan_locale");
-  if (current === null && legacy !== null) {
-    localStorage.setItem("lokvani_locale", legacy);
-  }
-  localStorage.removeItem("samadhan_locale");
-  const saved = current ?? legacy;
+  const saved = localStorage.getItem("lokvani_locale");
   return saved === "hi" || saved === "mr" ? saved : "en";
 }
 

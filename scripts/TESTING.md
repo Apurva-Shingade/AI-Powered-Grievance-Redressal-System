@@ -1,4 +1,4 @@
-# SamadhanAI Testing & Benchmarking Guide
+# LokVani AI Testing & Benchmarking Guide
 
 All commands below are written for **Windows PowerShell 5.1** from the repository root (`c:\Users\apurv\AI-Powered-Grievance-Redressal-System`).
 

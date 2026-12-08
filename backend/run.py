@@ -1,4 +1,4 @@
-"""Launch SamadhanAI FastAPI server via Python module execution (avoids blocked uvicorn.exe shims)."""
+"""Launch LokVani AI FastAPI server via Python module execution (avoids blocked uvicorn.exe shims)."""
 
 import os
 from pathlib import Path

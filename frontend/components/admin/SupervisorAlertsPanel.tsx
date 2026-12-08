@@ -40,11 +40,26 @@ export default function SupervisorAlertsPanel() {
 
   useEffect(() => {
     if (!sessionToken) return;
-    load().catch((cause) => setError(extractApiError(cause, "Could not load supervisor alerts.")));
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      load().catch((cause) => {
+        if (active) {
+          setError(extractApiError(cause, "Could not load supervisor alerts."));
+        }
+      });
+    });
     const timer = window.setInterval(() => {
-      load().catch((cause) => setError(extractApiError(cause, "Could not refresh supervisor alerts.")));
+      load().catch((cause) => {
+        if (active) {
+          setError(extractApiError(cause, "Could not refresh supervisor alerts."));
+        }
+      });
     }, 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [load, sessionToken]);
 
   const acknowledge = async (id: number) => {

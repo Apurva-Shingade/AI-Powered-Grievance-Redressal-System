@@ -19,26 +19,8 @@ const KEYS = {
   email: "lokvani_user_email",
 } as const;
 
-const LEGACY_AUTH_KEYS: Record<string, string> = {
-  samadhan_user_name: KEYS.name,
-  samadhan_user_email: KEYS.email,
-  samadhan_admin_authority_id: "lokvani_admin_authority_id",
-  samadhan_admin_level: "lokvani_admin_level",
-  samadhan_admin_level_label: "lokvani_admin_level_label",
-  samadhan_admin_body_name: "lokvani_admin_body_name",
-  samadhan_admin_role_title: "lokvani_admin_role_title",
-  samadhan_admin_username: "lokvani_admin_username",
-};
-
 export function migrateLegacyAuthStorage() {
-  if (typeof window === "undefined") return;
-  for (const [legacyKey, currentKey] of Object.entries(LEGACY_AUTH_KEYS)) {
-    const legacyValue = localStorage.getItem(legacyKey);
-    if (legacyValue !== null && localStorage.getItem(currentKey) === null) {
-      localStorage.setItem(currentKey, legacyValue);
-    }
-    localStorage.removeItem(legacyKey);
-  }
+  // Retained as a no-op hook for callers after all sessions standardized on lokvani_* keys.
 }
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
@@ -91,11 +73,11 @@ function getSerializedAuth(): string {
 function subscribeAuth(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
   window.addEventListener(AUTH_EVENT, onStoreChange);
-  window.addEventListener("samadhan:unauthorized", onStoreChange);
+  window.addEventListener("lokvani:unauthorized", onStoreChange);
   return () => {
     window.removeEventListener("storage", onStoreChange);
     window.removeEventListener(AUTH_EVENT, onStoreChange);
-    window.removeEventListener("samadhan:unauthorized", onStoreChange);
+    window.removeEventListener("lokvani:unauthorized", onStoreChange);
   };
 }
 
@@ -114,7 +96,14 @@ export function clearAuthSession() {
   localStorage.removeItem(KEYS.role);
   localStorage.removeItem(KEYS.name);
   localStorage.removeItem(KEYS.email);
-  Object.keys(LEGACY_AUTH_KEYS).forEach((key) => localStorage.removeItem(key));
+  [
+    "lokvani_admin_authority_id",
+    "lokvani_admin_level",
+    "lokvani_admin_level_label",
+    "lokvani_admin_body_name",
+    "lokvani_admin_role_title",
+    "lokvani_admin_username",
+  ].forEach((key) => localStorage.removeItem(key));
   window.dispatchEvent(new Event(AUTH_EVENT));
 }
 

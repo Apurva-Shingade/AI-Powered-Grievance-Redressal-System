@@ -25,7 +25,7 @@ export interface NetworkEventPayload {
   detail?: string;
 }
 
-export const NETWORK_EVENT_NAME = "samadhan:network";
+export const NETWORK_EVENT_NAME = "lokvani:network";
 
 export function emitNetworkEvent(payload: NetworkEventPayload): void {
   if (typeof window === "undefined") return;
@@ -83,7 +83,7 @@ export function useNetworkStatus(): NetworkStatusState {
       }
       setIssue(payload.reason ?? "server");
       setDetail(
-        payload.detail || "Connection to SamadhanAI API was delayed. Retrying automatically for reads.",
+        payload.detail || "Connection to LokVani AI API was delayed. Retrying automatically for reads.",
       );
     };
 

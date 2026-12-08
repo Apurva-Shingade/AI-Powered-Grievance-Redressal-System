@@ -1,4 +1,4 @@
-"""Production traffic-management primitives for LokvaniAi FastAPI backend.
+"""Production traffic-management primitives for LokVani AI FastAPI backend.
 
 Provides:
 - SlidingWindowRateLimiter: per-client sliding-window rate limiter with bounded buckets.

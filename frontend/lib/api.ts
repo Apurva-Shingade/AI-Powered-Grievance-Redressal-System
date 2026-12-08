@@ -37,12 +37,14 @@ export function clearStoredAuthSessions(): void {
     "role",
     "name",
     "email",
-    "samadhan_admin_authority_id",
-    "samadhan_admin_level",
-    "samadhan_admin_level_label",
-    "samadhan_admin_body_name",
-    "samadhan_admin_role_title",
-    "samadhan_admin_username",
+    "lokvani_user_name",
+    "lokvani_user_email",
+    "lokvani_admin_authority_id",
+    "lokvani_admin_level",
+    "lokvani_admin_level_label",
+    "lokvani_admin_body_name",
+    "lokvani_admin_role_title",
+    "lokvani_admin_username",
   ].forEach((key) => localStorage.removeItem(key));
 }
 
@@ -63,7 +65,7 @@ api.interceptors.request.use((config) => {
     if (token) {
       if (isJwtExpired(token)) {
         clearStoredAuthSessions();
-        window.dispatchEvent(new Event("samadhan:unauthorized"));
+        window.dispatchEvent(new Event("lokvani:unauthorized"));
       } else {
         config.headers.Authorization = `Bearer ${token}`;
       }
@@ -93,7 +95,7 @@ api.interceptors.response.use(
 
     if (status === 401 && typeof window !== "undefined") {
       clearStoredAuthSessions();
-      window.dispatchEvent(new Event("samadhan:unauthorized"));
+      window.dispatchEvent(new Event("lokvani:unauthorized"));
       return Promise.reject(error);
     }
 
@@ -141,7 +143,7 @@ api.interceptors.response.use(
       emitNetworkEvent({
         status: "degraded",
         reason: "server",
-        detail: "SamadhanAI API is temporarily unreachable or busy.",
+        detail: "LokVani AI API is temporarily unreachable or busy.",
       });
     }
 

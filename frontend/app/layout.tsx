@@ -10,16 +10,12 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-<<<<<<< Updated upstream
   metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"),
-  title: "SamadhanAI — Civic Grievance Redressal & District Authority Command",
-=======
-  title: "LokvaniAi — Civic Grievance Redressal & District Authority Command",
->>>>>>> Stashed changes
+  title: "LokVani AI — Civic Grievance Redressal & District Authority Command",
   description:
     "Public grievance intake, three tier AI routing, Rank 1 District Authority evaluation, and transparent neighborhood resolution.",
   openGraph: {
-    title: "LokvaniAi — Civic Grievance Redressal & District Authority Command",
+    title: "LokVani AI — Civic Grievance Redressal & District Authority Command",
     description:
       "Speak or write in English, Hindi, or Marathi. Route critical civic hazards straight to Rank 1 authorities and automate routine municipal repairs.",
     type: "website",

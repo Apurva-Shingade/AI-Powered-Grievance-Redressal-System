@@ -30,7 +30,7 @@ export default function AdminNav() {
         </div>
         <div>
           <h1 className="text-base sm:text-lg font-bold text-[#18181B] leading-tight">
-            LokvaniAi Officer Portal
+            LokVani AI Officer Portal
           </h1>
           <div className="flex items-center gap-4 text-xs text-[#52525B]">
             <Link000 href="/">Citizen Home</Link000>

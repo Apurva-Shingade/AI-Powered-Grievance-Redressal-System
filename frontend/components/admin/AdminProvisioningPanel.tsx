@@ -66,7 +66,18 @@ export default function AdminProvisioningPanel() {
 
   useEffect(() => {
     if (!sessionToken) return;
-    load().catch((cause) => setError(extractApiError(cause, "Could not load administrator assignments.")));
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      load().catch((cause) => {
+        if (active) {
+          setError(extractApiError(cause, "Could not load administrator assignments."));
+        }
+      });
+    });
+    return () => {
+      active = false;
+    };
   }, [load, sessionToken]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {

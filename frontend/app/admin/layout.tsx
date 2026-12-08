@@ -20,11 +20,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         <header className="h-16 border-b border-[#E4E4E7] bg-white px-4 md:px-8 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#18181B] text-white font-mono text-sm font-bold">
-              S
+              L
             </span>
             <div>
               <span className="text-base font-extrabold text-[#18181B] block leading-none">
-                LokvaniAi Admin
+                LokVani AI Admin
               </span>
               <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
                 3-Tier Administrative Authentication

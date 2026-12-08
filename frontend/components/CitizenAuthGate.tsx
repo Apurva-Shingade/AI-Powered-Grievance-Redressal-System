@@ -50,7 +50,7 @@ export default function CitizenAuthGate({
       }
       throw new Error("Invalid auth response");
     } catch (requestError) {
-      setError(extractApiError(requestError, "Could not connect to the LokvaniAi server."));
+      setError(extractApiError(requestError, "Could not connect to the LokVani AI server."));
     } finally {
       setLoading(false);
     }

@@ -1,4 +1,4 @@
-"""Executable security, RBAC, load/spike, and stress-resilience tests for SamadhanAI."""
+"""Executable security, RBAC, load/spike, and stress-resilience tests for LokVani AI."""
 
 from __future__ import annotations
 
@@ -22,9 +22,9 @@ if str(BACKEND_ROOT) not in sys.path:
 
 # Configure an isolated temporary SQLite database before importing app modules.
 _TEMP_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-_TEST_DB_PATH = Path(_TEMP_DIR.name) / "samadhan_security_test.db"
+_TEST_DB_PATH = Path(_TEMP_DIR.name) / "lokvani_security_test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
-os.environ.setdefault("JWT_SECRET", "test-only-samadhan-jwt-secret-key-at-least-32-bytes")
+os.environ.setdefault("JWT_SECRET", "test-only-lokvani-jwt-secret-key-at-least-32-bytes")
 
 from fastapi import BackgroundTasks, HTTPException, Response  # noqa: E402
 from jose import jwt  # noqa: E402
@@ -128,7 +128,7 @@ def _invoke_asgi_middleware(
     return start["status"], out_headers, out_body
 
 
-class SamadhanSecurityAndResilienceTests(unittest.TestCase):
+class LokVaniSecurityAndResilienceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         initialize_database()
@@ -501,7 +501,7 @@ class SamadhanSecurityAndResilienceTests(unittest.TestCase):
         self.assertIs(root_main.app, app)
         self.assertIn("http://localhost:3000", config.ALLOWED_ORIGINS)
         pattern = re.compile(config.ALLOWED_ORIGIN_REGEX)
-        self.assertIsNotNone(pattern.fullmatch("https://samadhan-ai.vercel.app"))
+        self.assertIsNotNone(pattern.fullmatch("https://lokvani-ai.vercel.app"))
         self.assertIsNone(pattern.fullmatch("https://evil-vercel.app.attacker.com"))
 
         with patch.dict(os.environ, {"FRONTEND_URL": "https://civic.example.com/"}, clear=False):

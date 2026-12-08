@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useSyncExternalStore } from "react";
 import { Send, Mic, MicOff, CheckCircle2, XCircle } from "lucide-react";
 import api from "@/lib/api";
 import { useLanguage } from "@/components/LanguageContext";
@@ -96,17 +96,17 @@ export default function GrievanceChatbot({
   const [analysis, setAnalysis] = useState<DraftAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceSupported, setVoiceSupported] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const SpeechRec =
-        (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
-          .SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
-      setVoiceSupported(Boolean(SpeechRec));
-    }
-  }, []);
+  const voiceSupported = useSyncExternalStore(
+    () => () => {},
+    () => {
+      const win = window as unknown as {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      };
+      return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+    },
+    () => false,
+  );
 
   useEffect(() => {
     if (scrollRef.current) {
