@@ -406,6 +406,19 @@ Stores full structured data in PostgreSQL.
 
 ---
 
+## Selenium Browser Smoke Tests
+
+The browser smoke suite covers citizen login/registration, password visibility, homepage navigation, and officer login tiers. It uses Chrome by default and does not submit credentials. Start the frontend with `cd frontend && npm run dev`, then install and run from the repository root:
+
+```powershell
+& backend/.venv/Scripts/python.exe -m pip install -r tests/selenium/requirements.txt
+& backend/.venv/Scripts/python.exe -m unittest discover -s tests/selenium -v
+```
+
+VS Code also includes Selenium install and run tasks, and `unittest` discovery is configured for the Testing view. See [the Selenium test guide](tests/selenium/README.md) for browser options and driver setup.
+
+---
+
 ## Future Enhancements
 
 - Voice-based grievance submission
