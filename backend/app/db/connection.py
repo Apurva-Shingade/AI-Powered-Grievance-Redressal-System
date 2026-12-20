@@ -1,3 +1,4 @@
+import logging
 import os
 import ssl
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -6,6 +7,8 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import DATABASE_URL
+
+_db_logger = logging.getLogger("lokvani.db")
 
 
 def _pg8000_url_and_args(raw_url: str) -> tuple[str, dict]:
@@ -68,22 +71,41 @@ def get_db():
         db.close()
 
 
+def _redacted_db_target() -> str:
+    if is_sqlite:
+        return "sqlite"
+    parsed = urlparse(DATABASE_URL)
+    host = parsed.hostname or "<unknown-host>"
+    port = f":{parsed.port}" if parsed.port else ""
+    db_name = parsed.path.lstrip("/") or "<default>"
+    return f"{parsed.scheme}://{host}{port}/{db_name}"
+
+
 def initialize_database():
     # Import model definitions before asking SQLAlchemy to create their tables.
     from app.db import models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
-    # Ensure query-path indexes exist even on previously initialized DBs.
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_grievance_triage_assigned_authority_id "
-                "ON grievance_triage (assigned_authority_id)"
+    try:
+        Base.metadata.create_all(bind=engine)
+        # Ensure query-path indexes exist even on previously initialized DBs.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_grievance_triage_assigned_authority_id "
+                    "ON grievance_triage (assigned_authority_id)"
+                )
             )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_grievance_triage_sla_due_at "
-                "ON grievance_triage (sla_due_at)"
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_grievance_triage_sla_due_at "
+                    "ON grievance_triage (sla_due_at)"
+                )
             )
+    except Exception as exc:
+        _db_logger.error(
+            "Database initialization failed for %s (%s): %s",
+            _redacted_db_target(),
+            type(exc).__name__,
+            exc,
         )
+        raise

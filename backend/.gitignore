@@ -5,5 +5,7 @@
 __pycache__/
 venv/
 *.db
+*.db-shm
+*.db-wal
 .chroma/
 *.policy-checkpoints.sqlite*
