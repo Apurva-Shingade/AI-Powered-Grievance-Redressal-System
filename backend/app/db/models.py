@@ -89,6 +89,17 @@ class Grievance(Base):
     status = Column(String(50), default="Pending", nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    root_incident_id = Column(
+        Integer,
+        ForeignKey(
+            "root_incidents.id",
+            name="fk_grievances_root_incident_id",
+            use_alter=True,
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+    )
 
     user = relationship("User", back_populates="grievances")
     triage = relationship(
@@ -102,6 +113,12 @@ class Grievance(Base):
         back_populates="grievance",
         cascade="all, delete-orphan",
         order_by="GrievanceAction.created_at",
+    )
+    events = relationship(
+        "GrievanceEvent",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="GrievanceEvent.created_at",
     )
     checklist_items = relationship(
         "GrievanceChecklistItem",
@@ -195,8 +212,15 @@ class RootIncident(Base):
     __tablename__ = "root_incidents"
 
     id = Column(Integer, primary_key=True)
+    incident_code = Column(String(32), nullable=True, unique=True, index=True)
     root_grievance_id = Column(Integer, ForeignKey("grievances.id"), nullable=False, unique=True)
     status = Column(String(20), nullable=False, default="OPEN", index=True)
+    linked_count = Column(Integer, nullable=False, default=1)
+    work_order_id = Column(String(40), nullable=True, index=True)
+    category = Column(String(100), nullable=True)
+    ward = Column(String(180), nullable=True)
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -205,6 +229,12 @@ class RootIncident(Base):
         "IncidentMembership",
         back_populates="root_incident",
         cascade="all, delete-orphan",
+    )
+    events = relationship(
+        "GrievanceEvent",
+        back_populates="root_incident",
+        cascade="all, delete-orphan",
+        order_by="GrievanceEvent.created_at",
     )
 
 
@@ -216,11 +246,48 @@ class IncidentMembership(Base):
     root_incident_id = Column(Integer, ForeignKey("root_incidents.id", ondelete="CASCADE"), nullable=False, index=True)
     grievance_id = Column(Integer, ForeignKey("grievances.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     similarity_score = Column(Float, nullable=False, default=1.0)
+    semantic_score = Column(Float, nullable=True)
+    distance_km = Column(Float, nullable=True)
+    hours_apart = Column(Float, nullable=True)
+    geo_match_mode = Column(String(30), nullable=True)
     matched_factors = Column(JSON, nullable=False, default=list)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     root_incident = relationship("RootIncident", back_populates="members")
     grievance = relationship("Grievance", back_populates="incident_membership")
+
+
+class GrievanceEvent(Base):
+    """Append-only incident clustering, status propagation, and notification ledger."""
+
+    __tablename__ = "grievance_events"
+
+    id = Column(Integer, primary_key=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    root_incident_id = Column(
+        Integer,
+        ForeignKey("root_incidents.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    event_type = Column(String(60), nullable=False, index=True)
+    actor = Column(String(180), nullable=False, default="AI_SYSTEM")
+    previous_status = Column(String(50), nullable=True)
+    new_status = Column(String(50), nullable=True)
+    similarity_score = Column(Float, nullable=True)
+    distance_km = Column(Float, nullable=True)
+    hours_apart = Column(Float, nullable=True)
+    message = Column(Text, nullable=False)
+    event_metadata = Column("metadata", JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance", back_populates="events")
+    root_incident = relationship("RootIncident", back_populates="events")
 
 
 class SupervisorAlert(Base):

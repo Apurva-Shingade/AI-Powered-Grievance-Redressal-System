@@ -322,6 +322,9 @@ def seed_demo_grievances_if_empty(db: Session) -> int:
 
     if inserted:
         db.commit()
+        from app.services.incident_service import sync_missing_root_incidents
+
+        sync_missing_root_incidents(db)
     return inserted
 
 

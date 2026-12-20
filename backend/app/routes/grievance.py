@@ -13,10 +13,16 @@ from app.db import models, schemas
 from app.db.connection import SessionLocal, get_db
 from app.services.analytics_service import invalidate_analytics_cache
 from app.services.authority_service import get_cached_public_authorities
-from app.services.case_memory_service import find_precedents, index_case, sanitize_case_text
+from app.services.case_memory_service import find_precedents, index_case, index_incident, sanitize_case_text
 from app.services.gemini_service import generate_solution
 from app.services.geocode_service import get_location
-from app.services.incident_service import attach_to_root_incident, find_duplicate_candidate
+from app.services.incident_service import (
+    attach_to_root_incident,
+    find_duplicate_candidate,
+    format_incident_code,
+    format_ticket_code,
+    propagate_incident_status,
+)
 from app.services.observability_service import observe_policy
 from app.services.policy_gate import run_policy_gate
 from app.services.triage_service import classify_grievance
@@ -25,6 +31,7 @@ from app.services.webhook_service import deliver_pending_webhooks, enqueue_webho
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/grievance", tags=["Grievance"])
+grievances_router = APIRouter(tags=["Grievance"])
 AI_ACTOR = "AI_SYSTEM"
 STATUS_VALUES = {
     "Pending",
@@ -100,15 +107,34 @@ def _number_or_none(value):
 
 
 def _grievance_query(db: Session):
-    """Base query with eager-loaded triage, authority, actions, and checklist to avoid N+1 SQL."""
+    """Base query with eager-loaded triage, authority, actions, events, and checklist to avoid N+1 SQL."""
     return db.query(models.Grievance).options(
         joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
         selectinload(models.Grievance.actions),
+        selectinload(models.Grievance.events),
         selectinload(models.Grievance.checklist_items),
         selectinload(models.Grievance.incident_membership)
         .joinedload(models.IncidentMembership.root_incident)
         .selectinload(models.RootIncident.members),
     )
+
+
+def _event_payload(event: models.GrievanceEvent, incident_code: Optional[str]) -> dict:
+    return {
+        "id": event.id,
+        "grievance_id": event.grievance_id,
+        "root_incident_id": incident_code or (format_incident_code(event.root_incident_id) if event.root_incident_id else None),
+        "event_type": event.event_type,
+        "actor": event.actor,
+        "previous_status": event.previous_status,
+        "new_status": event.new_status,
+        "similarity_score": event.similarity_score,
+        "distance_km": event.distance_km,
+        "hours_apart": event.hours_apart,
+        "message": event.message,
+        "metadata": event.event_metadata or {},
+        "created_at": event.created_at,
+    }
 
 
 def _grievance_payload(grievance: models.Grievance) -> dict:
@@ -137,23 +163,49 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         for item in grievance.checklist_items
     ]
     incident_membership = grievance.incident_membership
-    incident_root_id = None
+    root_incident = incident_membership.root_incident if incident_membership else None
+    incident_code = None
+    incident_numeric_id = grievance.root_incident_id
     root_grievance_id = None
-    incident_member_count = 1
+    linked_reports_count = 1
+    is_duplicate_link = False
+    match_metadata = None
     duplicate_score = None
     duplicate_factors: list[str] = []
-    if incident_membership:
-        incident_root_id = incident_membership.root_incident_id
-        root_grievance_id = incident_membership.root_incident.root_grievance_id
-        incident_member_count = max(1, len(incident_membership.root_incident.members or []))
+    incident_work_order_id = triage.work_order_id if triage else None
+
+    if incident_membership and root_incident:
+        incident_numeric_id = root_incident.id
+        incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
+        root_grievance_id = root_incident.root_grievance_id
+        linked_reports_count = max(1, root_incident.linked_count or 1, len(root_incident.members or []))
+        if root_incident.work_order_id:
+            incident_work_order_id = root_incident.work_order_id
         if "root_report" not in (incident_membership.matched_factors or []):
-            duplicate_score = incident_membership.similarity_score
+            is_duplicate_link = True
+            sem_score = (
+                incident_membership.semantic_score
+                if incident_membership.semantic_score is not None
+                else incident_membership.similarity_score
+            )
+            duplicate_score = round(float(sem_score or 0.0), 4)
             duplicate_factors = incident_membership.matched_factors or []
+            match_metadata = {
+                "semantic_score": duplicate_score,
+                "distance_km": incident_membership.distance_km,
+                "hours_apart": round(float(incident_membership.hours_apart or 0.0), 2),
+                "geo_match_mode": incident_membership.geo_match_mode,
+            }
+
+    is_grouped = bool(is_duplicate_link or linked_reports_count > 1)
+    events_payload = [_event_payload(ev, incident_code) for ev in (grievance.events or [])]
+    ticket_code = format_ticket_code(grievance.id)
     policy_action = next((action for action in reversed(grievance.actions) if action.action == "POLICY_GATE_COMPLETED"), None)
     policy_details = (policy_action.details or {}) if policy_action else {}
     return {
         "id": grievance.id,
-        "ticket_id": f"GRV-{grievance.id:06d}",
+        "grievance_id": ticket_code,
+        "ticket_id": ticket_code,
         "description": grievance.description,
         "category": grievance.category,
         "priority": grievance.priority,
@@ -179,6 +231,7 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "confidence": triage.confidence if triage else None,
         "action_plan": triage.action_plan if triage else None,
         "work_order_id": triage.work_order_id if triage else None,
+        "incident_work_order_id": incident_work_order_id,
         "sla_eta": triage.sla_eta if triage else None,
         "transferred_at": triage.transferred_at if triage else None,
         "sla_due_at": triage.sla_due_at if triage else None,
@@ -186,11 +239,16 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "checklist": checklist,
         "solved_by_local_body": triage.solved_by_local_body if triage else False,
         "resolution_note": triage.resolution_note if triage else None,
-        "root_incident_id": incident_root_id,
+        "root_incident_id": incident_code,
+        "root_incident_numeric_id": incident_numeric_id,
         "incident_root_grievance_id": root_grievance_id,
-        "incident_member_count": incident_member_count,
+        "incident_member_count": linked_reports_count,
+        "is_grouped": is_grouped,
+        "linked_reports_count": linked_reports_count,
+        "match_metadata": match_metadata,
         "duplicate_score": duplicate_score,
         "duplicate_factors": duplicate_factors,
+        "events": events_payload,
         "ground_truth_case_id": policy_details.get("ground_truth_case_id"),
         "precedent_count": policy_details.get("precedent_count", 0),
         "precedent_matches": policy_details.get("precedent_matches", []),
@@ -234,6 +292,12 @@ def _ensure_admin_scope(grievance: models.Grievance, admin: models.User, db: Ses
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
 )
+@grievances_router.post(
+    "/grievances",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
 def submit_grievance(
     payload: schemas.GrievanceCreate,
     background_tasks: BackgroundTasks,
@@ -262,6 +326,8 @@ def submit_grievance(
         category=triage.get("category"),
         region=payload.ward or payload.region or triage.get("region"),
         ward=payload.ward,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
     )
     with observe_policy(
         operation="grievance.policy_gate",
@@ -331,8 +397,15 @@ def submit_grievance(
     try:
         db.add(grievance)
         db.flush()
-        ticket_id = f"GRV-{grievance.id:06d}"
-        incident_membership, incident_root = attach_to_root_incident(db, grievance, duplicate)
+        ticket_id = format_ticket_code(grievance.id)
+        incident_membership, incident_root, root_incident = attach_to_root_incident(
+            db,
+            grievance,
+            duplicate,
+            actor=AI_ACTOR,
+            ward=payload.ward,
+            work_order_id=work_order_id,
+        )
         grievance.triage = models.GrievanceTriage(
             tier=triage["tier"],
             tier_label=triage["tierLabel"],
@@ -410,16 +483,22 @@ def submit_grievance(
             ),
         ]
         if duplicate:
+            incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
             actions.append(models.GrievanceAction(
                 grievance_id=grievance.id,
                 actor=AI_ACTOR,
                 action="DUPLICATE_LINKED",
                 details={
-                    "root_incident_id": incident_membership.root_incident_id,
-                    "root_ticket_id": f"GRV-{incident_root.id:06d}",
+                    "root_incident_id": incident_code,
+                    "root_incident_numeric_id": root_incident.id,
+                    "root_ticket_id": format_ticket_code(incident_root.id),
                     "score": duplicate["score"],
+                    "semantic_score": duplicate["semantic_score"],
+                    "distance_km": duplicate["distance_km"],
+                    "hours_apart": duplicate["hours_apart"],
+                    "geo_match_mode": duplicate["geo_match_mode"],
                     "matched_factors": duplicate["factors"],
-                    "work_order_reused": incident_root.triage.work_order_id if incident_root.triage else None,
+                    "work_order_reused": root_incident.work_order_id or (incident_root.triage.work_order_id if incident_root.triage else None),
                 },
             ))
         if work_order_id:
@@ -491,7 +570,18 @@ def submit_grievance(
         ward=payload.ward,
         status=grievance.status,
     )
-    background_tasks.add_task(_post_mutation_dispatch, "SUBMITTED", f"GRV-{grievance.id:06d}", authority_id)
+    if not duplicate and grievance.incident_membership and grievance.incident_membership.root_incident:
+        root_inc = grievance.incident_membership.root_incident
+        index_incident(
+            root_incident_id=root_inc.id,
+            incident_code=root_inc.incident_code,
+            description=payload.normalized_description or payload.description,
+            category=root_inc.category or grievance.category,
+            region=grievance.region,
+            ward=root_inc.ward or payload.ward,
+            status=root_inc.status,
+        )
+    background_tasks.add_task(_post_mutation_dispatch, "SUBMITTED", format_ticket_code(grievance.id), authority_id)
     return _grievance_payload(grievance)
 
 
@@ -683,6 +773,22 @@ def get_grievance_actions(
     return grievance.actions
 
 
+@router.get("/{grievance_id}/events", response_model=list[schemas.GrievanceEventResponse])
+def get_grievance_events(
+    grievance_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    grievance = _get_grievance(db, grievance_id)
+    if current_user.role == models.UserRole.admin:
+        _ensure_admin_scope(grievance, current_user, db)
+    else:
+        _ensure_owner_or_admin(grievance, current_user)
+    incident = grievance.incident_membership.root_incident if grievance.incident_membership else None
+    incident_code = (incident.incident_code or format_incident_code(incident.id)) if incident else None
+    return [_event_payload(ev, incident_code) for ev in (grievance.events or [])]
+
+
 @router.put("/{grievance_id}/status", response_model=schemas.GrievanceResponse)
 def update_grievance_status(
     grievance_id: int,
@@ -708,50 +814,84 @@ def update_grievance_status(
             detail="A human resolution note is required to resolve a sensitive grievance",
         )
 
-    previous_status = grievance.status
-    grievance.status = next_status
-    if triage:
-        if next_status == "Resolved":
-            triage.resolved_at = triage.resolved_at or datetime.utcnow()
-            triage.solved_by_local_body = bool(
-                triage.authority and triage.authority.tier_level == "LOCAL_BODY"
+    root_incident = grievance.incident_membership.root_incident if grievance.incident_membership else None
+    updated_grievances: list[models.Grievance]
+    if root_incident is not None:
+        try:
+            updated_grievances = propagate_incident_status(
+                db,
+                root_incident,
+                next_status,
+                actor=admin.email,
+                actor_user_id=admin.id,
+                resolution_note=note,
             )
-            if note:
-                triage.resolution_note = note
-        else:
-            triage.resolved_at = None
-            triage.solved_by_local_body = False
-    if grievance.incident_membership:
-        root = grievance.incident_membership.root_incident
-        remaining_open = any(
-            member.grievance_id != grievance.id and member.grievance.status != "Resolved"
-            for member in root.members
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    else:
+        previous_status = grievance.status
+        grievance.status = next_status
+        if triage:
+            if next_status == "Resolved":
+                triage.resolved_at = triage.resolved_at or datetime.utcnow()
+                triage.solved_by_local_body = bool(
+                    triage.authority and triage.authority.tier_level == "LOCAL_BODY"
+                )
+                if note:
+                    triage.resolution_note = note
+            else:
+                triage.resolved_at = None
+                triage.solved_by_local_body = False
+        _record_action(
+            db,
+            grievance.id,
+            admin.email,
+            "STATUS_UPDATED",
+            {"from": previous_status, "to": next_status, "resolution_note": note},
+            admin.id,
         )
-        root.status = "OPEN" if next_status != "Resolved" or remaining_open else "RESOLVED"
-    _record_action(
-        db,
-        grievance.id,
-        admin.email,
-        "STATUS_UPDATED",
-        {"from": previous_status, "to": next_status, "resolution_note": note},
-        admin.id,
-    )
+        db.add(
+            models.GrievanceEvent(
+                grievance_id=grievance.id,
+                root_incident_id=None,
+                event_type="STATUS_UPDATED",
+                actor=admin.email,
+                previous_status=previous_status,
+                new_status=next_status,
+                message=f"Ticket {format_ticket_code(grievance.id)} updated from {previous_status} to {next_status}.",
+                event_metadata={"resolution_note": note},
+            )
+        )
+        updated_grievances = [grievance]
+
     db.commit()
     grievance = _get_grievance(db, grievance.id)
-    index_case(
-        grievance_id=grievance.id,
-        description=grievance.description,
-        category=grievance.category,
-        region=grievance.region,
-        ward=grievance.triage.ward if grievance.triage else None,
-        status=grievance.status,
-    )
-    background_tasks.add_task(
-        _post_mutation_dispatch,
-        "STATUS_UPDATED",
-        f"GRV-{grievance.id:06d}",
-        triage.assigned_authority_id if triage else None,
-    )
+    if root_incident and root_incident.root_grievance:
+        rg = root_incident.root_grievance
+        index_incident(
+            root_incident_id=root_incident.id,
+            incident_code=root_incident.incident_code,
+            description=rg.description,
+            category=root_incident.category or rg.category,
+            region=rg.region,
+            ward=root_incident.ward or (rg.triage.ward if rg.triage else None),
+            status=root_incident.status,
+        )
+    for item in updated_grievances:
+        index_case(
+            grievance_id=item.id,
+            description=item.description,
+            category=item.category,
+            region=item.region,
+            ward=item.triage.ward if item.triage else None,
+            status=item.status,
+        )
+        background_tasks.add_task(
+            _post_mutation_dispatch,
+            "STATUS_UPDATED",
+            format_ticket_code(item.id),
+            item.triage.assigned_authority_id if item.triage else None,
+        )
     return _grievance_payload(grievance)
 
 
@@ -792,28 +932,65 @@ def transfer_grievance(
     old_name = current.name if current else "District Authority"
     old_rank = current.rank if current else 1
     note = payload.note.strip() or f"Transferred to {target.name} for specialist handling."
-    triage.assigned_authority_id = target.id
-    triage.transferred_at = now
-    triage.sla_eta = f"{target.sla_hours}h {target.tier_level.replace('_', ' ').title()} SLA"
-    triage.sla_due_at = now + timedelta(hours=target.sla_hours)
-    grievance.status = "Transferred"
-    _record_action(
-        db,
-        grievance.id,
-        admin.email,
-        "TRANSFERRED",
-        {
-            "from": f"{old_name} (Rank #{old_rank:g})",
-            "to": f"{target.name} (Rank #{target.rank:g})",
-            "from_authority_id": current.id if current else None,
-            "to_authority_id": target.id,
-            "note": note,
-        },
-        admin.id,
-    )
+    root_inc = grievance.incident_membership.root_incident if grievance.incident_membership else None
+    cluster_targets = [grievance]
+    if root_inc is not None:
+        sibling_members = (
+            db.query(models.IncidentMembership)
+            .options(joinedload(models.IncidentMembership.grievance).joinedload(models.Grievance.triage))
+            .filter(models.IncidentMembership.root_incident_id == root_inc.id)
+            .all()
+        )
+        for member in sibling_members:
+            sib = member.grievance
+            if sib and sib.id != grievance.id and sib.status != "Resolved":
+                cluster_targets.append(sib)
+        root_inc.status = "IN_PROGRESS"
+        root_inc.updated_at = now
+
+    for item in cluster_targets:
+        prev_status = item.status
+        item.status = "Transferred"
+        if item.triage:
+            item.triage.assigned_authority_id = target.id
+            item.triage.transferred_at = now
+            item.triage.sla_eta = f"{target.sla_hours}h {target.tier_level.replace('_', ' ').title()} SLA"
+            item.triage.sla_due_at = now + timedelta(hours=target.sla_hours)
+        _record_action(
+            db,
+            item.id,
+            admin.email,
+            "TRANSFERRED",
+            {
+                "from": f"{old_name} (Rank #{old_rank:g})",
+                "to": f"{target.name} (Rank #{target.rank:g})",
+                "from_authority_id": current.id if current else None,
+                "to_authority_id": target.id,
+                "note": note,
+            },
+            admin.id,
+        )
+        db.add(
+            models.GrievanceEvent(
+                grievance_id=item.id,
+                root_incident_id=root_inc.id if root_inc else None,
+                event_type="INCIDENT_TRANSFERRED" if root_inc else "TRANSFERRED",
+                actor=admin.email,
+                previous_status=prev_status,
+                new_status="Transferred",
+                message=(
+                    f"Transferred to {target.name} (Rank #{target.rank:g}). {note}"
+                ),
+                event_metadata={
+                    "to_authority_id": target.id,
+                    "incident_code": (root_inc.incident_code or format_incident_code(root_inc.id)) if root_inc else None,
+                },
+            )
+        )
     db.commit()
     grievance = _get_grievance(db, grievance.id)
-    background_tasks.add_task(_post_mutation_dispatch, "TRANSFERRED", f"GRV-{grievance.id:06d}", target.id)
+    for item in cluster_targets:
+        background_tasks.add_task(_post_mutation_dispatch, "TRANSFERRED", format_ticket_code(item.id), target.id)
     return _grievance_payload(grievance)
 
 
@@ -878,7 +1055,21 @@ def reopen_grievance(
     grievance.triage.sla_eta = f"{district.sla_hours}h Priority Re-Audit"
     grievance.triage.sla_due_at = datetime.utcnow() + timedelta(hours=district.sla_hours)
     if grievance.incident_membership:
-        grievance.incident_membership.root_incident.status = "OPEN"
+        root_inc = grievance.incident_membership.root_incident
+        root_inc.status = "OPEN"
+        root_inc.updated_at = datetime.utcnow()
+        db.add(
+            models.GrievanceEvent(
+                grievance_id=grievance.id,
+                root_incident_id=root_inc.id,
+                event_type="INCIDENT_REOPENED",
+                actor=user.email,
+                previous_status=previous_status,
+                new_status=grievance.status,
+                message=f"Citizen disputed and reopened ticket {format_ticket_code(grievance.id)} under {root_inc.incident_code or format_incident_code(root_inc.id)}.",
+                event_metadata={"authority_id": district.id},
+            )
+        )
     _record_action(
         db,
         grievance.id,

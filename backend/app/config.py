@@ -84,3 +84,8 @@ TRUSTED_PROXY_IPS = {
 }
 MAX_REQUEST_BODY_BYTES = _env_int("MAX_REQUEST_BODY_BYTES", 1_048_576, 16_384)
 EXPOSE_API_DOCS = _env_bool("EXPOSE_API_DOCS", True)
+
+# Multi-factor duplicate incident clustering thresholds
+TIME_WINDOW_HOURS = _env_float("TIME_WINDOW_HOURS", 72.0, 1.0)
+GEO_RADIUS_KM = _env_float("GEO_RADIUS_KM", 1.0, 0.01)
+SIMILARITY_THRESHOLD = min(1.0, _env_float("SIMILARITY_THRESHOLD", 0.80, 0.0))

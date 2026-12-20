@@ -3,7 +3,7 @@ import os
 import ssl
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import DATABASE_URL
@@ -81,26 +81,74 @@ def _redacted_db_target() -> str:
     return f"{parsed.scheme}://{host}{port}/{db_name}"
 
 
+def _ensure_schema_columns() -> None:
+    """Safely backfill newly added clustering columns/indexes on pre-existing DBs."""
+    inspector = inspect(engine)
+    table_columns: dict[str, tuple[tuple[str, str], ...]] = {
+        "grievances": (("root_incident_id", "INTEGER"),),
+        "root_incidents": (
+            ("incident_code", "VARCHAR(32)"),
+            ("linked_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("work_order_id", "VARCHAR(40)"),
+            ("category", "VARCHAR(100)"),
+            ("ward", "VARCHAR(180)"),
+            ("latitude", "FLOAT"),
+            ("longitude", "FLOAT"),
+        ),
+        "incident_memberships": (
+            ("semantic_score", "FLOAT"),
+            ("distance_km", "FLOAT"),
+            ("hours_apart", "FLOAT"),
+            ("geo_match_mode", "VARCHAR(30)"),
+        ),
+    }
+    with engine.begin() as conn:
+        for table_name, required_cols in table_columns.items():
+            if not inspector.has_table(table_name):
+                continue
+            existing = {col["name"] for col in inspector.get_columns(table_name)}
+            for col_name, col_ddl in required_cols:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_grievance_triage_assigned_authority_id "
+                "ON grievance_triage (assigned_authority_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_grievance_triage_sla_due_at "
+                "ON grievance_triage (sla_due_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_grievances_root_incident_id "
+                "ON grievances (root_incident_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_root_incidents_incident_code "
+                "ON root_incidents (incident_code)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_root_incidents_work_order_id "
+                "ON root_incidents (work_order_id)"
+            )
+        )
+
+
 def initialize_database():
     # Import model definitions before asking SQLAlchemy to create their tables.
     from app.db import models  # noqa: F401
 
     try:
         Base.metadata.create_all(bind=engine)
-        # Ensure query-path indexes exist even on previously initialized DBs.
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_grievance_triage_assigned_authority_id "
-                    "ON grievance_triage (assigned_authority_id)"
-                )
-            )
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_grievance_triage_sla_due_at "
-                    "ON grievance_triage (sla_due_at)"
-                )
-            )
+        _ensure_schema_columns()
     except Exception as exc:
         _db_logger.error(
             "Database initialization failed for %s (%s): %s",

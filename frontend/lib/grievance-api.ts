@@ -5,9 +5,12 @@ import {
   type AuthorityNode,
   type AuthorityTierLevel,
   type ChecklistItem,
+  type GrievanceEventItem,
   type GrievancePriority,
   type GrievanceStatus,
   type GrievanceTier,
+  type MatchMetadata,
+  type RootIncidentDetail,
   type SimulatedGrievance,
   STORAGE_KEYS,
   type TransferRecord,
@@ -28,8 +31,32 @@ interface ApiTransferItem {
   at?: string;
 }
 
+interface ApiMatchMetadata {
+  semantic_score: number;
+  distance_km?: number | null;
+  hours_apart: number;
+  geo_match_mode?: string | null;
+}
+
+interface ApiGrievanceEvent {
+  id: number;
+  grievance_id: number;
+  root_incident_id?: string | null;
+  event_type: string;
+  actor: string;
+  previous_status?: string | null;
+  new_status?: string | null;
+  similarity_score?: number | null;
+  distance_km?: number | null;
+  hours_apart?: number | null;
+  message: string;
+  metadata?: Record<string, unknown> | null;
+  created_at: string;
+}
+
 interface ApiGrievance {
   id: number | string;
+  grievance_id?: string | null;
   ticket_id?: string | null;
   description?: string | null;
   category?: string | null;
@@ -55,6 +82,7 @@ interface ApiGrievance {
   confidence?: number | string | null;
   action_plan?: string | null;
   work_order_id?: string | null;
+  incident_work_order_id?: string | null;
   sla_eta?: string | null;
   transferred_at?: string | null;
   sla_due_at?: string | null;
@@ -62,11 +90,16 @@ interface ApiGrievance {
   checklist?: ApiChecklistItem[] | null;
   solved_by_local_body?: boolean | null;
   resolution_note?: string | null;
-  root_incident_id?: number | null;
+  root_incident_id?: string | number | null;
+  root_incident_numeric_id?: number | null;
   incident_root_grievance_id?: number | null;
   incident_member_count?: number | null;
+  is_grouped?: boolean | null;
+  linked_reports_count?: number | null;
+  match_metadata?: ApiMatchMetadata | null;
   duplicate_score?: number | null;
   duplicate_factors?: string[] | null;
+  events?: ApiGrievanceEvent[] | null;
   ground_truth_case_id?: string | null;
   precedent_count?: number | null;
   precedent_matches?: {
@@ -110,6 +143,51 @@ interface ApiAuthority {
   equipment_status?: string | null;
   is_apex?: boolean;
   active?: boolean;
+}
+
+interface ApiRootIncidentDetail {
+  root_incident_id: string;
+  numeric_id: number;
+  root_grievance_id: number;
+  root_ticket_id: string;
+  status: string;
+  linked_reports_count: number;
+  category?: string | null;
+  ward?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  created_at: string;
+  updated_at: string;
+  work_order: {
+    work_order_id?: string | null;
+    authority_id?: string | null;
+    authority_name?: string | null;
+    sla_eta?: string | null;
+    status: string;
+  };
+  linked_grievances: {
+    id: number;
+    grievance_id: string;
+    ticket_id: string;
+    title?: string | null;
+    description: string;
+    category?: string | null;
+    priority?: string | null;
+    status: string;
+    ward?: string | null;
+    region?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    assigned_authority_id?: string | null;
+    assigned_authority_name?: string | null;
+    is_root: boolean;
+    semantic_score?: number | null;
+    distance_km?: number | null;
+    hours_apart?: number | null;
+    geo_match_mode?: string | null;
+    matched_factors?: string[] | null;
+    created_at: string;
+  }[];
 }
 
 const FALLBACK_LATITUDE = 19.1692;
@@ -156,9 +234,46 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     completed: Boolean(item.completed),
     completedAt: item.completed_at || undefined,
   }));
+  const normalizedIncidentId =
+    typeof value.root_incident_id === "string" && value.root_incident_id.trim()
+      ? value.root_incident_id.trim()
+      : typeof value.root_incident_id === "number"
+      ? `INC-${String(value.root_incident_id).padStart(4, "0")}`
+      : typeof value.root_incident_numeric_id === "number"
+      ? `INC-${String(value.root_incident_numeric_id).padStart(4, "0")}`
+      : undefined;
+  const linkedCount = Number(value.linked_reports_count ?? value.incident_member_count ?? 1);
+  const matchMetadata: MatchMetadata | undefined = value.match_metadata
+    ? {
+        semanticScore: Number(value.match_metadata.semantic_score ?? 0),
+        distanceKm:
+          value.match_metadata.distance_km === null || value.match_metadata.distance_km === undefined
+            ? null
+            : Number(value.match_metadata.distance_km),
+        hoursApart: Number(value.match_metadata.hours_apart ?? 0),
+        geoMatchMode: value.match_metadata.geo_match_mode || undefined,
+      }
+    : undefined;
+  const events: GrievanceEventItem[] = (value.events || []).map((ev) => ({
+    id: Number(ev.id),
+    grievanceId: Number(ev.grievance_id),
+    rootIncidentId: ev.root_incident_id || undefined,
+    eventType: ev.event_type,
+    actor: ev.actor,
+    previousStatus: ev.previous_status || undefined,
+    newStatus: ev.new_status || undefined,
+    similarityScore: ev.similarity_score ?? null,
+    distanceKm: ev.distance_km ?? null,
+    hoursApart: ev.hours_apart ?? null,
+    message: ev.message,
+    metadata: ev.metadata || undefined,
+    createdAt: ev.created_at,
+  }));
+  const ticketId = value.grievance_id || value.ticket_id || `GRV-${String(numericId).padStart(6, "0")}`;
 
   return {
-    id: value.ticket_id || `GRV-${String(numericId).padStart(6, "0")}`,
+    id: ticketId,
+    grievanceId: ticketId,
     numericId,
     title: value.title || value.description || "Grievance",
     description: value.description || "",
@@ -182,6 +297,7 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     confidence: Number(value.confidence ?? 0),
     actionPlan: value.action_plan || "District Authority review is required.",
     workOrderId: value.work_order_id || undefined,
+    incidentWorkOrderId: value.incident_work_order_id || value.work_order_id || undefined,
     slaEta: value.sla_eta || "Pending review",
     createdAt: value.created_at || new Date().toISOString(),
     transferredAt: value.transferred_at || undefined,
@@ -190,11 +306,16 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     checklist,
     solvedByLocalBody: Boolean(value.solved_by_local_body),
     resolutionNote: value.resolution_note || undefined,
-    rootIncidentId: value.root_incident_id ?? undefined,
+    rootIncidentId: normalizedIncidentId,
+    rootIncidentNumericId: value.root_incident_numeric_id ?? (typeof value.root_incident_id === "number" ? value.root_incident_id : undefined),
     incidentRootGrievanceId: value.incident_root_grievance_id ?? undefined,
-    incidentMemberCount: value.incident_member_count ?? undefined,
-    duplicateScore: value.duplicate_score ?? undefined,
+    incidentMemberCount: linkedCount,
+    isGrouped: Boolean(value.is_grouped ?? (linkedCount > 1 || typeof value.duplicate_score === "number")),
+    linkedReportsCount: linkedCount,
+    matchMetadata,
+    duplicateScore: value.duplicate_score ?? matchMetadata?.semanticScore ?? undefined,
     duplicateFactors: value.duplicate_factors || undefined,
+    events,
     groundTruthCaseId: value.ground_truth_case_id || undefined,
     precedentCount: value.precedent_count ?? undefined,
     precedentMatches: value.precedent_matches || undefined,
@@ -334,4 +455,73 @@ export async function reopenGrievance(numericId: number): Promise<SimulatedGriev
 export function replaceCachedGrievance(updated: SimulatedGrievance): SimulatedGrievance[] {
   const next = getCachedGrievancesWithout(updated.id);
   return saveGrievances([updated, ...next]);
+}
+
+function mapIncidentDetailFromApi(raw: ApiRootIncidentDetail): RootIncidentDetail {
+  return {
+    rootIncidentId: raw.root_incident_id,
+    numericId: raw.numeric_id,
+    rootGrievanceId: raw.root_grievance_id,
+    rootTicketId: raw.root_ticket_id,
+    status: raw.status,
+    linkedReportsCount: raw.linked_reports_count,
+    category: raw.category || undefined,
+    ward: raw.ward || undefined,
+    latitude: raw.latitude ?? null,
+    longitude: raw.longitude ?? null,
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+    workOrder: {
+      workOrderId: raw.work_order?.work_order_id || undefined,
+      authorityId: raw.work_order?.authority_id || undefined,
+      authorityName: raw.work_order?.authority_name || undefined,
+      slaEta: raw.work_order?.sla_eta || undefined,
+      status: raw.work_order?.status || raw.status,
+    },
+    linkedGrievances: (raw.linked_grievances || []).map((item) => ({
+      id: item.id,
+      grievanceId: item.grievance_id,
+      ticketId: item.ticket_id,
+      title: item.title || undefined,
+      description: item.description,
+      category: item.category || undefined,
+      priority: item.priority || undefined,
+      status: item.status,
+      ward: item.ward || undefined,
+      region: item.region || undefined,
+      latitude: item.latitude ?? null,
+      longitude: item.longitude ?? null,
+      assignedAuthorityId: item.assigned_authority_id || undefined,
+      assignedAuthorityName: item.assigned_authority_name || undefined,
+      isRoot: Boolean(item.is_root),
+      semanticScore: item.semantic_score ?? null,
+      distanceKm: item.distance_km ?? null,
+      hoursApart: item.hours_apart ?? null,
+      geoMatchMode: item.geo_match_mode || undefined,
+      matchedFactors: item.matched_factors || [],
+      createdAt: item.created_at,
+    })),
+  };
+}
+
+export async function fetchIncidentDetail(rootIncidentId: string): Promise<RootIncidentDetail> {
+  const { data } = await api.get<ApiRootIncidentDetail>(
+    `/incidents/${encodeURIComponent(rootIncidentId)}`
+  );
+  return mapIncidentDetailFromApi(data);
+}
+
+export async function updateIncidentStatus(
+  rootIncidentId: string,
+  status: string,
+  resolutionNote?: string
+): Promise<RootIncidentDetail> {
+  const { data } = await api.patch<ApiRootIncidentDetail>(
+    `/incidents/${encodeURIComponent(rootIncidentId)}/status`,
+    {
+      status,
+      resolution_note: resolutionNote,
+    }
+  );
+  return mapIncidentDetailFromApi(data);
 }

@@ -333,6 +333,16 @@ export default function CitizenDashboardWorkspace() {
 
                           <p className="title-2 text-[#18181B] line-clamp-1">{g.title}</p>
 
+                          {(g.isGrouped || (g.linkedReportsCount ?? g.incidentMemberCount ?? 1) > 1) &&
+                            g.rootIncidentId && (
+                              <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-medium text-[#1D4ED8]">
+                                <span className="font-mono font-bold">{g.rootIncidentId}</span>
+                                <span>
+                                  ({g.linkedReportsCount ?? g.incidentMemberCount ?? 2} reports in area)
+                                </span>
+                              </div>
+                            )}
+
                           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 body-6 text-[#52525B]">
                             <span className="inline-flex items-center gap-1.5">
                               <MapPin size={14} weight="regular" className="text-[#1D4ED8]" />
@@ -410,17 +420,34 @@ export default function CitizenDashboardWorkspace() {
                     </div>
 
                     <p className="body-3 text-[#52525B]">{selectedGrievance.description}</p>
-                    {selectedGrievance.incidentRootGrievanceId &&
-                      selectedGrievance.incidentRootGrievanceId !== selectedGrievance.numericId && (
-                        <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-xs font-semibold text-[#92400E]">
-                          Linked to Root Incident GRV-
-                          {String(selectedGrievance.incidentRootGrievanceId).padStart(6, "0")}
-                          {typeof selectedGrievance.duplicateScore === "number"
-                            ? ` (${Math.round(selectedGrievance.duplicateScore * 100)}% match)`
-                            : ""}
-                          . Your report stays independently tracked.
+                    {(selectedGrievance.isGrouped ||
+                      (selectedGrievance.linkedReportsCount ?? selectedGrievance.incidentMemberCount ?? 1) > 1 ||
+                      (selectedGrievance.incidentRootGrievanceId &&
+                        selectedGrievance.incidentRootGrievanceId !== selectedGrievance.numericId)) && (
+                      <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-medium text-[#1D4ED8] space-y-1">
+                        <div>
+                          Linked to Active Incident{" "}
+                          <span className="font-mono font-bold">
+                            {selectedGrievance.rootIncidentId ||
+                              `GRV-${String(selectedGrievance.incidentRootGrievanceId).padStart(6, "0")}`}
+                          </span>{" "}
+                          (
+                          {selectedGrievance.linkedReportsCount ??
+                            selectedGrievance.incidentMemberCount ??
+                            2}{" "}
+                          reports in your area — you will receive all updates individually).
                         </div>
-                      )}
+                        {selectedGrievance.matchMetadata && (
+                          <div className="font-mono text-[11px] text-[#1E40AF]">
+                            Semantic match: {Math.round(selectedGrievance.matchMetadata.semanticScore * 100)}%
+                            {selectedGrievance.matchMetadata.distanceKm !== null
+                              ? ` · Distance: ${selectedGrievance.matchMetadata.distanceKm.toFixed(2)} km`
+                              : " · Ward-level proximity"}
+                            {` · ${selectedGrievance.matchMetadata.hoursApart.toFixed(1)}h apart`}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] p-4 space-y-2.5 body-6">
                       <div className="flex items-center justify-between gap-2">
@@ -475,6 +502,37 @@ export default function CitizenDashboardWorkspace() {
                             <div className="caption-5 text-[#52525B] mt-0.5">{tr.note}</div>
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {selectedGrievance.events && selectedGrievance.events.length > 0 && (
+                      <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="title-4 text-[#18181B]">
+                            Individual Updates & Notifications
+                          </span>
+                          <span className="font-mono caption-4 text-[#52525B]">
+                            {selectedGrievance.events.length} logged
+                          </span>
+                        </div>
+                        <ul className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                          {[...selectedGrievance.events].reverse().map((ev) => (
+                            <li
+                              key={ev.id}
+                              className="rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs space-y-0.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-[#1D4ED8]">
+                                  {ev.eventType.replaceAll("_", " ")}
+                                </span>
+                                <time className="font-mono text-[10px] text-[#71717A]">
+                                  {new Date(ev.createdAt).toLocaleString()}
+                                </time>
+                              </div>
+                              <p className="text-[#18181B] leading-snug">{ev.message}</p>
+                            </li>
+                          ))}
+                        </ul>
                       </div>
                     )}
 

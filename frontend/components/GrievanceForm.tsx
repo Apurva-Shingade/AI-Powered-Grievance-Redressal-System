@@ -669,14 +669,29 @@ export default function GrievanceForm({
                     </span>
                     . Open <strong>Officer Command</strong> to inspect coordinates or transfer Rank #1 escalations.
                   </p>
-                  {submittedGrievance.incidentRootGrievanceId &&
-                    submittedGrievance.incidentRootGrievanceId !== submittedGrievance.numericId && (
-                      <p className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-semibold text-[#92400E]">
-                        Linked to active Root Incident ticket GRV-
-                        {String(submittedGrievance.incidentRootGrievanceId).padStart(6, "0")} (
-                        {Math.round((submittedGrievance.duplicateScore || 0) * 100)}% multi-factor match).
-                        Your ticket remains independently tracked in your ledger.
-                      </p>
+                  {(submittedGrievance.isGrouped ||
+                    (submittedGrievance.incidentRootGrievanceId &&
+                      submittedGrievance.incidentRootGrievanceId !== submittedGrievance.numericId)) && (
+                      <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-semibold text-[#1D4ED8] space-y-1">
+                        <p>
+                          Linked to Active Incident{" "}
+                          <span className="font-mono font-bold">
+                            {submittedGrievance.rootIncidentId ||
+                              `GRV-${String(submittedGrievance.incidentRootGrievanceId).padStart(6, "0")}`}
+                          </span>{" "}
+                          ({submittedGrievance.linkedReportsCount ?? submittedGrievance.incidentMemberCount ?? 2}{" "}
+                          reports in your area — you will receive all updates individually).
+                        </p>
+                        {submittedGrievance.matchMetadata && (
+                          <p className="font-mono text-[11px] text-[#1E40AF]">
+                            Similarity: {Math.round(submittedGrievance.matchMetadata.semanticScore * 100)}%
+                            {submittedGrievance.matchMetadata.distanceKm !== null
+                              ? ` · ${submittedGrievance.matchMetadata.distanceKm.toFixed(2)} km apart`
+                              : " · Ward-level proximity"}
+                            {` · ${submittedGrievance.matchMetadata.hoursApart.toFixed(1)}h apart`}
+                          </p>
+                        )}
+                      </div>
                     )}
                 </div>
 

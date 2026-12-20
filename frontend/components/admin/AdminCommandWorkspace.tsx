@@ -12,9 +12,12 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Crown,
   Edit3,
+  GitMerge,
   Layers,
   Map as MapIcon,
   MapPin,
@@ -37,6 +40,8 @@ import AdminProvisioningPanel from "@/components/admin/AdminProvisioningPanel";
 import OfficerAuditPanel from "@/components/admin/OfficerAuditPanel";
 import PolicyReadinessPanel from "@/components/admin/PolicyReadinessPanel";
 import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
+import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
 import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap";
@@ -111,6 +116,9 @@ export default function AdminCommandWorkspace({
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedSearch = useDebounce(searchQuery, 250);
   const [queuePage, setQueuePage] = useState(0);
+  const [groupByIncident, setGroupByIncident] = useState(true);
+  const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
+  const [inspectedIncidentId, setInspectedIncidentId] = useState<string | null>(null);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
   const [workflowError, setWorkflowError] = useState("");
@@ -231,6 +239,7 @@ export default function AdminCommandWorkspace({
       if (!q) return true;
       return (
         g.id.toLowerCase().includes(q) ||
+        (g.rootIncidentId || "").toLowerCase().includes(q) ||
         g.title.toLowerCase().includes(q) ||
         g.ward.toLowerCase().includes(q) ||
         g.pinCode.toLowerCase().includes(q) ||
@@ -240,15 +249,68 @@ export default function AdminCommandWorkspace({
     });
   }, [scopedGrievances, tierFilter, debouncedSearch]);
 
-  const queuePageCount = Math.max(1, Math.ceil(filteredGrievances.length / QUEUE_PAGE_SIZE));
+  const queueEntries = useMemo(() => {
+    if (!groupByIncident) {
+      return filteredGrievances.map((g) => ({
+        key: g.id,
+        representative: g,
+        members: [g],
+        rootIncidentId: g.rootIncidentId,
+        totalLinkedCount: Math.max(g.linkedReportsCount ?? g.incidentMemberCount ?? 1, 1),
+        workOrderId: g.incidentWorkOrderId || g.workOrderId,
+      }));
+    }
+
+    const scopedByKey = new Map<string, SimulatedGrievance[]>();
+    scopedGrievances.forEach((item) => {
+      const key = item.rootIncidentId || item.id;
+      const list = scopedByKey.get(key) ?? [];
+      list.push(item);
+      scopedByKey.set(key, list);
+    });
+
+    const seenKeys = new Set<string>();
+    const entries: {
+      key: string;
+      representative: SimulatedGrievance;
+      members: SimulatedGrievance[];
+      rootIncidentId?: string;
+      totalLinkedCount: number;
+      workOrderId?: string;
+    }[] = [];
+
+    filteredGrievances.forEach((item) => {
+      const key = item.rootIncidentId || item.id;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      const members = scopedByKey.get(key) ?? [item];
+      const representative =
+        members.find((m) => m.numericId === m.incidentRootGrievanceId) ?? members[0];
+      const totalLinkedCount = Math.max(
+        representative.linkedReportsCount ?? representative.incidentMemberCount ?? 1,
+        members.length
+      );
+      entries.push({
+        key,
+        representative,
+        members,
+        rootIncidentId: representative.rootIncidentId,
+        totalLinkedCount,
+        workOrderId: representative.incidentWorkOrderId || representative.workOrderId,
+      });
+    });
+    return entries;
+  }, [filteredGrievances, groupByIncident, scopedGrievances]);
+
+  const queuePageCount = Math.max(1, Math.ceil(queueEntries.length / QUEUE_PAGE_SIZE));
   const safeQueuePage = Math.min(queuePage, queuePageCount - 1);
-  const pagedGrievances = useMemo(
+  const pagedEntries = useMemo(
     () =>
-      filteredGrievances.slice(
+      queueEntries.slice(
         safeQueuePage * QUEUE_PAGE_SIZE,
         (safeQueuePage + 1) * QUEUE_PAGE_SIZE
       ),
-    [filteredGrievances, safeQueuePage]
+    [queueEntries, safeQueuePage]
   );
 
   const handleTransferTicket = async (grievanceId: string, targetAuthId: string) => {
@@ -264,6 +326,9 @@ export default function AdminCommandWorkspace({
         `Transferred by ${session?.bodyName || "authority officer"} for specialist handling.`
       );
       replaceCachedGrievance(updated);
+      if ((updated.linkedReportsCount ?? 1) > 1) {
+        await fetchAdminGrievances();
+      }
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not transfer this grievance."));
     } finally {
@@ -290,6 +355,9 @@ export default function AdminCommandWorkspace({
     try {
       const updated = await sendAdminStatusUpdate(grievance, nextStatus, resolutionNote);
       replaceCachedGrievance(updated);
+      if ((updated.linkedReportsCount ?? 1) > 1) {
+        await fetchAdminGrievances();
+      }
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not update grievance status."));
     } finally {
@@ -678,34 +746,75 @@ export default function AdminCommandWorkspace({
               ))}
             </div>
 
-            <div className="relative w-full lg:w-76">
-              <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#52525B]" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setQueuePage(0);
-                }}
-                placeholder="Search ID, ward, PIN, category..."
-                className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
-              />
+            <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between lg:justify-end">
+              <div className="inline-flex items-center gap-1 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupByIncident(true);
+                    setQueuePage(0);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-sm text-xs font-semibold cursor-pointer ${
+                    groupByIncident
+                      ? "bg-[#1D4ED8] text-white"
+                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                  }`}
+                >
+                  Grouped Incidents
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupByIncident(false);
+                    setQueuePage(0);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-sm text-xs font-semibold cursor-pointer ${
+                    !groupByIncident
+                      ? "bg-[#1D4ED8] text-white"
+                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                  }`}
+                >
+                  All Tickets ({filteredGrievances.length})
+                </button>
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#52525B]" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setQueuePage(0);
+                  }}
+                  placeholder="Search INC/GRV ID, ward, PIN..."
+                  className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 
           <div className="space-y-3">
-            {pagedGrievances.map((g) => {
+            {pagedEntries.map((entry) => {
+              const g = entry.representative;
               const checklist = getChecklistForGrievance(g);
               const doneCount = checklist.filter((c) => c.completed).length;
+              const isClusterExpanded = Boolean(expandedClusters[entry.key]);
 
               return (
                 <div
-                  key={g.id}
+                  key={entry.key}
                   className="rounded-lg bg-white border border-[#E4E4E7] p-5 hover:border-[#D4D4D8] transition-colors shadow-xs space-y-3"
                 >
                   <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        {entry.rootIncidentId && (
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-md border border-[#E4E4E7] bg-[#F4F4F5] text-[#18181B]">
+                            <GitMerge size={12} className="text-[#1D4ED8]" />
+                            {entry.rootIncidentId}
+                          </span>
+                        )}
                         <span className="font-mono text-sm font-extrabold text-[#18181B]">
                           {g.id}
                         </span>
@@ -735,15 +844,27 @@ export default function AdminCommandWorkspace({
                             {doneCount}/{checklist.length} Checked
                           </span>
                         )}
-                        {g.incidentRootGrievanceId && g.incidentRootGrievanceId !== g.numericId ? (
+                        {entry.totalLinkedCount > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              entry.rootIncidentId && setInspectedIncidentId(entry.rootIncidentId)
+                            }
+                            className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] cursor-pointer transition-colors"
+                          >
+                            <Layers size={12} />
+                            {entry.totalLinkedCount} Reports Linked
+                          </button>
+                        ) : g.incidentRootGrievanceId && g.incidentRootGrievanceId !== g.numericId ? (
                           <span className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">
-                            Linked to GRV-{String(g.incidentRootGrievanceId).padStart(6, "0")}
-                          </span>
-                        ) : (g.incidentMemberCount ?? 1) > 1 ? (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]">
-                            Root Incident · {g.incidentMemberCount} reports
+                            Linked to {entry.rootIncidentId || `GRV-${String(g.incidentRootGrievanceId).padStart(6, "0")}`}
                           </span>
                         ) : null}
+                        {entry.workOrderId && (
+                          <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]">
+                            {entry.workOrderId}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="text-base sm:text-lg font-bold text-[#18181B]">{g.title}</h3>
@@ -878,6 +999,75 @@ export default function AdminCommandWorkspace({
                     </div>
                   </div>
 
+                  {entry.totalLinkedCount > 1 && entry.rootIncidentId && (
+                    <Collapsible
+                      open={isClusterExpanded}
+                      onOpenChange={(open) =>
+                        setExpandedClusters((prev) => ({ ...prev, [entry.key]: open }))
+                      }
+                      className="rounded-md border border-[#BFDBFE] bg-[#F8FAFC] p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <CollapsibleTrigger className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer">
+                          {isClusterExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                          <span>
+                            {isClusterExpanded ? "Hide" : "Expand"} linked citizen tickets ({entry.members.length} visible · {entry.totalLinkedCount} total)
+                          </span>
+                        </CollapsibleTrigger>
+                        <button
+                          type="button"
+                          onClick={() => setInspectedIncidentId(entry.rootIncidentId || null)}
+                          className="h-7 px-2.5 rounded border border-[#BFDBFE] bg-white hover:bg-[#EFF6FF] text-xs font-bold text-[#1D4ED8] cursor-pointer"
+                        >
+                          Open Cluster Drawer & Fan-Out
+                        </button>
+                      </div>
+                      <CollapsibleContent className="mt-2.5 space-y-1.5">
+                        {entry.members.map((member) => (
+                          <div
+                            key={member.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E4E4E7] bg-white px-3 py-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="font-mono font-bold text-[#18181B]">
+                                {member.id}
+                              </span>
+                              <span className="font-mono text-[11px] text-[#52525B]">
+                                {member.numericId === member.incidentRootGrievanceId
+                                  ? "Root Report"
+                                  : typeof member.matchMetadata?.semanticScore === "number"
+                                  ? `${Math.round(member.matchMetadata.semanticScore * 100)}% match`
+                                  : typeof member.duplicateScore === "number"
+                                  ? `${Math.round(member.duplicateScore * 100)}% match`
+                                  : "Linked"}
+                              </span>
+                              {member.matchMetadata?.distanceKm !== undefined && (
+                                <span className="font-mono text-[11px] text-[#1D4ED8]">
+                                  {member.matchMetadata.distanceKm !== null
+                                    ? `${member.matchMetadata.distanceKm.toFixed(2)} km`
+                                    : "Ward match"}
+                                </span>
+                              )}
+                              <span className="text-[#52525B] truncate max-w-sm">
+                                {member.description}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInspectedId(member.id);
+                                setResolutionNoteDraft(member.resolutionNote ?? "");
+                              }}
+                              className="font-semibold text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
+                            >
+                              Inspect ({member.status})
+                            </button>
+                          </div>
+                        ))}
+                      </CollapsibleContent>
+                    </Collapsible>
+                  )}
+
                   {/* Full Dates & Status Strip */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#F4F4F5] text-xs">
                     <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
@@ -921,17 +1111,18 @@ export default function AdminCommandWorkspace({
               );
             })}
 
-            {filteredGrievances.length === 0 && (
+            {queueEntries.length === 0 && (
               <div className="rounded-lg border border-[#E4E4E7] bg-white p-10 text-center text-base text-[#52525B]">
                 No grievances assigned to this view right now.
               </div>
             )}
-            {filteredGrievances.length > QUEUE_PAGE_SIZE && (
+            {queueEntries.length > QUEUE_PAGE_SIZE && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4E4E7] bg-white px-4 py-3 text-xs font-mono text-[#52525B]">
                 <span>
                   Showing {safeQueuePage * QUEUE_PAGE_SIZE + 1}–
-                  {Math.min((safeQueuePage + 1) * QUEUE_PAGE_SIZE, filteredGrievances.length)} of{" "}
-                  {filteredGrievances.length} grievances (Page {safeQueuePage + 1}/{queuePageCount})
+                  {Math.min((safeQueuePage + 1) * QUEUE_PAGE_SIZE, queueEntries.length)} of{" "}
+                  {queueEntries.length} {groupByIncident ? "incidents" : "grievances"} (Page{" "}
+                  {safeQueuePage + 1}/{queuePageCount})
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -1393,16 +1584,34 @@ export default function AdminCommandWorkspace({
                 <p className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 text-[15px] text-[#18181B] leading-relaxed">
                   {inspected.description}
                 </p>
-                {inspected.incidentRootGrievanceId && inspected.incidentRootGrievanceId !== inspected.numericId ? (
-                  <p className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-semibold text-[#92400E]">
-                    Linked duplicate report · root ticket GRV-{String(inspected.incidentRootGrievanceId).padStart(6, "0")} · match {Math.round((inspected.duplicateScore || 0) * 100)}%
-                    {inspected.duplicateFactors?.length ? ` (${inspected.duplicateFactors.join(", ")})` : ""}
-                  </p>
-                ) : (inspected.incidentMemberCount ?? 1) > 1 ? (
-                  <p className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1D4ED8]">
-                    Root Incident Cluster · {inspected.incidentMemberCount} linked citizen reports share this incident
-                  </p>
-                ) : null}
+                {(inspected.isGrouped ||
+                  (inspected.linkedReportsCount ?? inspected.incidentMemberCount ?? 1) > 1) &&
+                  inspected.rootIncidentId && (
+                    <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-semibold text-[#1D4ED8] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Incident Cluster <span className="font-mono">{inspected.rootIncidentId}</span>{" "}
+                        · {inspected.linkedReportsCount ?? inspected.incidentMemberCount ?? 2}{" "}
+                        reports linked
+                        {inspected.matchMetadata
+                          ? ` (${Math.round(inspected.matchMetadata.semanticScore * 100)}% match${
+                              inspected.matchMetadata.distanceKm !== null
+                                ? `, ${inspected.matchMetadata.distanceKm.toFixed(2)} km`
+                                : ", ward fallback"
+                            })`
+                          : ""}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedId(null);
+                          setInspectedIncidentId(inspected.rootIncidentId || null);
+                        }}
+                        className="font-bold underline cursor-pointer"
+                      >
+                        Inspect All Linked Reports
+                      </button>
+                    </div>
+                  )}
                 {inspected.groundTruthCaseId && (
                   <p className="text-xs font-semibold text-[#047857]">Master CSV ground truth: {inspected.groundTruthCaseId}</p>
                 )}
@@ -1713,6 +1922,17 @@ export default function AdminCommandWorkspace({
           </div>
         </div>
       )}
+
+      <IncidentClusterDrawer
+        rootIncidentId={inspectedIncidentId}
+        onClose={() => setInspectedIncidentId(null)}
+        onInspectTicket={(ticketId) => {
+          const match = grievances.find((item) => item.id === ticketId);
+          setInspectedId(ticketId);
+          setResolutionNoteDraft(match?.resolutionNote ?? "");
+        }}
+        onClusterUpdated={fetchAdminGrievances}
+      />
     </div>
   );
 }

@@ -49,8 +49,81 @@ export interface TransferRecord {
   at: string;
 }
 
+export interface MatchMetadata {
+  semanticScore: number;
+  distanceKm: number | null;
+  hoursApart: number;
+  geoMatchMode?: string;
+}
+
+export interface GrievanceEventItem {
+  id: number;
+  grievanceId: number;
+  rootIncidentId?: string;
+  eventType: string;
+  actor: string;
+  previousStatus?: string;
+  newStatus?: string;
+  similarityScore?: number | null;
+  distanceKm?: number | null;
+  hoursApart?: number | null;
+  message: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface IncidentWorkOrderSummary {
+  workOrderId?: string;
+  authorityId?: string;
+  authorityName?: string;
+  slaEta?: string;
+  status: string;
+}
+
+export interface IncidentLinkedGrievanceItem {
+  id: number;
+  grievanceId: string;
+  ticketId: string;
+  title?: string;
+  description: string;
+  category?: string;
+  priority?: string;
+  status: string;
+  ward?: string;
+  region?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  assignedAuthorityId?: string;
+  assignedAuthorityName?: string;
+  isRoot: boolean;
+  semanticScore?: number | null;
+  distanceKm?: number | null;
+  hoursApart?: number | null;
+  geoMatchMode?: string;
+  matchedFactors: string[];
+  createdAt: string;
+}
+
+export interface RootIncidentDetail {
+  rootIncidentId: string;
+  numericId: number;
+  rootGrievanceId: number;
+  rootTicketId: string;
+  status: string;
+  linkedReportsCount: number;
+  category?: string;
+  ward?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  workOrder: IncidentWorkOrderSummary;
+  linkedGrievances: IncidentLinkedGrievanceItem[];
+}
+
 export interface SimulatedGrievance {
   id: string;
+  grievanceId?: string;
   numericId: number;
   title: string;
   description: string;
@@ -74,6 +147,7 @@ export interface SimulatedGrievance {
   confidence: number;
   actionPlan: string;
   workOrderId?: string;
+  incidentWorkOrderId?: string;
   slaEta: string;
   createdAt: string;
   transferredAt?: string;
@@ -82,11 +156,16 @@ export interface SimulatedGrievance {
   checklist?: ChecklistItem[];
   solvedByLocalBody?: boolean;
   resolutionNote?: string;
-  rootIncidentId?: number;
+  rootIncidentId?: string;
+  rootIncidentNumericId?: number;
   incidentRootGrievanceId?: number;
   incidentMemberCount?: number;
+  isGrouped?: boolean;
+  linkedReportsCount?: number;
+  matchMetadata?: MatchMetadata;
   duplicateScore?: number;
   duplicateFactors?: string[];
+  events?: GrievanceEventItem[];
   groundTruthCaseId?: string;
   precedentCount?: number;
   precedentMatches?: {

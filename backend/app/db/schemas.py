@@ -76,8 +76,32 @@ class IntakeDraftResponse(BaseModel):
     turn_count: int = 0
 
 
+class MatchMetadataResponse(BaseModel):
+    semantic_score: float
+    distance_km: Optional[float] = None
+    hours_apart: float
+    geo_match_mode: Optional[str] = None
+
+
+class GrievanceEventResponse(BaseModel):
+    id: int
+    grievance_id: int
+    root_incident_id: Optional[str] = None
+    event_type: str
+    actor: str
+    previous_status: Optional[str] = None
+    new_status: Optional[str] = None
+    similarity_score: Optional[float] = None
+    distance_km: Optional[float] = None
+    hours_apart: Optional[float] = None
+    message: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
 class GrievanceResponse(BaseModel):
     id: int
+    grievance_id: Optional[str] = None
     ticket_id: Optional[str] = None
     description: str
     category: Optional[str] = None
@@ -104,6 +128,7 @@ class GrievanceResponse(BaseModel):
     confidence: Optional[float] = None
     action_plan: Optional[str] = None
     work_order_id: Optional[str] = None
+    incident_work_order_id: Optional[str] = None
     sla_eta: Optional[str] = None
     transferred_at: Optional[datetime] = None
     sla_due_at: Optional[datetime] = None
@@ -111,11 +136,16 @@ class GrievanceResponse(BaseModel):
     checklist: list[dict] = Field(default_factory=list)
     solved_by_local_body: bool = False
     resolution_note: Optional[str] = None
-    root_incident_id: Optional[int] = None
+    root_incident_id: Optional[str] = None
+    root_incident_numeric_id: Optional[int] = None
     incident_root_grievance_id: Optional[int] = None
     incident_member_count: int = 1
+    is_grouped: bool = False
+    linked_reports_count: int = 1
+    match_metadata: Optional[MatchMetadataResponse] = None
     duplicate_score: Optional[float] = None
     duplicate_factors: list[str] = Field(default_factory=list)
+    events: list[GrievanceEventResponse] = Field(default_factory=list)
     ground_truth_case_id: Optional[str] = None
     precedent_count: int = 0
     precedent_matches: list[dict[str, Any]] = Field(default_factory=list)
@@ -123,6 +153,60 @@ class GrievanceResponse(BaseModel):
     langfuse_trace_url: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class IncidentWorkOrderResponse(BaseModel):
+    work_order_id: Optional[str] = None
+    authority_id: Optional[str] = None
+    authority_name: Optional[str] = None
+    sla_eta: Optional[str] = None
+    status: str
+
+
+class IncidentLinkedGrievanceResponse(BaseModel):
+    id: int
+    grievance_id: str
+    ticket_id: str
+    title: Optional[str] = None
+    description: str
+    category: Optional[str] = None
+    priority: Optional[str] = None
+    status: str
+    ward: Optional[str] = None
+    region: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    assigned_authority_id: Optional[str] = None
+    assigned_authority_name: Optional[str] = None
+    is_root: bool = False
+    semantic_score: Optional[float] = None
+    distance_km: Optional[float] = None
+    hours_apart: Optional[float] = None
+    geo_match_mode: Optional[str] = None
+    matched_factors: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class RootIncidentResponse(BaseModel):
+    root_incident_id: str
+    numeric_id: int
+    root_grievance_id: int
+    root_ticket_id: str
+    status: str
+    linked_reports_count: int
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    created_at: datetime
+    updated_at: datetime
+    work_order: IncidentWorkOrderResponse
+    linked_grievances: list[IncidentLinkedGrievanceResponse] = Field(default_factory=list)
+
+
+class IncidentStatusUpdate(BaseModel):
+    status: str = Field(min_length=1, max_length=50)
+    resolution_note: Optional[str] = Field(default=None, max_length=2000)
 
 
 class StatusUpdate(BaseModel):

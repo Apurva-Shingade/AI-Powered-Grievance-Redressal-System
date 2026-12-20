@@ -11,6 +11,7 @@ from app.config import BACKEND_DIR
 
 _lock = threading.Lock()
 _collection = None
+_incident_collection = None
 _initialization_error: str | None = None
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)")
@@ -47,30 +48,121 @@ def text_cosine_similarity(left: str, right: str) -> float:
     return max(0.0, min(1.0, sum(x * y for x, y in zip(a, b))))
 
 
+def _get_or_create_collection(name: str):
+    global _initialization_error
+    try:
+        import chromadb
+
+        configured = os.getenv("CHROMA_PERSIST_PATH", "").strip()
+        path = Path(configured).expanduser() if configured else BACKEND_DIR / ".chroma"
+        path.mkdir(parents=True, exist_ok=True)
+        client = chromadb.PersistentClient(path=str(path))
+        collection = client.get_or_create_collection(
+            name=name,
+            metadata={"hnsw:space": "cosine"},
+            embedding_function=None,
+        )
+        _initialization_error = None
+        return collection
+    except Exception as exc:
+        _initialization_error = type(exc).__name__
+        return None
+
+
 def _get_collection():
-    global _collection, _initialization_error
+    global _collection
     if _collection is not None:
         return _collection
     with _lock:
         if _collection is not None:
             return _collection
-        try:
-            import chromadb
+        _collection = _get_or_create_collection("grievance_case_memory")
+        return _collection
 
-            configured = os.getenv("CHROMA_PERSIST_PATH", "").strip()
-            path = Path(configured).expanduser() if configured else BACKEND_DIR / ".chroma"
-            path.mkdir(parents=True, exist_ok=True)
-            client = chromadb.PersistentClient(path=str(path))
-            _collection = client.get_or_create_collection(
-                name="grievance_case_memory",
-                metadata={"hnsw:space": "cosine"},
-                embedding_function=None,
-            )
-            _initialization_error = None
-        except Exception as exc:
-            _initialization_error = type(exc).__name__
-            return None
-    return _collection
+
+def _get_incident_collection():
+    global _incident_collection
+    if _incident_collection is not None:
+        return _incident_collection
+    with _lock:
+        if _incident_collection is not None:
+            return _incident_collection
+        _incident_collection = _get_or_create_collection("root_incidents_memory")
+        return _incident_collection
+
+
+def index_incident(
+    *,
+    root_incident_id: int,
+    incident_code: str | None,
+    description: str,
+    category: str | None,
+    region: str | None,
+    ward: str | None,
+    status: str,
+) -> bool:
+    collection = _get_incident_collection()
+    if collection is None:
+        return False
+    document = sanitize_case_text(description)
+    metadata = {
+        "root_incident_id": int(root_incident_id),
+        "incident_code": (incident_code or f"INC-{int(root_incident_id):04d}")[:32],
+        "category": (category or "").casefold()[:100],
+        "region": (region or "").casefold()[:150],
+        "ward": (ward or "").casefold()[:180],
+        "status": (status or "OPEN")[:32],
+    }
+    try:
+        collection.upsert(
+            ids=[f"incident-{int(root_incident_id)}"],
+            documents=[document],
+            embeddings=[_embedding(document)],
+            metadatas=[metadata],
+        )
+        return True
+    except Exception:
+        return False
+
+
+def query_incident_similarities(
+    description: str,
+    incident_ids: list[int],
+) -> dict[int, float]:
+    """Query ChromaDB cosine similarity for a filtered set of active RootIncident IDs."""
+    if not incident_ids:
+        return {}
+    collection = _get_incident_collection()
+    if collection is None:
+        return {}
+    try:
+        total = int(collection.count())
+        if total == 0:
+            return {}
+        target_ids = [int(iid) for iid in incident_ids]
+        n_results = max(1, min(len(target_ids), total, 200))
+        result = collection.query(
+            query_embeddings=[_embedding(description)],
+            n_results=n_results,
+            where={"root_incident_id": {"$in": target_ids}},
+            include=["metadatas", "distances"],
+        )
+        ids = (result.get("ids") or [[]])[0]
+        metas = (result.get("metadatas") or [[]])[0]
+        distances = (result.get("distances") or [[]])[0]
+        scores: dict[int, float] = {}
+        for identifier, metadata, distance in zip(ids, metas, distances):
+            raw_id = (metadata or {}).get("root_incident_id")
+            if raw_id is None:
+                raw_id = str(identifier).rsplit("-", 1)[-1]
+            try:
+                iid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            scores[iid] = max(0.0, min(1.0, 1.0 - float(distance or 0.0)))
+        return scores
+    except Exception:
+        return {}
 
 
 def case_memory_status() -> dict[str, Any]:
@@ -245,5 +337,20 @@ def rebuild_case_index(db) -> int:
             region=grievance.region,
             ward=triage.ward if triage else None,
             status=grievance.status,
+        )
+    incidents = db.query(models.RootIncident).all()
+    for incident in incidents:
+        root_g = incident.root_grievance
+        if not root_g:
+            continue
+        triage = root_g.triage
+        index_incident(
+            root_incident_id=incident.id,
+            incident_code=incident.incident_code,
+            description=root_g.description,
+            category=incident.category or root_g.category,
+            region=root_g.region,
+            ward=incident.ward or (triage.ward if triage else None),
+            status=incident.status,
         )
     return indexed
