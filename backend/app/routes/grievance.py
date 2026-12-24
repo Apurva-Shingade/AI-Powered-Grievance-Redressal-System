@@ -40,6 +40,12 @@ STATUS_VALUES = {
     "Transferred",
     "In Progress",
     "Resolved",
+    "OPEN",
+    "ASSIGNED",
+    "HUMAN_REVIEW",
+    "IN_PROGRESS",
+    "RESOLVED",
+    "CLARIFICATION_NEEDED",
 }
 
 
@@ -111,6 +117,7 @@ def _grievance_query(db: Session):
     return db.query(models.Grievance).options(
         joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
         selectinload(models.Grievance.actions),
+        selectinload(models.Grievance.action_logs),
         selectinload(models.Grievance.events),
         selectinload(models.Grievance.checklist_items),
         selectinload(models.Grievance.incident_membership)
@@ -220,6 +227,8 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "title": triage.title if triage else None,
         "assigned_authority_id": triage.assigned_authority_id if triage else None,
         "assigned_authority_name": authority.name if authority else None,
+        "assigned_officer_name": triage.assigned_officer_name if triage else None,
+        "assigned_officer_role": triage.assigned_officer_role if triage else None,
         "assigned_rank": authority.rank if authority else None,
         "transfer_history": transfers,
         "ward": triage.ward if triage else None,
@@ -252,6 +261,7 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "ground_truth_case_id": policy_details.get("ground_truth_case_id"),
         "precedent_count": policy_details.get("precedent_count", 0),
         "precedent_matches": policy_details.get("precedent_matches", []),
+        "autonomous_actions_count": len(grievance.action_logs or []),
         "audit_url": f"/grievance/{grievance.id}/actions",
         "langfuse_trace_url": policy_details.get("langfuse_trace_url"),
     }
@@ -329,38 +339,6 @@ def submit_grievance(
         latitude=payload.latitude,
         longitude=payload.longitude,
     )
-    with observe_policy(
-        operation="grievance.policy_gate",
-        seed=payload.session_id or secrets.token_hex(20),
-        category=triage.get("category"),
-        tier=triage.get("tier"),
-    ) as telemetry:
-        triage, policy_result = run_policy_gate(
-            triage,
-            description=triage_description,
-            authorities=authorities,
-            language=payload.language,
-            session_id=payload.session_id or f"submit-{secrets.token_hex(24)}",
-            duplicate=bool(duplicate),
-            matched_factors=duplicate.get("factors") if duplicate else None,
-        )
-    authority_id = triage["suggestedAuthorityId"]
-    assigned = next((a for a in authorities if a["id"] == authority_id), None)
-    sla_hours = int((assigned or {}).get("sla_hours") or 24)
-
-    is_routine = triage["tier"] == "TYPE_2_AUTOMATED"
-    work_order_id = (
-        f"WO-{secrets.token_hex(3).upper()}"
-        if is_routine and not duplicate and policy_result.get("dispatch_allowed")
-        else None
-    )
-    status_value = "AI Auto-Dispatched" if work_order_id else ("Pending" if duplicate else triage["status"])
-    action_plan = triage["actionPlan"]
-    if work_order_id:
-        action_plan = f"Automated Work Order {work_order_id}: {action_plan}"
-    elif duplicate:
-        action_plan = "Linked to an existing root incident. The existing field dispatch is shared; this citizen report remains a separate tracked ticket."
-
     region = payload.ward or payload.region or triage["region"]
     latitude = payload.latitude
     longitude = payload.longitude
@@ -368,20 +346,19 @@ def submit_grievance(
         coordinates = get_location(region)
         latitude = latitude if latitude is not None else coordinates.get("lat")
         longitude = longitude if longitude is not None else coordinates.get("lng")
-    precedents = find_precedents(db, triage_description, limit=3)
-    if policy_result.get("ground_truth_resolution_note"):
-        precedents.insert(0, {
-            "category": triage["category"],
-            "similarity": policy_result.get("ground_truth_score", 0.0),
-            "resolution_note": sanitize_case_text(policy_result["ground_truth_resolution_note"])[:1200],
-        })
-        precedents = precedents[:3]
-    solution = generate_solution(
-        triage["title"],
-        payload.normalized_description or payload.description,
-        triage["category"],
-        precedents=precedents,
+
+    initial_authority_id = triage["suggestedAuthorityId"]
+    initial_assigned = next((a for a in authorities if a["id"] == initial_authority_id), None)
+    initial_sla_hours = int((initial_assigned or {}).get("sla_hours") or 24)
+    dup_work_order_id = (
+        (
+            duplicate["root_incident"].work_order_id
+            or (duplicate["grievance"].triage.work_order_id if duplicate["grievance"].triage else None)
+        )
+        if duplicate
+        else None
     )
+
     grievance = models.Grievance(
         description=payload.description,
         category=triage["category"],
@@ -389,8 +366,8 @@ def submit_grievance(
         region=region,
         latitude=str(latitude) if latitude is not None else None,
         longitude=str(longitude) if longitude is not None else None,
-        solution=solution,
-        status=status_value,
+        solution=None,
+        status=triage["status"],
         user_id=current_user.id,
     )
 
@@ -404,25 +381,96 @@ def submit_grievance(
             duplicate,
             actor=AI_ACTOR,
             ward=payload.ward,
-            work_order_id=work_order_id,
+            work_order_id=dup_work_order_id,
         )
         grievance.triage = models.GrievanceTriage(
             tier=triage["tier"],
             tier_label=triage["tierLabel"],
             title=triage["title"] or payload.description[:74],
-            assigned_authority_id=authority_id,
+            assigned_authority_id=initial_authority_id,
             confidence=triage["confidence"],
             ai_reasoning=triage["aiReasoning"],
-            action_plan=action_plan,
-            work_order_id=work_order_id,
+            action_plan=triage["actionPlan"],
+            work_order_id=None,
             sla_eta=triage["slaEta"],
             source=payload.source,
             language=payload.language,
             ward=payload.ward,
             landmark=payload.landmark,
             pin_code=payload.pin_code,
-            sla_due_at=datetime.utcnow() + timedelta(hours=sla_hours),
+            sla_due_at=datetime.utcnow() + timedelta(hours=initial_sla_hours),
         )
+        db.flush()
+
+        with observe_policy(
+            operation="grievance.policy_gate",
+            seed=payload.session_id or secrets.token_hex(20),
+            category=triage.get("category"),
+            tier=triage.get("tier"),
+        ) as telemetry:
+            triage, policy_result = run_policy_gate(
+                triage,
+                description=triage_description,
+                authorities=authorities,
+                language=payload.language,
+                session_id=payload.session_id or f"submit-{secrets.token_hex(24)}",
+                duplicate=bool(duplicate),
+                matched_factors=duplicate.get("factors") if duplicate else None,
+                execute_actions=True,
+                db=db,
+                grievance_id=grievance.id,
+                citizen_email=current_user.email,
+                ward=payload.ward,
+                region=region,
+                root_incident_id=root_incident.incident_code or format_incident_code(root_incident.id),
+                root_incident_numeric_id=root_incident.id,
+                duplicate_work_order_id=dup_work_order_id,
+                trace_id=telemetry.get("trace_id"),
+            )
+
+        grievance.category = triage["category"]
+        grievance.priority = triage["priority"]
+        grievance.region = payload.ward or payload.region or triage["region"] or region
+        authority_id = (
+            (grievance.triage.assigned_authority_id if grievance.triage else None)
+            or triage["suggestedAuthorityId"]
+        )
+        assigned = next((a for a in authorities if a["id"] == authority_id), None)
+        sla_hours = int((assigned or {}).get("sla_hours") or initial_sla_hours)
+
+        grievance.triage.tier = triage["tier"]
+        grievance.triage.tier_label = triage["tierLabel"]
+        grievance.triage.assigned_authority_id = authority_id
+        grievance.triage.ai_reasoning = triage["aiReasoning"]
+        if triage["tier"] != "TYPE_2_AUTOMATED":
+            grievance.triage.sla_eta = triage["slaEta"]
+            grievance.triage.sla_due_at = datetime.utcnow() + timedelta(hours=sla_hours)
+        if duplicate and not grievance.triage.work_order_id:
+            grievance.triage.action_plan = (
+                "Linked to an existing root incident. The existing field dispatch is shared; "
+                "this citizen report remains a separate tracked ticket."
+            )
+        root_incident.category = grievance.category
+
+        work_order_id = policy_result.get("work_order_id") or grievance.triage.work_order_id
+        status_value = grievance.status
+
+        precedents = find_precedents(db, triage_description, limit=3)
+        if policy_result.get("ground_truth_resolution_note"):
+            precedents.insert(0, {
+                "category": triage["category"],
+                "similarity": policy_result.get("ground_truth_score", 0.0),
+                "resolution_note": sanitize_case_text(policy_result["ground_truth_resolution_note"])[:1200],
+            })
+            precedents = precedents[:3]
+        solution = generate_solution(
+            triage["title"],
+            payload.normalized_description or payload.description,
+            triage["category"],
+            precedents=precedents,
+        )
+        grievance.solution = solution
+
         actions = [
             models.GrievanceAction(
                 grievance_id=grievance.id,
@@ -442,12 +490,6 @@ def submit_grievance(
                     "confidence": triage["confidence"],
                     "status": status_value,
                 },
-            ),
-            models.GrievanceAction(
-                grievance_id=grievance.id,
-                actor=AI_ACTOR,
-                action="AUTHORITY_ASSIGNED",
-                details={"authority_id": authority_id, "work_order_id": work_order_id},
             ),
             models.GrievanceAction(
                 grievance_id=grievance.id,
@@ -477,11 +519,21 @@ def submit_grievance(
                     "duplicate_linked": bool(duplicate),
                     "dispatch_allowed": policy_result.get("dispatch_allowed", False),
                     "turn_count": policy_result.get("turn_count", 1),
+                    "autonomous_tools_executed": policy_result.get("executed_tools", []),
                     "langfuse_trace_id": telemetry.get("trace_id"),
                     "langfuse_trace_url": telemetry.get("trace_url"),
                 },
             ),
         ]
+        if triage["tier"] != "TYPE_2_AUTOMATED":
+            actions.append(
+                models.GrievanceAction(
+                    grievance_id=grievance.id,
+                    actor=AI_ACTOR,
+                    action="AUTHORITY_ASSIGNED",
+                    details={"authority_id": authority_id, "work_order_id": work_order_id},
+                )
+            )
         if duplicate:
             incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
             actions.append(models.GrievanceAction(
@@ -501,15 +553,6 @@ def submit_grievance(
                     "work_order_reused": root_incident.work_order_id or (incident_root.triage.work_order_id if incident_root.triage else None),
                 },
             ))
-        if work_order_id:
-            actions.append(
-                models.GrievanceAction(
-                    grievance_id=grievance.id,
-                    actor=AI_ACTOR,
-                    action="WORK_ORDER_CREATED",
-                    details={"work_order_id": work_order_id, "authority_id": authority_id},
-                )
-            )
 
         if triage["tier"] != "TYPE_3_INVALID" and not duplicate:
             labels = [
@@ -535,7 +578,7 @@ def submit_grievance(
                     details={"items": len(labels)},
                 )
             )
-        if work_order_id:
+        if work_order_id and triage["tier"] == "TYPE_2_AUTOMATED" and not duplicate:
             enqueue_webhook(
                 db,
                 idempotency_key=f"dispatch-{grievance.id}",
@@ -808,7 +851,7 @@ def update_grievance_status(
         raise HTTPException(status_code=403, detail="Only the assigned authority may update this grievance")
     note = payload.resolution_note.strip() if payload and payload.resolution_note else None
     is_sensitive = bool(triage and triage.tier == "TYPE_1_SENSITIVE")
-    if is_sensitive and next_status == "Resolved" and not note:
+    if is_sensitive and next_status in {"Resolved", "RESOLVED"} and not note:
         raise HTTPException(
             status_code=400,
             detail="A human resolution note is required to resolve a sensitive grievance",
@@ -832,7 +875,7 @@ def update_grievance_status(
         previous_status = grievance.status
         grievance.status = next_status
         if triage:
-            if next_status == "Resolved":
+            if next_status in {"Resolved", "RESOLVED"}:
                 triage.resolved_at = triage.resolved_at or datetime.utcnow()
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"
@@ -912,7 +955,7 @@ def transfer_grievance(
         raise HTTPException(status_code=403, detail="Local Bodies cannot transfer grievances")
     if triage.assigned_authority_id != actor_authority.id:
         raise HTTPException(status_code=403, detail="Only the currently assigned authority may transfer this grievance")
-    if grievance.status == "Resolved":
+    if grievance.status in {"Resolved", "RESOLVED"}:
         raise HTTPException(status_code=409, detail="Resolved grievances cannot be transferred")
 
     current = triage.authority
@@ -943,7 +986,7 @@ def transfer_grievance(
         )
         for member in sibling_members:
             sib = member.grievance
-            if sib and sib.id != grievance.id and sib.status != "Resolved":
+            if sib and sib.id != grievance.id and sib.status not in {"Resolved", "RESOLVED"}:
                 cluster_targets.append(sib)
         root_inc.status = "IN_PROGRESS"
         root_inc.updated_at = now
@@ -1039,7 +1082,7 @@ def reopen_grievance(
     grievance = _get_grievance(db, grievance_id)
     if user.role != models.UserRole.user or grievance.user_id != user.id:
         raise HTTPException(status_code=404, detail="Grievance not found")
-    if grievance.status != "Resolved":
+    if grievance.status not in {"Resolved", "RESOLVED"}:
         raise HTTPException(status_code=409, detail="Only a resolved grievance can be disputed")
     district = db.query(models.Authority).filter(
         models.Authority.is_apex.is_(True), models.Authority.active.is_(True)

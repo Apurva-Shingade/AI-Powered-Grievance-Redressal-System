@@ -57,18 +57,27 @@ export default function CitizenDashboardWorkspace() {
   }, [sessionToken, sessionRole]);
 
   const isPendingTicket = (g: SimulatedGrievance) =>
-    g.status !== "Resolved";
+    g.status !== "Resolved" && g.status !== "RESOLVED";
 
   const counts = useMemo(
     () => ({
       pending: grievances.filter(isPendingTicket).length,
       escalated: grievances.filter(
-        (g) => g.status === "Escalated to Rank #1" || g.status === "Transferred"
+        (g) =>
+          g.status === "Escalated to Rank #1" ||
+          g.status === "Transferred" ||
+          g.status === "HUMAN_REVIEW"
       ).length,
       automated: grievances.filter(
-        (g) => g.status === "AI Auto-Dispatched" || g.status === "In Progress"
+        (g) =>
+          g.status === "AI Auto-Dispatched" ||
+          g.status === "In Progress" ||
+          g.status === "ASSIGNED" ||
+          g.status === "IN_PROGRESS"
       ).length,
-      resolved: grievances.filter((g) => g.status === "Resolved").length,
+      resolved: grievances.filter(
+        (g) => g.status === "Resolved" || g.status === "RESOLVED"
+      ).length,
     }),
     [grievances]
   );
@@ -77,11 +86,16 @@ export default function CitizenDashboardWorkspace() {
     if (statusTab === "PENDING") return grievances.filter(isPendingTicket);
     if (statusTab === "ESCALATED") {
       return grievances.filter(
-        (g) => g.status === "Escalated to Rank #1" || g.status === "Transferred"
+        (g) =>
+          g.status === "Escalated to Rank #1" ||
+          g.status === "Transferred" ||
+          g.status === "HUMAN_REVIEW"
       );
     }
     if (statusTab === "RESOLVED") {
-      return grievances.filter((g) => g.status === "Resolved");
+      return grievances.filter(
+        (g) => g.status === "Resolved" || g.status === "RESOLVED"
+      );
     }
     return grievances;
   }, [grievances, statusTab]);
@@ -113,7 +127,7 @@ export default function CitizenDashboardWorkspace() {
   );
 
   const getBadgeStyle = (g: SimulatedGrievance) => {
-    if (g.status === "Resolved") {
+    if (g.status === "Resolved" || g.status === "RESOLVED") {
       return "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]";
     }
     if (g.tier === "TYPE_1_SENSITIVE") {

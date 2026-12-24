@@ -47,7 +47,7 @@ def enqueue_webhook(db, *, idempotency_key: str, event_type: str, payload: dict)
 def _alert_event(db, grievance: models.Grievance, threshold_percent: float = 75.0) -> None:
     triage = grievance.triage
     due = triage.sla_due_at if triage else None
-    if not due or grievance.status == "Resolved":
+    if not due or grievance.status in {"Resolved", "RESOLVED"}:
         return
     start = triage.transferred_at or grievance.created_at
     duration = (due - start).total_seconds()
@@ -89,7 +89,10 @@ def scan_sla_prebreaches(db) -> int:
     rows = (
         db.query(models.Grievance)
         .join(models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id)
-        .filter(models.Grievance.status != "Resolved", models.GrievanceTriage.sla_due_at.is_not(None))
+        .filter(
+            models.Grievance.status.notin_(["Resolved", "RESOLVED"]),
+            models.GrievanceTriage.sla_due_at.is_not(None),
+        )
         .all()
     )
     before = db.query(models.SupervisorAlert.id).count()
@@ -179,6 +182,12 @@ def _schedule_retry(row: models.WebhookOutbox, error: str) -> None:
 def run_sla_worker_cycle(session_factory) -> None:
     with session_factory() as db:
         scan_sla_prebreaches(db)
+        from app import config
+
+        if config.PROACTIVE_SLA_AUTO_EVALUATE:
+            from app.services.sla_predictor import evaluate_sla_risks
+
+            evaluate_sla_risks(db, create_alerts=True)
         deliver_pending_webhooks(db)
 
 

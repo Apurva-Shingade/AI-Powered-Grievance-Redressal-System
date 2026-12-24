@@ -1,3 +1,4 @@
+from datetime import datetime
 import re
 from typing import Optional
 
@@ -14,6 +15,7 @@ from app.services.incident_service import (
     format_ticket_code,
     propagate_incident_status,
 )
+from app.services.sla_predictor import _detect_recurrence_map
 
 router = APIRouter(prefix="/incidents", tags=["Root Incidents & Clustering"])
 _INCIDENT_CODE_RE = re.compile(r"^INC-?(\d+)$", re.IGNORECASE)
@@ -58,6 +60,7 @@ def _incident_payload(
     *,
     is_admin: bool = True,
     viewer_user_id: Optional[int] = None,
+    recurrence_info: tuple[bool, int, Optional[str]] | None = None,
 ) -> dict:
     root_g = incident.root_grievance
     root_triage = root_g.triage if root_g else None
@@ -115,6 +118,9 @@ def _incident_payload(
         "longitude": incident.longitude if incident.longitude is not None else (_number_or_none(root_g.longitude) if root_g else None),
         "created_at": incident.created_at,
         "updated_at": incident.updated_at,
+        "is_recurring": bool(recurrence_info[0]) if recurrence_info else False,
+        "recurrence_count": int(recurrence_info[1]) if recurrence_info else 0,
+        "recurrence_reason": recurrence_info[2] if recurrence_info else None,
         "work_order": {
             "work_order_id": work_order_id,
             "authority_id": root_triage.assigned_authority_id if root_triage else None,
@@ -162,7 +168,16 @@ def list_incidents(
         .limit(limit)
         .all()
     )
-    return [_incident_payload(item, is_admin=True) for item in rows]
+    root_grievances = [item.root_grievance for item in rows if item.root_grievance is not None]
+    rec_map = _detect_recurrence_map(db, root_grievances, now=datetime.utcnow()) if root_grievances else {}
+    return [
+        _incident_payload(
+            item,
+            is_admin=True,
+            recurrence_info=rec_map.get(item.root_grievance_id),
+        )
+        for item in rows
+    ]
 
 
 @router.get("/{root_incident_id}", response_model=schemas.RootIncidentResponse)
@@ -173,17 +188,24 @@ def get_incident_detail(
 ):
     incident = resolve_root_incident(db, root_incident_id)
     root_g = incident.root_grievance
+    rec_map = _detect_recurrence_map(db, [root_g], now=datetime.utcnow()) if root_g else {}
+    rec_info = rec_map.get(incident.root_grievance_id)
     if current_user.role == models.UserRole.admin:
         if root_g:
             _ensure_admin_scope(root_g, current_user, db)
-        return _incident_payload(incident, is_admin=True)
+        return _incident_payload(incident, is_admin=True, recurrence_info=rec_info)
 
     owns_member = any(
         m.grievance and m.grievance.user_id == current_user.id for m in (incident.members or [])
     )
     if not owns_member:
         raise HTTPException(status_code=404, detail="Root incident not found")
-    return _incident_payload(incident, is_admin=False, viewer_user_id=current_user.id)
+    return _incident_payload(
+        incident,
+        is_admin=False,
+        viewer_user_id=current_user.id,
+        recurrence_info=rec_info,
+    )
 
 
 def _apply_incident_fanout(

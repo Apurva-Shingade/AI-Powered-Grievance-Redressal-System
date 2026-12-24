@@ -1,9 +1,10 @@
-from datetime import datetime
+from datetime import date, datetime
 import enum
 
 from sqlalchemy import (
     Boolean,
     Column,
+    Date,
     DateTime,
     Enum,
     Float,
@@ -132,6 +133,12 @@ class Grievance(Base):
         uselist=False,
         cascade="all, delete-orphan",
     )
+    action_logs = relationship(
+        "AgentActionLog",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="AgentActionLog.created_at",
+    )
 
 
 class GrievanceTriage(Base):
@@ -153,6 +160,8 @@ class GrievanceTriage(Base):
     action_plan = Column(Text, nullable=False)
     work_order_id = Column(String(40), nullable=True, unique=True)
     sla_eta = Column(String(120), nullable=True)
+    assigned_officer_name = Column(String(160), nullable=True)
+    assigned_officer_role = Column(String(160), nullable=True)
     source = Column(String(40), nullable=False, default="Web Portal")
     language = Column(String(10), nullable=False, default="en")
     ward = Column(String(180), nullable=True)
@@ -338,4 +347,210 @@ class AdminProvisionAudit(Base):
     actor = relationship("User", foreign_keys=[actor_user_id])
     target = relationship("User", foreign_keys=[target_user_id])
     authority = relationship("Authority")
+
+
+class DepartmentDirectory(Base):
+    """Official HackFusion 4.0 department routing directory seeded from `department_directory.csv`."""
+
+    __tablename__ = "department_directory"
+
+    department_id = Column(String(32), primary_key=True, index=True)
+    department_name = Column(String(220), nullable=False, index=True)
+    service_scope = Column(Text, nullable=True)
+    jurisdiction_type = Column(String(120), nullable=True)
+    jurisdiction_mapping = Column(Text, nullable=True)
+    contact_email_demo = Column(String(180), nullable=True)
+    contact_channel = Column(String(180), nullable=True)
+    mock_webhook_id = Column(String(120), nullable=True)
+    is_real_contact = Column(Boolean, nullable=False, default=False)
+    notes = Column(Text, nullable=True)
+
+
+class GrievanceCategoryMaster(Base):
+    """Official HackFusion 4.0 30-row grievance category master seeded from `grievance_category_master.csv`."""
+
+    __tablename__ = "grievance_category_master"
+
+    category_id = Column(String(32), primary_key=True, index=True)
+    category = Column(String(160), nullable=False, index=True)
+    subcategory = Column(String(220), nullable=True)
+    responsible_department_id = Column(
+        String(32), ForeignKey("department_directory.department_id"), nullable=True, index=True
+    )
+    responsible_department = Column(String(220), nullable=True)
+    default_assignee = Column(String(220), nullable=True)
+    sla_days = Column(Integer, nullable=True)
+    sensitive = Column(Boolean, nullable=False, default=False, index=True)
+    identity_hiding = Column(Boolean, nullable=False, default=False)
+    default_priority = Column(String(40), nullable=True)
+    auto_resolution_allowed = Column(Boolean, nullable=False, default=False)
+    policy_note = Column(Text, nullable=True)
+
+
+class MockGrievanceHistory(Base):
+    """Historical grievances (official 20 CSV columns + derived SLA baseline metrics)."""
+
+    __tablename__ = "mock_grievance_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grievance_id = Column(String(32), unique=True, nullable=True, index=True)
+    complaint_text = Column(Text, nullable=True)
+    category_id = Column(String(32), nullable=True, index=True)
+    category = Column(String(160), nullable=False, index=True)
+    subcategory = Column(String(220), nullable=True)
+    department_id = Column(String(32), nullable=True, index=True)
+    broad_location_taluka = Column(String(120), nullable=True, index=True)
+    broad_location_locality = Column(String(180), nullable=True, index=True)
+    submission_date = Column(Date, nullable=True)
+    resolution_date = Column(Date, nullable=True)
+    status = Column(String(60), nullable=True, index=True)
+    resolution_text = Column(Text, nullable=True)
+    citizen_feedback = Column(String(120), nullable=True)
+    priority = Column(String(40), nullable=True)
+    sla_days = Column(Integer, nullable=True)
+    sensitive = Column(Boolean, nullable=True)
+    identity_hiding = Column(Boolean, nullable=True)
+    resolution_actor = Column(String(80), nullable=True)
+    ai_auto_closed = Column(Boolean, nullable=True)
+    data_origin = Column(String(60), nullable=True)
+    # Derived SLA predictor baseline columns
+    authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=True, index=True)
+    department = Column(String(220), nullable=False, index=True)
+    ward = Column(String(180), nullable=False, index=True)
+    sla_hours = Column(Integer, nullable=False)
+    resolution_hours = Column(Float, nullable=False)
+    breached = Column(Boolean, nullable=False, default=False, index=True)
+    resolved_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    authority = relationship("Authority")
+
+
+class EscalationAlert(Base):
+    """Pre-emptive SLA breach, predicted overrun, and chronic recurrence escalation alerts."""
+
+    __tablename__ = "escalation_alerts"
+
+    id = Column(Integer, primary_key=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    root_incident_id = Column(
+        Integer,
+        ForeignKey("root_incidents.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=True, index=True)
+    department = Column(String(220), nullable=False, index=True)
+    alert_type = Column(String(40), nullable=False, index=True)
+    severity = Column(String(20), nullable=False, index=True)
+    message = Column(Text, nullable=False)
+    alert_metadata = Column("metadata", JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    acknowledged_by = Column(String(180), nullable=True)
+    acknowledged_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    acknowledged_at = Column(DateTime, nullable=True, index=True)
+
+    grievance = relationship("Grievance")
+    root_incident = relationship("RootIncident")
+    authority = relationship("Authority")
+    acknowledged_by_user = relationship("User")
+
+
+class DepartmentAssignee(Base):
+    """Maps (department, ward) pairs to a responsible municipal officer for autonomous dispatch."""
+
+    __tablename__ = "department_assignees"
+    __table_args__ = (
+        UniqueConstraint("department", "ward", name="uq_department_assignees_dept_ward"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    authority_id = Column(String(80), ForeignKey("authorities.id"), nullable=True, index=True)
+    department = Column(String(220), nullable=False, index=True)
+    category = Column(String(100), nullable=True, index=True)
+    ward = Column(String(180), nullable=False, default="*", index=True)
+    officer_name = Column(String(160), nullable=False)
+    officer_role = Column(String(160), nullable=False)
+    officer_email = Column(String(180), nullable=False)
+    officer_whatsapp = Column(String(40), nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    authority = relationship("Authority")
+
+
+class AgentActionLog(Base):
+    """Audit receipt ledger for every autonomous backend tool call invoked by LangGraph."""
+
+    __tablename__ = "agent_action_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    tool_name = Column(String(80), nullable=False, index=True)
+    arguments_json = Column(JSON, nullable=False, default=dict)
+    result_status = Column(String(30), nullable=False, index=True)
+    result_summary = Column(Text, nullable=False)
+    execution_ms = Column(Float, nullable=False, default=0.0)
+    actor = Column(String(180), nullable=False, default="AI_SYSTEM")
+    trace_id = Column(String(64), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance", back_populates="action_logs")
+
+
+class WebhookDelivery(Base):
+    """Stores outbound async webhook payloads, target URLs, HTTP status codes, and simulated fallback receipts."""
+
+    __tablename__ = "webhook_deliveries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    event_type = Column(String(80), nullable=False, index=True)
+    target_url = Column(String(500), nullable=False)
+    payload_json = Column(JSON, nullable=False, default=dict)
+    status = Column(String(30), nullable=False, index=True)
+    http_status_code = Column(Integer, nullable=True)
+    response_preview = Column(Text, nullable=True)
+    execution_ms = Column(Float, nullable=False, default=0.0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance")
+
+
+class NotificationLog(Base):
+    """Stores Email & WhatsApp status notifications dispatched to citizens and officials."""
+
+    __tablename__ = "notification_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    recipient = Column(String(180), nullable=False, index=True)
+    recipient_role = Column(String(60), nullable=True)
+    channel = Column(String(20), nullable=False, index=True)
+    delivery_status = Column(String(30), nullable=False, index=True)
+    subject = Column(String(240), nullable=True)
+    message_preview = Column(Text, nullable=False)
+    execution_ms = Column(Float, nullable=False, default=0.0)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance")
 

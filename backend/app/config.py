@@ -89,3 +89,28 @@ EXPOSE_API_DOCS = _env_bool("EXPOSE_API_DOCS", True)
 TIME_WINDOW_HOURS = _env_float("TIME_WINDOW_HOURS", 72.0, 1.0)
 GEO_RADIUS_KM = _env_float("GEO_RADIUS_KM", 1.0, 0.01)
 SIMILARITY_THRESHOLD = min(1.0, _env_float("SIMILARITY_THRESHOLD", 0.80, 0.0))
+
+# Proactive SLA breach prediction & recurrence detection thresholds
+SLA_ALERT_THRESHOLD = min(1.0, _env_float("SLA_ALERT_THRESHOLD", 0.75, 0.05))
+RECURRENCE_THRESHOLD = _env_int("RECURRENCE_THRESHOLD", 3, 2)
+RECURRENCE_WINDOW_DAYS = _env_int("RECURRENCE_WINDOW_DAYS", 30, 1)
+PROACTIVE_SLA_AUTO_EVALUATE = _env_bool("PROACTIVE_SLA_AUTO_EVALUATE", True)
+
+# Autonomous tool execution, external webhook relay & simulated notifications
+WEBHOOK_URL = (
+    os.getenv("WEBHOOK_URL", "").strip()
+    or os.getenv("DISPATCH_WEBHOOK_URL", "").strip()
+)
+WEBHOOK_SECRET = (
+    os.getenv("WEBHOOK_SECRET", "").strip()
+    or os.getenv("DISPATCH_WEBHOOK_SECRET", "").strip()
+)
+WEBHOOK_TIMEOUT_SECONDS = min(
+    5.0,
+    _env_float(
+        "WEBHOOK_TIMEOUT_SECONDS",
+        _env_float("DISPATCH_WEBHOOK_TIMEOUT_SECONDS", 5.0, 0.5),
+        0.5,
+    ),
+)
+SIMULATE_NOTIFICATIONS = _env_bool("SIMULATE_NOTIFICATIONS", True)

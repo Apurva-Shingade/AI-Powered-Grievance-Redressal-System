@@ -14,7 +14,18 @@ from app.services.case_memory_service import (
     text_cosine_similarity,
 )
 
-ACTIVE_STATUSES = {"Pending", "Escalated to Rank #1", "AI Auto-Dispatched", "Transferred", "In Progress"}
+ACTIVE_STATUSES = {
+    "Pending",
+    "Escalated to Rank #1",
+    "AI Auto-Dispatched",
+    "Transferred",
+    "In Progress",
+    "OPEN",
+    "ASSIGNED",
+    "HUMAN_REVIEW",
+    "IN_PROGRESS",
+    "CLARIFICATION_NEEDED",
+}
 ACTIVE_INCIDENT_STATUSES = {"OPEN", "IN_PROGRESS", "ESCALATED"}
 _GENERIC_LOCALITIES = {"unknown", "current gps location", "nanded"}
 
@@ -82,12 +93,16 @@ def map_status_for_incident_fanout(raw_status: str) -> tuple[str, str]:
         return "IN_PROGRESS", "In Progress"
     if upper == "RESOLVED" or cleaned == "Resolved":
         return "RESOLVED", "Resolved"
+    if upper == "HUMAN_REVIEW" or cleaned == "Escalated to Rank #1":
+        return ("ESCALATED", "HUMAN_REVIEW") if upper == "HUMAN_REVIEW" else ("OPEN", "Escalated to Rank #1")
+    if upper == "ASSIGNED":
+        return "IN_PROGRESS", "ASSIGNED"
+    if upper == "CLARIFICATION_NEEDED":
+        return "OPEN", "CLARIFICATION_NEEDED"
     if cleaned == "AI Auto-Dispatched":
         return "IN_PROGRESS", "AI Auto-Dispatched"
     if cleaned == "Transferred":
         return "IN_PROGRESS", "Transferred"
-    if cleaned == "Escalated to Rank #1":
-        return "OPEN", "Escalated to Rank #1"
     raise ValueError(f"Unsupported status: {raw_status}")
 
 

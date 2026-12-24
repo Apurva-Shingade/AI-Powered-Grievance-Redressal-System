@@ -13,7 +13,13 @@ export type GrievanceStatus =
   | "Transferred"
   | "AI Auto-Dispatched"
   | "In Progress"
-  | "Resolved";
+  | "Resolved"
+  | "OPEN"
+  | "ASSIGNED"
+  | "HUMAN_REVIEW"
+  | "IN_PROGRESS"
+  | "RESOLVED"
+  | "CLARIFICATION_NEEDED";
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
@@ -117,8 +123,178 @@ export interface RootIncidentDetail {
   longitude?: number | null;
   createdAt: string;
   updatedAt: string;
+  isRecurring?: boolean;
+  recurrenceCount?: number;
+  recurrenceReason?: string;
   workOrder: IncidentWorkOrderSummary;
   linkedGrievances: IncidentLinkedGrievanceItem[];
+}
+
+export type SlaRiskLevel = "LOW" | "MEDIUM" | "HIGH" | "BREACHED";
+export type EscalationAlertType = "SLA_PRE_BREACH" | "PREDICTED_OVERRUN" | "CHRONIC_RECURRENCE";
+export type EscalationSeverity = "CRITICAL" | "HIGH" | "MEDIUM";
+
+export interface SlaAtRiskItem {
+  grievanceDbId: number;
+  grievanceId: string;
+  rootIncidentId?: string;
+  linkedReportsCount: number;
+  title?: string;
+  department: string;
+  authorityId?: string;
+  category?: string;
+  ward?: string;
+  status: string;
+  priority?: string;
+  slaHours: number;
+  elapsedHours: number;
+  elapsedPct: number;
+  remainingHours: number;
+  avgResolutionHours: number;
+  p85ResolutionHours: number;
+  historicalBreachRate: number;
+  historicalSampleCount: number;
+  usedDepartmentFallback: boolean;
+  prophetSurgeFactor: number;
+  predictedCompletionHours: number;
+  predictedOverrunHours: number;
+  riskLevel: SlaRiskLevel;
+  isRecurring: boolean;
+  recurrenceCount: number;
+  recurrenceReason?: string;
+  recommendedAction: string;
+  activeAlertIds: number[];
+  createdAt: string;
+}
+
+export interface EscalationAlertItem {
+  id: number;
+  grievanceDbId: number;
+  grievanceId: string;
+  rootIncidentId?: string;
+  authorityId?: string;
+  department: string;
+  category?: string;
+  ward?: string;
+  alertType: EscalationAlertType;
+  severity: EscalationSeverity;
+  message: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string;
+}
+
+export interface SlaEvaluateResult {
+  scannedCount: number;
+  breachedCount: number;
+  highRiskCount: number;
+  mediumRiskCount: number;
+  lowRiskCount: number;
+  recurringCount: number;
+  alertsCreated: number;
+  evaluatedAt: string;
+}
+
+export interface DepartmentBottleneckMetric {
+  department: string;
+  authorityId?: string;
+  category: string;
+  sampleCount: number;
+  slaHours: number;
+  avgResolutionHours: number;
+  p85ResolutionHours: number;
+  historicalBreachRate: number;
+  openBacklog: number;
+  prophet7dPredicted: number;
+  prophetSurgeFactor: number;
+  prophetSurgeFlag: boolean;
+}
+
+export interface RecurringWardSummary {
+  ward: string;
+  category: string;
+  complaintCount30d: number;
+  isChronic: boolean;
+}
+
+export interface SlaBottlenecksResponse {
+  kpis: {
+    atRiskCount: number;
+    activeAlertsCount: number;
+    chronicRecurringCount: number;
+    topBottleneckDepartment?: string;
+    topBottleneckBreachRate: number;
+  };
+  departmentCategoryMetrics: DepartmentBottleneckMetric[];
+  topRecurringWards: RecurringWardSummary[];
+}
+
+export type NotificationChannel = "EMAIL" | "WHATSAPP";
+export type ActionExecutionStatus = "SUCCESS" | "SIMULATED" | "FAILED";
+
+export interface AgentActionLogItem {
+  id: number;
+  grievanceDbId?: number;
+  grievanceId?: string;
+  workOrderId?: string;
+  toolName: string;
+  argumentsJson: Record<string, unknown>;
+  resultStatus: string;
+  resultSummary: string;
+  executionMs: number;
+  actor: string;
+  traceId?: string;
+  createdAt: string;
+}
+
+export interface NotificationLogItem {
+  id: number;
+  grievanceDbId?: number;
+  grievanceId?: string;
+  recipient: string;
+  recipientRole?: string;
+  channel: NotificationChannel;
+  deliveryStatus: string;
+  subject?: string;
+  messagePreview: string;
+  executionMs: number;
+  createdAt: string;
+}
+
+export interface WebhookDeliveryItem {
+  id: number;
+  grievanceDbId?: number;
+  grievanceId?: string;
+  eventType: string;
+  targetUrl: string;
+  payloadJson: Record<string, unknown>;
+  status: string;
+  httpStatusCode?: number | null;
+  responsePreview?: string;
+  executionMs: number;
+  createdAt: string;
+}
+
+export interface ActionSummaryResponse {
+  totalToolExecutions: number;
+  totalNotifications: number;
+  totalWebhooks: number;
+  deliveredWebhooks: number;
+  simulatedWebhooks: number;
+  avgExecutionMs: number;
+  webhookConfigured: boolean;
+  webhookTargetPreview?: string;
+  simulateNotifications: boolean;
+  assigneeDirectoryCount: number;
+  registeredTools: string[];
+}
+
+export interface TestWebhookResponse {
+  delivery: WebhookDeliveryItem;
+  actionLogId?: number;
+  executionMs: number;
+  message: string;
 }
 
 export interface SimulatedGrievance {
@@ -134,6 +310,8 @@ export interface SimulatedGrievance {
   status: GrievanceStatus;
   assignedAuthorityId: string;
   assignedAuthorityName: string;
+  assignedOfficerName?: string;
+  assignedOfficerRole?: string;
   assignedRank: number;
   transferHistory: TransferRecord[];
   ward: string;
@@ -174,6 +352,7 @@ export interface SimulatedGrievance {
     similarity?: number;
     resolution_note?: string;
   }[];
+  autonomousActionsCount?: number;
   auditUrl?: string;
   langfuseTraceUrl?: string;
 }

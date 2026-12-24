@@ -78,3 +78,40 @@ def observe_policy(*, operation: str, seed: str, category: str | None = None, ti
             observation.__exit__(None, None, None)
         except Exception:
             pass
+
+
+def record_tool_execution(
+    *,
+    trace_id: str | None,
+    tool_name: str,
+    result_status: str,
+    execution_ms: float,
+    grievance_id: int | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> bool:
+    """Attach allowlisted, non-PII autonomous tool execution metadata to the active Langfuse trace."""
+    client = _get_client()
+    if client is None or not trace_id:
+        return False
+    safe_meta: dict[str, Any] = {
+        "tool_name": str(tool_name)[:80],
+        "result_status": str(result_status)[:30],
+        "execution_ms": round(float(execution_ms), 2),
+    }
+    if grievance_id is not None:
+        safe_meta["grievance_id"] = int(grievance_id)
+    for key, val in (metadata or {}).items():
+        if key in {"status", "previous_status", "new_status", "tier", "event_type", "channel", "authority_id", "work_order_id", "http_status_code", "simulated"} and val is not None:
+            safe_meta[key] = val if isinstance(val, (bool, int, float)) else str(val)[:120]
+    try:
+        span = client.start_as_current_observation(
+            as_type="tool",
+            name=f"tool.{tool_name}"[:80],
+            metadata=safe_meta,
+            trace_context={"trace_id": trace_id},
+        )
+        with span:
+            pass
+        return True
+    except Exception:
+        return False

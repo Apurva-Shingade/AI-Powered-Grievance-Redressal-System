@@ -117,6 +117,8 @@ class GrievanceResponse(BaseModel):
     title: Optional[str] = None
     assigned_authority_id: Optional[str] = None
     assigned_authority_name: Optional[str] = None
+    assigned_officer_name: Optional[str] = None
+    assigned_officer_role: Optional[str] = None
     assigned_rank: Optional[float] = None
     transfer_history: list[dict] = Field(default_factory=list)
     ward: Optional[str] = None
@@ -149,6 +151,7 @@ class GrievanceResponse(BaseModel):
     ground_truth_case_id: Optional[str] = None
     precedent_count: int = 0
     precedent_matches: list[dict[str, Any]] = Field(default_factory=list)
+    autonomous_actions_count: int = 0
     audit_url: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
 
@@ -200,6 +203,9 @@ class RootIncidentResponse(BaseModel):
     longitude: Optional[float] = None
     created_at: datetime
     updated_at: datetime
+    is_recurring: bool = False
+    recurrence_count: int = 0
+    recurrence_reason: Optional[str] = None
     work_order: IncidentWorkOrderResponse
     linked_grievances: list[IncidentLinkedGrievanceResponse] = Field(default_factory=list)
 
@@ -309,3 +315,180 @@ class MasterPolicyRowCreate(BaseModel):
         if not cleaned:
             raise ValueError("Field cannot be blank")
         return cleaned
+
+
+RiskLevel = Literal["LOW", "MEDIUM", "HIGH", "BREACHED"]
+EscalationAlertType = Literal["SLA_PRE_BREACH", "PREDICTED_OVERRUN", "CHRONIC_RECURRENCE"]
+EscalationSeverity = Literal["CRITICAL", "HIGH", "MEDIUM"]
+
+
+class SlaAtRiskItemResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    root_incident_id: Optional[str] = None
+    linked_reports_count: int = 1
+    title: Optional[str] = None
+    department: str
+    authority_id: Optional[str] = None
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    status: str
+    priority: Optional[str] = None
+    sla_hours: int
+    elapsed_hours: float
+    elapsed_pct: float
+    remaining_hours: float
+    avg_resolution_hours: float
+    p85_resolution_hours: float
+    historical_breach_rate: float
+    historical_sample_count: int
+    used_department_fallback: bool = False
+    prophet_surge_factor: float = 1.0
+    predicted_completion_hours: float
+    predicted_overrun_hours: float
+    risk_level: RiskLevel
+    is_recurring: bool = False
+    recurrence_count: int = 0
+    recurrence_reason: Optional[str] = None
+    recommended_action: str
+    active_alert_ids: list[int] = Field(default_factory=list)
+    created_at: datetime
+
+
+class EscalationAlertResponse(BaseModel):
+    id: int
+    grievance_db_id: int
+    grievance_id: str
+    root_incident_id: Optional[str] = None
+    authority_id: Optional[str] = None
+    department: str
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    alert_type: EscalationAlertType
+    severity: EscalationSeverity
+    message: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    acknowledged_by: Optional[str] = None
+    acknowledged_at: Optional[datetime] = None
+
+
+class SlaEvaluateResponse(BaseModel):
+    scanned_count: int
+    breached_count: int
+    high_risk_count: int
+    medium_risk_count: int
+    low_risk_count: int
+    recurring_count: int
+    alerts_created: int
+    evaluated_at: datetime
+
+
+class DepartmentBottleneckMetric(BaseModel):
+    department: str
+    authority_id: Optional[str] = None
+    category: str
+    sample_count: int
+    sla_hours: int
+    avg_resolution_hours: float
+    p85_resolution_hours: float
+    historical_breach_rate: float
+    open_backlog: int = 0
+    prophet_7d_predicted: float = 0.0
+    prophet_surge_factor: float = 1.0
+    prophet_surge_flag: bool = False
+
+
+class RecurringWardSummary(BaseModel):
+    ward: str
+    category: str
+    complaint_count_30d: int
+    is_chronic: bool = False
+
+
+class SlaKpiSummary(BaseModel):
+    at_risk_count: int
+    active_alerts_count: int
+    chronic_recurring_count: int
+    top_bottleneck_department: Optional[str] = None
+    top_bottleneck_breach_rate: float = 0.0
+
+
+class SlaBottlenecksResponse(BaseModel):
+    kpis: SlaKpiSummary
+    department_category_metrics: list[DepartmentBottleneckMetric] = Field(default_factory=list)
+    top_recurring_wards: list[RecurringWardSummary] = Field(default_factory=list)
+
+
+NotificationChannel = Literal["EMAIL", "WHATSAPP"]
+ActionExecutionStatus = Literal["SUCCESS", "SIMULATED", "FAILED"]
+
+
+class AgentActionLogResponse(BaseModel):
+    id: int
+    grievance_db_id: Optional[int] = None
+    grievance_id: Optional[str] = None
+    work_order_id: Optional[str] = None
+    tool_name: str
+    arguments_json: dict[str, Any] = Field(default_factory=dict)
+    result_status: str
+    result_summary: str
+    execution_ms: float
+    actor: str
+    trace_id: Optional[str] = None
+    created_at: datetime
+
+
+class NotificationLogResponse(BaseModel):
+    id: int
+    grievance_db_id: Optional[int] = None
+    grievance_id: Optional[str] = None
+    recipient: str
+    recipient_role: Optional[str] = None
+    channel: NotificationChannel
+    delivery_status: str
+    subject: Optional[str] = None
+    message_preview: str
+    execution_ms: float
+    created_at: datetime
+
+
+class WebhookDeliveryResponse(BaseModel):
+    id: int
+    grievance_db_id: Optional[int] = None
+    grievance_id: Optional[str] = None
+    event_type: str
+    target_url: str
+    payload_json: dict[str, Any] = Field(default_factory=dict)
+    status: str
+    http_status_code: Optional[int] = None
+    response_preview: Optional[str] = None
+    execution_ms: float
+    created_at: datetime
+
+
+class TestWebhookRequest(BaseModel):
+    event_type: str = Field(default="lokvani.webhook.test", min_length=2, max_length=80)
+    target_url: Optional[str] = Field(default=None, max_length=500)
+    message: Optional[str] = Field(default=None, max_length=500)
+
+
+class TestWebhookResponse(BaseModel):
+    delivery: WebhookDeliveryResponse
+    action_log_id: Optional[int] = None
+    execution_ms: float
+    message: str
+
+
+class ActionSummaryResponse(BaseModel):
+    total_tool_executions: int
+    total_notifications: int
+    total_webhooks: int
+    delivered_webhooks: int
+    simulated_webhooks: int
+    avg_execution_ms: float
+    webhook_configured: bool
+    webhook_target_preview: Optional[str] = None
+    simulate_notifications: bool
+    assignee_directory_count: int
+    registered_tools: list[str] = Field(default_factory=list)

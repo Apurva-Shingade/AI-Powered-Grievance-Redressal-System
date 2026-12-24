@@ -2,19 +2,31 @@ import api from "@/lib/api";
 import {
   saveAuthorities,
   saveGrievances,
+  type ActionSummaryResponse,
+  type AgentActionLogItem,
   type AuthorityNode,
   type AuthorityTierLevel,
   type ChecklistItem,
+  type DepartmentBottleneckMetric,
+  type EscalationAlertItem,
   type GrievanceEventItem,
   type GrievancePriority,
   type GrievanceStatus,
   type GrievanceTier,
   type MatchMetadata,
+  type NotificationChannel,
+  type NotificationLogItem,
+  type RecurringWardSummary,
   type RootIncidentDetail,
   type SimulatedGrievance,
+  type SlaAtRiskItem,
+  type SlaBottlenecksResponse,
+  type SlaEvaluateResult,
   STORAGE_KEYS,
+  type TestWebhookResponse,
   type TransferRecord,
   type TriageEvaluationResult,
+  type WebhookDeliveryItem,
 } from "@/lib/grievance-store";
 
 interface ApiChecklistItem {
@@ -71,6 +83,8 @@ interface ApiGrievance {
   title?: string | null;
   assigned_authority_id?: string | null;
   assigned_authority_name?: string | null;
+  assigned_officer_name?: string | null;
+  assigned_officer_role?: string | null;
   assigned_rank?: number | string | null;
   transfer_history?: ApiTransferItem[] | null;
   ward?: string | null;
@@ -108,6 +122,7 @@ interface ApiGrievance {
     similarity?: number;
     resolution_note?: string;
   }[] | null;
+  autonomous_actions_count?: number | null;
   audit_url?: string | null;
   langfuse_trace_url?: string | null;
 }
@@ -158,6 +173,9 @@ interface ApiRootIncidentDetail {
   longitude?: number | null;
   created_at: string;
   updated_at: string;
+  is_recurring?: boolean;
+  recurrence_count?: number;
+  recurrence_reason?: string | null;
   work_order: {
     work_order_id?: string | null;
     authority_id?: string | null;
@@ -193,7 +211,18 @@ interface ApiRootIncidentDetail {
 const FALLBACK_LATITUDE = 19.1692;
 const FALLBACK_LONGITUDE = 77.3212;
 const STATUS_VALUES = new Set<GrievanceStatus>([
-  "Pending", "Escalated to Rank #1", "Transferred", "AI Auto-Dispatched", "In Progress", "Resolved",
+  "Pending",
+  "Escalated to Rank #1",
+  "Transferred",
+  "AI Auto-Dispatched",
+  "In Progress",
+  "Resolved",
+  "OPEN",
+  "ASSIGNED",
+  "HUMAN_REVIEW",
+  "IN_PROGRESS",
+  "RESOLVED",
+  "CLARIFICATION_NEEDED",
 ]);
 
 export function mapAuthorityFromApi(authority: ApiAuthority): AuthorityNode {
@@ -284,6 +313,8 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     status,
     assignedAuthorityId: value.assigned_authority_id || "",
     assignedAuthorityName: value.assigned_authority_name || "District Authority Review",
+    assignedOfficerName: value.assigned_officer_name || undefined,
+    assignedOfficerRole: value.assigned_officer_role || undefined,
     assignedRank: Number(value.assigned_rank ?? 0),
     transferHistory,
     ward: value.ward || value.region || "Location not provided",
@@ -319,6 +350,7 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     groundTruthCaseId: value.ground_truth_case_id || undefined,
     precedentCount: value.precedent_count ?? undefined,
     precedentMatches: value.precedent_matches || undefined,
+    autonomousActionsCount: Number(value.autonomous_actions_count ?? 0),
     auditUrl: value.audit_url || undefined,
     langfuseTraceUrl: value.langfuse_trace_url || undefined,
   };
@@ -471,6 +503,9 @@ function mapIncidentDetailFromApi(raw: ApiRootIncidentDetail): RootIncidentDetai
     longitude: raw.longitude ?? null,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
+    isRecurring: Boolean(raw.is_recurring),
+    recurrenceCount: raw.recurrence_count ?? 0,
+    recurrenceReason: raw.recurrence_reason || undefined,
     workOrder: {
       workOrderId: raw.work_order?.work_order_id || undefined,
       authorityId: raw.work_order?.authority_id || undefined,
@@ -524,4 +559,413 @@ export async function updateIncidentStatus(
     }
   );
   return mapIncidentDetailFromApi(data);
+}
+
+interface ApiSlaAtRiskItem {
+  grievance_db_id: number;
+  grievance_id: string;
+  root_incident_id?: string | null;
+  linked_reports_count: number;
+  title?: string | null;
+  department: string;
+  authority_id?: string | null;
+  category?: string | null;
+  ward?: string | null;
+  status: string;
+  priority?: string | null;
+  sla_hours: number;
+  elapsed_hours: number;
+  elapsed_pct: number;
+  remaining_hours: number;
+  avg_resolution_hours: number;
+  p85_resolution_hours: number;
+  historical_breach_rate: number;
+  historical_sample_count: number;
+  used_department_fallback: boolean;
+  prophet_surge_factor: number;
+  predicted_completion_hours: number;
+  predicted_overrun_hours: number;
+  risk_level: "LOW" | "MEDIUM" | "HIGH" | "BREACHED";
+  is_recurring: boolean;
+  recurrence_count: number;
+  recurrence_reason?: string | null;
+  recommended_action: string;
+  active_alert_ids: number[];
+  created_at: string;
+}
+
+interface ApiEscalationAlert {
+  id: number;
+  grievance_db_id: number;
+  grievance_id: string;
+  root_incident_id?: string | null;
+  authority_id?: string | null;
+  department: string;
+  category?: string | null;
+  ward?: string | null;
+  alert_type: "SLA_PRE_BREACH" | "PREDICTED_OVERRUN" | "CHRONIC_RECURRENCE";
+  severity: "CRITICAL" | "HIGH" | "MEDIUM";
+  message: string;
+  metadata?: Record<string, unknown> | null;
+  created_at: string;
+  acknowledged_by?: string | null;
+  acknowledged_at?: string | null;
+}
+
+interface ApiSlaEvaluate {
+  scanned_count: number;
+  breached_count: number;
+  high_risk_count: number;
+  medium_risk_count: number;
+  low_risk_count: number;
+  recurring_count: number;
+  alerts_created: number;
+  evaluated_at: string;
+}
+
+interface ApiSlaBottlenecks {
+  kpis: {
+    at_risk_count: number;
+    active_alerts_count: number;
+    chronic_recurring_count: number;
+    top_bottleneck_department?: string | null;
+    top_bottleneck_breach_rate: number;
+  };
+  department_category_metrics: {
+    department: string;
+    authority_id?: string | null;
+    category: string;
+    sample_count: number;
+    sla_hours: number;
+    avg_resolution_hours: number;
+    p85_resolution_hours: number;
+    historical_breach_rate: number;
+    open_backlog: number;
+    prophet_7d_predicted: number;
+    prophet_surge_factor: number;
+    prophet_surge_flag: boolean;
+  }[];
+  top_recurring_wards: {
+    ward: string;
+    category: string;
+    complaint_count_30d: number;
+    is_chronic: boolean;
+  }[];
+}
+
+function mapEscalationAlertFromApi(raw: ApiEscalationAlert): EscalationAlertItem {
+  return {
+    id: raw.id,
+    grievanceDbId: raw.grievance_db_id,
+    grievanceId: raw.grievance_id,
+    rootIncidentId: raw.root_incident_id || undefined,
+    authorityId: raw.authority_id || undefined,
+    department: raw.department,
+    category: raw.category || undefined,
+    ward: raw.ward || undefined,
+    alertType: raw.alert_type,
+    severity: raw.severity,
+    message: raw.message,
+    metadata: raw.metadata || undefined,
+    createdAt: raw.created_at,
+    acknowledgedBy: raw.acknowledged_by || undefined,
+    acknowledgedAt: raw.acknowledged_at || undefined,
+  };
+}
+
+export async function triggerSlaEvaluation(): Promise<SlaEvaluateResult> {
+  const { data } = await api.post<ApiSlaEvaluate>("/api/sla/evaluate");
+  return {
+    scannedCount: data.scanned_count,
+    breachedCount: data.breached_count,
+    highRiskCount: data.high_risk_count,
+    mediumRiskCount: data.medium_risk_count,
+    lowRiskCount: data.low_risk_count,
+    recurringCount: data.recurring_count,
+    alertsCreated: data.alerts_created,
+    evaluatedAt: data.evaluated_at,
+  };
+}
+
+export async function fetchSlaAtRisk(includeLow = false): Promise<SlaAtRiskItem[]> {
+  const { data } = await api.get<ApiSlaAtRiskItem[]>("/api/sla/at-risk", {
+    params: { include_low: includeLow, limit: 100 },
+  });
+  return data.map((item) => ({
+    grievanceDbId: item.grievance_db_id,
+    grievanceId: item.grievance_id,
+    rootIncidentId: item.root_incident_id || undefined,
+    linkedReportsCount: item.linked_reports_count,
+    title: item.title || undefined,
+    department: item.department,
+    authorityId: item.authority_id || undefined,
+    category: item.category || undefined,
+    ward: item.ward || undefined,
+    status: item.status,
+    priority: item.priority || undefined,
+    slaHours: item.sla_hours,
+    elapsedHours: item.elapsed_hours,
+    elapsedPct: item.elapsed_pct,
+    remainingHours: item.remaining_hours,
+    avgResolutionHours: item.avg_resolution_hours,
+    p85ResolutionHours: item.p85_resolution_hours,
+    historicalBreachRate: item.historical_breach_rate,
+    historicalSampleCount: item.historical_sample_count,
+    usedDepartmentFallback: item.used_department_fallback,
+    prophetSurgeFactor: item.prophet_surge_factor,
+    predictedCompletionHours: item.predicted_completion_hours,
+    predictedOverrunHours: item.predicted_overrun_hours,
+    riskLevel: item.risk_level,
+    isRecurring: item.is_recurring,
+    recurrenceCount: item.recurrence_count,
+    recurrenceReason: item.recurrence_reason || undefined,
+    recommendedAction: item.recommended_action,
+    activeAlertIds: item.active_alert_ids || [],
+    createdAt: item.created_at,
+  }));
+}
+
+export async function fetchEscalationAlerts(filters?: {
+  department?: string;
+  severity?: string;
+  includeAcknowledged?: boolean;
+}): Promise<EscalationAlertItem[]> {
+  const { data } = await api.get<ApiEscalationAlert[]>("/api/sla/alerts", {
+    params: {
+      department: filters?.department && filters.department !== "ALL" ? filters.department : undefined,
+      severity: filters?.severity && filters.severity !== "ALL" ? filters.severity : undefined,
+      include_acknowledged: filters?.includeAcknowledged ?? false,
+      limit: 100,
+    },
+  });
+  return data.map(mapEscalationAlertFromApi);
+}
+
+export async function acknowledgeEscalationAlertApi(
+  alertId: number
+): Promise<EscalationAlertItem> {
+  const { data } = await api.patch<ApiEscalationAlert>(
+    `/api/sla/alerts/${alertId}/acknowledge`
+  );
+  return mapEscalationAlertFromApi(data);
+}
+
+export async function fetchSlaBottlenecks(): Promise<SlaBottlenecksResponse> {
+  const { data } = await api.get<ApiSlaBottlenecks>("/api/sla/bottlenecks");
+  const metrics: DepartmentBottleneckMetric[] = (data.department_category_metrics || []).map(
+    (row) => ({
+      department: row.department,
+      authorityId: row.authority_id || undefined,
+      category: row.category,
+      sampleCount: row.sample_count,
+      slaHours: row.sla_hours,
+      avgResolutionHours: row.avg_resolution_hours,
+      p85ResolutionHours: row.p85_resolution_hours,
+      historicalBreachRate: row.historical_breach_rate,
+      openBacklog: row.open_backlog,
+      prophet7dPredicted: row.prophet_7d_predicted,
+      prophetSurgeFactor: row.prophet_surge_factor,
+      prophetSurgeFlag: row.prophet_surge_flag,
+    })
+  );
+  const wards: RecurringWardSummary[] = (data.top_recurring_wards || []).map((row) => ({
+    ward: row.ward,
+    category: row.category,
+    complaintCount30d: row.complaint_count_30d,
+    isChronic: row.is_chronic,
+  }));
+  return {
+    kpis: {
+      atRiskCount: data.kpis.at_risk_count,
+      activeAlertsCount: data.kpis.active_alerts_count,
+      chronicRecurringCount: data.kpis.chronic_recurring_count,
+      topBottleneckDepartment: data.kpis.top_bottleneck_department || undefined,
+      topBottleneckBreachRate: data.kpis.top_bottleneck_breach_rate,
+    },
+    departmentCategoryMetrics: metrics,
+    topRecurringWards: wards,
+  };
+}
+
+interface ApiAgentActionLog {
+  id: number;
+  grievance_db_id?: number | null;
+  grievance_id?: string | null;
+  work_order_id?: string | null;
+  tool_name: string;
+  arguments_json?: Record<string, unknown> | null;
+  result_status: string;
+  result_summary: string;
+  execution_ms: number;
+  actor: string;
+  trace_id?: string | null;
+  created_at: string;
+}
+
+interface ApiNotificationLog {
+  id: number;
+  grievance_db_id?: number | null;
+  grievance_id?: string | null;
+  recipient: string;
+  recipient_role?: string | null;
+  channel: NotificationChannel;
+  delivery_status: string;
+  subject?: string | null;
+  message_preview: string;
+  execution_ms: number;
+  created_at: string;
+}
+
+interface ApiWebhookDelivery {
+  id: number;
+  grievance_db_id?: number | null;
+  grievance_id?: string | null;
+  event_type: string;
+  target_url: string;
+  payload_json?: Record<string, unknown> | null;
+  status: string;
+  http_status_code?: number | null;
+  response_preview?: string | null;
+  execution_ms: number;
+  created_at: string;
+}
+
+interface ApiActionSummary {
+  total_tool_executions: number;
+  total_notifications: number;
+  total_webhooks: number;
+  delivered_webhooks: number;
+  simulated_webhooks: number;
+  avg_execution_ms: number;
+  webhook_configured: boolean;
+  webhook_target_preview?: string | null;
+  simulate_notifications: boolean;
+  assignee_directory_count: number;
+  registered_tools: string[];
+}
+
+function mapWebhookFromApi(raw: ApiWebhookDelivery): WebhookDeliveryItem {
+  return {
+    id: raw.id,
+    grievanceDbId: raw.grievance_db_id ?? undefined,
+    grievanceId: raw.grievance_id || undefined,
+    eventType: raw.event_type,
+    targetUrl: raw.target_url,
+    payloadJson: raw.payload_json || {},
+    status: raw.status,
+    httpStatusCode: raw.http_status_code ?? null,
+    responsePreview: raw.response_preview || undefined,
+    executionMs: Number(raw.execution_ms ?? 0),
+    createdAt: raw.created_at,
+  };
+}
+
+export async function fetchAgentActionLogs(filters?: {
+  grievanceId?: string;
+  toolName?: string;
+  limit?: number;
+}): Promise<AgentActionLogItem[]> {
+  const { data } = await api.get<ApiAgentActionLog[]>("/api/actions/logs", {
+    params: {
+      grievance_id: filters?.grievanceId?.trim() || undefined,
+      tool_name: filters?.toolName && filters.toolName !== "ALL" ? filters.toolName : undefined,
+      limit: filters?.limit ?? 50,
+    },
+  });
+  return data.map((row) => ({
+    id: row.id,
+    grievanceDbId: row.grievance_db_id ?? undefined,
+    grievanceId: row.grievance_id || undefined,
+    workOrderId: row.work_order_id || undefined,
+    toolName: row.tool_name,
+    argumentsJson: row.arguments_json || {},
+    resultStatus: row.result_status,
+    resultSummary: row.result_summary,
+    executionMs: Number(row.execution_ms ?? 0),
+    actor: row.actor,
+    traceId: row.trace_id || undefined,
+    createdAt: row.created_at,
+  }));
+}
+
+export async function fetchActionNotifications(filters?: {
+  grievanceId?: string;
+  channel?: string;
+  limit?: number;
+}): Promise<NotificationLogItem[]> {
+  const { data } = await api.get<ApiNotificationLog[]>("/api/actions/notifications", {
+    params: {
+      grievance_id: filters?.grievanceId?.trim() || undefined,
+      channel: filters?.channel && filters.channel !== "ALL" ? filters.channel : undefined,
+      limit: filters?.limit ?? 50,
+    },
+  });
+  return data.map((row) => ({
+    id: row.id,
+    grievanceDbId: row.grievance_db_id ?? undefined,
+    grievanceId: row.grievance_id || undefined,
+    recipient: row.recipient,
+    recipientRole: row.recipient_role || undefined,
+    channel: row.channel,
+    deliveryStatus: row.delivery_status,
+    subject: row.subject || undefined,
+    messagePreview: row.message_preview,
+    executionMs: Number(row.execution_ms ?? 0),
+    createdAt: row.created_at,
+  }));
+}
+
+export async function fetchWebhookDeliveries(filters?: {
+  grievanceId?: string;
+  eventType?: string;
+  limit?: number;
+}): Promise<WebhookDeliveryItem[]> {
+  const { data } = await api.get<ApiWebhookDelivery[]>("/api/actions/webhooks", {
+    params: {
+      grievance_id: filters?.grievanceId?.trim() || undefined,
+      event_type: filters?.eventType && filters.eventType !== "ALL" ? filters.eventType : undefined,
+      limit: filters?.limit ?? 50,
+    },
+  });
+  return data.map(mapWebhookFromApi);
+}
+
+export async function fetchActionSummary(): Promise<ActionSummaryResponse> {
+  const { data } = await api.get<ApiActionSummary>("/api/actions/summary");
+  return {
+    totalToolExecutions: data.total_tool_executions,
+    totalNotifications: data.total_notifications,
+    totalWebhooks: data.total_webhooks,
+    deliveredWebhooks: data.delivered_webhooks,
+    simulatedWebhooks: data.simulated_webhooks,
+    avgExecutionMs: data.avg_execution_ms,
+    webhookConfigured: data.webhook_configured,
+    webhookTargetPreview: data.webhook_target_preview || undefined,
+    simulateNotifications: data.simulate_notifications,
+    assigneeDirectoryCount: data.assignee_directory_count,
+    registeredTools: data.registered_tools || [],
+  };
+}
+
+export async function sendTestWebhook(payload?: {
+  eventType?: string;
+  targetUrl?: string;
+  message?: string;
+}): Promise<TestWebhookResponse> {
+  const { data } = await api.post<{
+    delivery: ApiWebhookDelivery;
+    action_log_id?: number | null;
+    execution_ms: number;
+    message: string;
+  }>("/api/actions/test-webhook", {
+    event_type: payload?.eventType?.trim() || "lokvani.webhook.test",
+    target_url: payload?.targetUrl?.trim() || undefined,
+    message: payload?.message?.trim() || undefined,
+  });
+  return {
+    delivery: mapWebhookFromApi(data.delivery),
+    actionLogId: data.action_log_id ?? undefined,
+    executionMs: Number(data.execution_ms ?? 0),
+    message: data.message,
+  };
 }

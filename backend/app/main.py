@@ -26,7 +26,8 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
-from app.routes import ai_router, analytics, authorities, grievance, incidents, intake, policy
+from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, policy, sla
+from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
     seed_configured_admins,
@@ -36,11 +37,12 @@ from app.services.authority_service import (
 from app.services.case_memory_service import case_memory_status, rebuild_case_index
 from app.services.incident_service import sync_missing_root_incidents
 from app.services.policy_gate import close_policy_gate, configure_policy_gate, policy_gate_status
+from app.services.sla_predictor import seed_mock_grievance_history_if_empty
 from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/")
+_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions")
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
 
 
@@ -51,6 +53,8 @@ async def lifespan(app: FastAPI):
         seed_default_authorities(db)
         seed_configured_admins(db)
         seed_demo_grievances_if_empty(db)
+        seed_mock_grievance_history_if_empty(db)
+        seed_department_assignees_if_empty(db)
         sync_missing_root_incidents(db)
         memory_state = case_memory_status()
         if memory_state["ready"] and memory_state["indexed_cases"] == 0:
@@ -227,6 +231,8 @@ app.include_router(analytics.router)
 app.include_router(ai_router.router)
 app.include_router(intake.router)
 app.include_router(policy.router)
+app.include_router(sla.router)
+app.include_router(actions.router)
 
 
 @app.get("/")

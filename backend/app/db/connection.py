@@ -101,6 +101,31 @@ def _ensure_schema_columns() -> None:
             ("hours_apart", "FLOAT"),
             ("geo_match_mode", "VARCHAR(30)"),
         ),
+        "grievance_triage": (
+            ("assigned_officer_name", "VARCHAR(160)"),
+            ("assigned_officer_role", "VARCHAR(160)"),
+        ),
+        "mock_grievance_history": (
+            ("grievance_id", "VARCHAR(32)"),
+            ("complaint_text", "TEXT"),
+            ("category_id", "VARCHAR(32)"),
+            ("subcategory", "VARCHAR(220)"),
+            ("department_id", "VARCHAR(32)"),
+            ("broad_location_taluka", "VARCHAR(120)"),
+            ("broad_location_locality", "VARCHAR(180)"),
+            ("submission_date", "DATE"),
+            ("resolution_date", "DATE"),
+            ("status", "VARCHAR(60)"),
+            ("resolution_text", "TEXT"),
+            ("citizen_feedback", "VARCHAR(120)"),
+            ("priority", "VARCHAR(40)"),
+            ("sla_days", "INTEGER"),
+            ("sensitive", "BOOLEAN"),
+            ("identity_hiding", "BOOLEAN"),
+            ("resolution_actor", "VARCHAR(80)"),
+            ("ai_auto_closed", "BOOLEAN"),
+            ("data_origin", "VARCHAR(60)"),
+        ),
     }
     with engine.begin() as conn:
         for table_name, required_cols in table_columns.items():
@@ -138,6 +163,36 @@ def _ensure_schema_columns() -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_root_incidents_work_order_id "
                 "ON root_incidents (work_order_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_escalation_alerts_lookup "
+                "ON escalation_alerts (grievance_id, alert_type, acknowledged_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_agent_action_logs_grievance_tool "
+                "ON agent_action_logs (grievance_id, tool_name, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_notification_logs_grievance_channel "
+                "ON notification_logs (grievance_id, channel, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_event_status "
+                "ON webhook_deliveries (event_type, status, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_mock_grievance_history_grievance_id "
+                "ON mock_grievance_history (grievance_id)"
             )
         )
 

@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import operator
 import secrets
 import threading
@@ -6,6 +7,7 @@ from typing import Annotated, Any, TypedDict
 
 from app.config import BACKEND_DIR, DATABASE_URL
 from app.services.ground_truth_service import match_master_case
+from app.services.incident_service import format_incident_code, format_ticket_code
 
 
 class PolicyState(TypedDict, total=False):
@@ -27,8 +29,14 @@ class PolicyState(TypedDict, total=False):
     dispatch_allowed: bool
     matched_factors: list[str]
     decision: str
+    executed_tools: list[dict[str, Any]]
+    work_order_id: str | None
+    assigned_officer_name: str | None
+    assigned_officer_role: str | None
+    final_status: str | None
 
 
+_logger = logging.getLogger("lokvani.policy_gate")
 _graph = None
 _saver_context = None
 _lock = threading.Lock()
@@ -36,6 +44,11 @@ _available = False
 _setup_error: str | None = None
 _checkpoint_backend = "unavailable"
 _attempted = False
+
+# Ephemeral runtime context registry keyed by per-invocation execution_token so
+# SQLAlchemy sessions & PII never enter LangGraph checkpointer state snapshots.
+_ctx_lock = threading.Lock()
+_EXECUTION_CONTEXTS: dict[str, dict[str, Any]] = {}
 
 
 def _apply_reference(state: PolicyState) -> PolicyState:
@@ -83,6 +96,247 @@ def _incident_gate(state: PolicyState) -> PolicyState:
     }
 
 
+def _execute_autonomous_actions(state: PolicyState, config: dict[str, Any] | None = None) -> PolicyState:
+    """Post-gate LangGraph execution node dispatching real backend DB, notification, and webhook tools."""
+    configurable = (config or {}).get("configurable") or {}
+    token = configurable.get("execution_token")
+    ctx: dict[str, Any] | None = None
+    if token:
+        with _ctx_lock:
+            ctx = _EXECUTION_CONTEXTS.pop(str(token), None)
+
+    if not ctx or not ctx.get("execute_actions") or not ctx.get("db") or not ctx.get("grievance_id"):
+        return {"executed_tools": []}
+
+    from app.services.agent_tools import (
+        assign_department_and_assignee,
+        dispatch_webhook_sync,
+        resolve_department_assignee,
+        send_status_notification,
+        update_grievance_state,
+    )
+
+    db = ctx["db"]
+    grievance_id = int(ctx["grievance_id"])
+    ticket_id = format_ticket_code(grievance_id)
+    incident_code = ctx.get("root_incident_id") or (
+        format_incident_code(ctx["root_incident_numeric_id"])
+        if ctx.get("root_incident_numeric_id")
+        else None
+    )
+    tier = state.get("proposed_tier") or "TYPE_3_INVALID"
+    category = state.get("category") or "Needs Manual Review"
+    ward = ctx.get("ward") or ctx.get("region") or "Nanded"
+    citizen_email = ctx.get("citizen_email") or f"citizen-{grievance_id}@lokvani.local"
+    authority_id = ctx.get("authority_id") or state.get("authority_id")
+    trace_id = ctx.get("trace_id")
+    duplicate = bool(state.get("duplicate"))
+    duplicate_work_order_id = ctx.get("duplicate_work_order_id")
+
+    receipts: list[dict[str, Any]] = []
+    work_order_id: str | None = duplicate_work_order_id
+    officer_name: str | None = None
+    officer_role: str | None = None
+    final_status: str | None = None
+
+    if tier == "TYPE_1_SENSITIVE":
+        state_receipt = update_grievance_state(
+            grievance_id,
+            "HUMAN_REVIEW",
+            actor="AI_POLICY_GATE",
+            reason="Sensitive/critical public safety signal routed to District Authority human review.",
+            db=db,
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(state_receipt)
+        final_status = "HUMAN_REVIEW"
+
+        collector = resolve_department_assignee(
+            db,
+            department="District Collectorate Apex",
+            ward=ward,
+            category=category,
+            authority_id="auth-district-collector",
+        )
+        officer_name = collector["officer_name"]
+        officer_role = collector["officer_role"]
+
+        alert_msg = (
+            f"PRIORITY ALERT ({ticket_id} · {category} · {ward}): "
+            f"Flagged by Tier 1 safety gate and locked in HUMAN_REVIEW for immediate District verification."
+        )
+        email_receipt = send_status_notification(
+            grievance_id,
+            collector["officer_email"],
+            "EMAIL",
+            alert_msg,
+            recipient_role="DISTRICT_COLLECTOR",
+            subject=f"[CRITICAL] Tier 1 Human Review Locked: {ticket_id}",
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        wa_receipt = send_status_notification(
+            grievance_id,
+            collector["officer_whatsapp"],
+            "WHATSAPP",
+            alert_msg,
+            recipient_role="DISTRICT_COLLECTOR",
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.extend([email_receipt, wa_receipt])
+
+        webhook_receipt = dispatch_webhook_sync(
+            "tier1.human_review_locked",
+            {
+                "event": "tier1.human_review_locked",
+                "ticket_id": ticket_id,
+                "grievance_id": grievance_id,
+                "root_incident_id": incident_code,
+                "tier": tier,
+                "category": category,
+                "priority": state.get("priority", "Critical"),
+                "status": "HUMAN_REVIEW",
+                "assigned_authority_id": authority_id or "auth-district-collector",
+                "ward": ward,
+            },
+            grievance_id=grievance_id,
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(webhook_receipt)
+
+    elif tier == "TYPE_2_AUTOMATED":
+        assign_receipt = assign_department_and_assignee(
+            grievance_id,
+            department=authority_id or category,
+            ward=ward,
+            db=db,
+            actor="AI_POLICY_GATE",
+            authority_id=authority_id,
+            create_work_order=not duplicate,
+            duplicate_work_order_id=duplicate_work_order_id,
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(assign_receipt)
+        assign_data = assign_receipt.get("data") or {}
+        work_order_id = assign_data.get("work_order_id") or duplicate_work_order_id
+        officer_name = assign_data.get("officer_name")
+        officer_role = assign_data.get("officer_role")
+        final_status = assign_data.get("status", "ASSIGNED")
+
+        wo_clause = f" · Work Order {work_order_id}" if work_order_id else ""
+        citizen_msg = (
+            f"Ticket {ticket_id}{wo_clause} has been autonomously assigned to {officer_name} "
+            f"({officer_role}, {assign_data.get('department', category)}) for {ward}."
+        )
+        notif_email = send_status_notification(
+            grievance_id,
+            citizen_email,
+            "EMAIL",
+            citizen_msg,
+            recipient_role="CITIZEN",
+            subject=f"LokVani Ticket {ticket_id} Dispatched{wo_clause}",
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        notif_wa = send_status_notification(
+            grievance_id,
+            assign_data.get("officer_whatsapp") or "+91-98000-00501",
+            "WHATSAPP",
+            f"New {ticket_id}{wo_clause} assigned for {ward} ({category}). Lead: {officer_name}.",
+            recipient_role="DEPARTMENT_OFFICER",
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.extend([notif_email, notif_wa])
+
+        webhook_receipt = dispatch_webhook_sync(
+            "ticket.assigned",
+            {
+                "event": "ticket.assigned",
+                "ticket_id": ticket_id,
+                "grievance_id": grievance_id,
+                "root_incident_id": incident_code,
+                "work_order_id": work_order_id,
+                "tier": tier,
+                "category": category,
+                "priority": state.get("priority", "Medium"),
+                "status": final_status,
+                "authority_id": assign_data.get("authority_id") or authority_id,
+                "assigned_officer": officer_name,
+                "ward": ward,
+                "duplicate_linked": duplicate,
+            },
+            grievance_id=grievance_id,
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(webhook_receipt)
+
+    else:
+        state_receipt = update_grievance_state(
+            grievance_id,
+            "CLARIFICATION_NEEDED",
+            actor="AI_POLICY_GATE",
+            reason="Unclear or incomplete details detected; retained for human desk with citizen clarification request.",
+            db=db,
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(state_receipt)
+        final_status = "CLARIFICATION_NEEDED"
+
+        clarification_msg = (
+            f"Ticket {ticket_id} is retained under status CLARIFICATION_NEEDED. "
+            f"Please share the exact ward, landmark, and specific civic issue so District staff can dispatch field crews."
+        )
+        notif_email = send_status_notification(
+            grievance_id,
+            citizen_email,
+            "EMAIL",
+            clarification_msg,
+            recipient_role="CITIZEN",
+            subject=f"Action Requested: Clarify Details for {ticket_id}",
+            db=db,
+            actor="AI_POLICY_GATE",
+            trace_id=trace_id,
+            auto_commit=False,
+        )
+        receipts.append(notif_email)
+
+    return {
+        "executed_tools": [
+            {
+                "action_log_id": item.get("action_log_id"),
+                "tool_name": item.get("tool_name"),
+                "result_status": item.get("result_status"),
+                "result_summary": item.get("result_summary"),
+                "execution_ms": item.get("execution_ms"),
+            }
+            for item in receipts
+        ],
+        "work_order_id": work_order_id,
+        "assigned_officer_name": officer_name,
+        "assigned_officer_role": officer_role,
+        "final_status": final_status,
+    }
+
+
 def configure_policy_gate() -> bool:
     global _graph, _saver_context, _available, _setup_error, _checkpoint_backend, _attempted
     with _lock:
@@ -99,10 +353,12 @@ def configure_policy_gate() -> bool:
             builder.add_node("reference", _apply_reference)
             builder.add_node("safety", _safety_gate)
             builder.add_node("incident", _incident_gate)
+            builder.add_node("execute_actions", _execute_autonomous_actions)
             builder.add_edge(START, "reference")
             builder.add_edge("reference", "safety")
             builder.add_edge("safety", "incident")
-            builder.add_edge("incident", END)
+            builder.add_edge("incident", "execute_actions")
+            builder.add_edge("execute_actions", END)
 
             saver = None
             context = None
@@ -184,6 +440,16 @@ def run_policy_gate(
     duplicate: bool = False,
     matched_factors: list[str] | None = None,
     intake_ready: bool = True,
+    execute_actions: bool = False,
+    db: Any = None,
+    grievance_id: int | None = None,
+    citizen_email: str | None = None,
+    ward: str | None = None,
+    region: str | None = None,
+    root_incident_id: str | None = None,
+    root_incident_numeric_id: int | None = None,
+    duplicate_work_order_id: str | None = None,
+    trace_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     reference = match_master_case(description)
     output = dict(triage)
@@ -216,10 +482,11 @@ def run_policy_gate(
         )
         output["tier"] = "TYPE_1_SENSITIVE"
         output["priority"] = "Critical"
-        output["status"] = "Escalated to Rank #1"
+        output["status"] = "HUMAN_REVIEW"
         output["aiReasoning"] = "A safety-first policy gate routed this case to District Authority human review."
         if district:
             output["suggestedAuthorityId"] = district.get("id") if isinstance(district, dict) else district.id
+
     graph_state: PolicyState = {
         "policy_version": "policy-gate-v1",
         "language": language,
@@ -239,16 +506,45 @@ def run_policy_gate(
     }
     if _graph is None:
         configure_policy_gate()
+
+    execution_token: str | None = None
+    if execute_actions and db is not None and grievance_id is not None:
+        execution_token = secrets.token_hex(16)
+        with _ctx_lock:
+            _EXECUTION_CONTEXTS[execution_token] = {
+                "execute_actions": True,
+                "db": db,
+                "grievance_id": grievance_id,
+                "citizen_email": citizen_email,
+                "ward": ward,
+                "region": region or output.get("region"),
+                "authority_id": output.get("suggestedAuthorityId"),
+                "root_incident_id": root_incident_id,
+                "root_incident_numeric_id": root_incident_numeric_id,
+                "duplicate_work_order_id": duplicate_work_order_id,
+                "trace_id": trace_id,
+            }
+
+    run_config: dict[str, Any] = {
+        "configurable": {
+            "thread_id": _thread_id(session_id),
+            **({"execution_token": execution_token} if execution_token else {}),
+        }
+    }
+
     result = dict(graph_state)
-    if _graph is not None:
-        result.update(
-            _graph.invoke(
-                graph_state,
-                config={"configurable": {"thread_id": _thread_id(session_id)}},
-            )
-        )
-    else:
-        result.update(_incident_gate(graph_state))
+    try:
+        if _graph is not None:
+            result.update(_graph.invoke(graph_state, config=run_config))
+        else:
+            result.update(_incident_gate(graph_state))
+            if execution_token:
+                result.update(_execute_autonomous_actions(result, config=run_config))
+    finally:
+        if execution_token:
+            with _ctx_lock:
+                _EXECUTION_CONTEXTS.pop(execution_token, None)
+
     if safety_signal:
         output["tier"] = "TYPE_1_SENSITIVE"
         output["priority"] = "Critical"
@@ -260,12 +556,14 @@ def run_policy_gate(
     }
     if output.get("tier") in tier_labels:
         output["tierLabel"] = tier_labels[output["tier"]]
-        if output["tier"] == "TYPE_1_SENSITIVE":
-            output["status"] = "Escalated to Rank #1"
+        if result.get("final_status"):
+            output["status"] = result["final_status"]
+        elif output["tier"] == "TYPE_1_SENSITIVE":
+            output["status"] = "HUMAN_REVIEW"
         elif output["tier"] == "TYPE_3_INVALID":
-            output["status"] = "Pending"
+            output["status"] = "CLARIFICATION_NEEDED"
         else:
-            output["status"] = "AI Auto-Dispatched"
+            output["status"] = "ASSIGNED"
     output["suggestedAuthorityId"] = result.get("authority_id") or output.get("suggestedAuthorityId")
     result["ground_truth_case_id"] = reference.get("case_id") if reference else None
     result["ground_truth_score"] = reference.get("score", 0.0) if reference else 0.0

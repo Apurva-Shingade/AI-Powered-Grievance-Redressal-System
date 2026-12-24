@@ -256,12 +256,12 @@ def search_cases(
 def find_precedents(db, description: str, *, exclude_grievance_id: int | None = None, limit: int = 3) -> list[dict[str, Any]]:
     from app.db import models
 
-    matches = search_cases(description, limit=20, where={"status": "Resolved"})
+    matches = search_cases(description, limit=20)
     resolved_ids = [
         item["grievance_id"] for item in matches
         if item["grievance_id"] != exclude_grievance_id
         and item["similarity"] >= 0.25
-        and item["metadata"].get("status") == "Resolved"
+        and item["metadata"].get("status") in {"Resolved", "RESOLVED"}
     ]
     similarity_by_id = {item["grievance_id"]: item["similarity"] for item in matches}
     if not resolved_ids:
@@ -269,7 +269,7 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
         recent_resolved = (
             db.query(models.Grievance, models.GrievanceTriage)
             .outerjoin(models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id)
-            .filter(models.Grievance.status == "Resolved")
+            .filter(models.Grievance.status.in_(["Resolved", "RESOLVED"]))
             .order_by(models.Grievance.created_at.desc())
             .limit(100)
             .all()
@@ -306,7 +306,7 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
         if not pair:
             continue
         grievance, triage = pair
-        if grievance.id == exclude_grievance_id or grievance.status != "Resolved":
+        if grievance.id == exclude_grievance_id or grievance.status not in {"Resolved", "RESOLVED"}:
             continue
         results.append({
             "ticket_id": f"GRV-{grievance.id:06d}",

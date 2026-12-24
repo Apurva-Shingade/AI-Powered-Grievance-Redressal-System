@@ -46,7 +46,7 @@ def _reassign_active_grievances(
         .join(GrievanceTriage, Grievance.id == GrievanceTriage.grievance_id)
         .filter(
             GrievanceTriage.assigned_authority_id == authority.id,
-            Grievance.status != "Resolved",
+            Grievance.status.notin_(["Resolved", "RESOLVED"]),
         )
         .all()
     )

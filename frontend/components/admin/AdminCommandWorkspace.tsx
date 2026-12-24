@@ -41,6 +41,8 @@ import OfficerAuditPanel from "@/components/admin/OfficerAuditPanel";
 import PolicyReadinessPanel from "@/components/admin/PolicyReadinessPanel";
 import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
 import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
+import ProactiveSlaPanel from "@/components/admin/ProactiveSlaPanel";
+import AutonomousActionsPanel from "@/components/admin/AutonomousActionsPanel";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
@@ -86,7 +88,7 @@ import {
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
-export type CommandTabKey = "queue" | "hierarchy" | "map" | "analytics";
+export type CommandTabKey = "queue" | "escalations" | "actions" | "hierarchy" | "map" | "analytics";
 
 interface AdminCommandWorkspaceProps {
   initialTab?: CommandTabKey;
@@ -94,10 +96,16 @@ interface AdminCommandWorkspaceProps {
 
 const ALL_STATUSES: GrievanceStatus[] = [
   "Pending",
+  "OPEN",
+  "HUMAN_REVIEW",
   "Escalated to Rank #1",
+  "ASSIGNED",
   "Transferred",
   "AI Auto-Dispatched",
+  "IN_PROGRESS",
   "In Progress",
+  "CLARIFICATION_NEEDED",
+  "RESOLVED",
   "Resolved",
 ];
 
@@ -210,14 +218,17 @@ export default function AdminCommandWorkspace({
     const type2 = scopedGrievances.filter((g) => g.tier === "TYPE_2_AUTOMATED");
     const type3 = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID");
     const activeEscalated = scopedGrievances.filter(
-      (g) => g.tier === "TYPE_1_SENSITIVE" && g.status !== "Resolved"
+      (g) => g.tier === "TYPE_1_SENSITIVE" && g.status !== "Resolved" && g.status !== "RESOLVED"
     ).length;
     const actionable = type1.length + type2.length;
     const resolvedOrHandled = scopedGrievances.filter(
       (g) =>
         g.status === "Resolved" ||
+        g.status === "RESOLVED" ||
         g.status === "Transferred" ||
+        g.status === "ASSIGNED" ||
         g.status === "AI Auto-Dispatched" ||
+        g.status === "IN_PROGRESS" ||
         g.status === "In Progress"
     ).length;
     const slaPct =
@@ -344,7 +355,7 @@ export default function AdminCommandWorkspace({
     if (busyTicketKey) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
-    if (nextStatus === "Resolved" && grievance.tier === "TYPE_1_SENSITIVE" && !resolutionNote?.trim()) {
+    if ((nextStatus === "Resolved" || nextStatus === "RESOLVED") && grievance.tier === "TYPE_1_SENSITIVE" && !resolutionNote?.trim()) {
       setWorkflowError("Sensitive grievances require a human resolution note before they can be closed.");
       setInspectedId(grievance.id);
       setResolutionNoteDraft(grievance.resolutionNote ?? "");
@@ -525,15 +536,24 @@ export default function AdminCommandWorkspace({
 
   const analyticsStatusCounts = useMemo(() => {
     const pending = scopedGrievances.filter(
-      (g) => g.status === "Pending" || g.status === "Escalated to Rank #1"
+      (g) =>
+        g.status === "Pending" ||
+        g.status === "OPEN" ||
+        g.status === "HUMAN_REVIEW" ||
+        g.status === "CLARIFICATION_NEEDED" ||
+        g.status === "Escalated to Rank #1"
     ).length;
     const inProgress = scopedGrievances.filter(
       (g) =>
+        g.status === "ASSIGNED" ||
         g.status === "AI Auto-Dispatched" ||
         g.status === "Transferred" ||
+        g.status === "IN_PROGRESS" ||
         g.status === "In Progress"
     ).length;
-    const resolved = scopedGrievances.filter((g) => g.status === "Resolved").length;
+    const resolved = scopedGrievances.filter(
+      (g) => g.status === "Resolved" || g.status === "RESOLVED"
+    ).length;
     return { pending, inProgress, resolved, total: scopedGrievances.length };
   }, [scopedGrievances]);
 
@@ -549,6 +569,8 @@ export default function AdminCommandWorkspace({
     tierLevel === "LOCAL_BODY"
       ? ([
           { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
+          { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
+          { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "map", label: "Exact Problem Map", icon: MapIcon },
         ] as const)
       : ([
@@ -557,6 +579,8 @@ export default function AdminCommandWorkspace({
             label: tierLevel === "DISTRICT" ? "Live Escalations & Transfer" : "Tahsil Dispatch Queue",
             icon: Layers,
           },
+          { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
+          { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "hierarchy", label: "Authority Tiers & Status", icon: Crown },
           { key: "map", label: "Exact Problem Map", icon: MapIcon },
           { key: "analytics", label: "Demand Forecasting", icon: BarChart3 },
@@ -865,6 +889,11 @@ export default function AdminCommandWorkspace({
                             {entry.workOrderId}
                           </span>
                         )}
+                        {g.assignedOfficerName && (
+                          <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]">
+                            Lead: {g.assignedOfficerName}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="text-base sm:text-lg font-bold text-[#18181B]">{g.title}</h3>
@@ -1146,6 +1175,34 @@ export default function AdminCommandWorkspace({
             )}
           </div>
         </div>
+      )}
+
+      {activeTab === "escalations" && (
+        <ProactiveSlaPanel
+          onInspectTicket={(ticketId) => {
+            const match = grievances.find((item) => item.id === ticketId);
+            setInspectedId(ticketId);
+            setResolutionNoteDraft(match?.resolutionNote ?? "");
+          }}
+          onEscalateTicket={async (numericId) => {
+            setWorkflowError("");
+            await api.put(`/grievance/${numericId}/status`, {
+              status: "Escalated to Rank #1",
+            });
+            await fetchAdminGrievances();
+          }}
+        />
+      )}
+
+      {activeTab === "actions" && (
+        <AutonomousActionsPanel
+          canOverrideWebhook={tierLevel === "DISTRICT"}
+          onInspectTicket={(ticketId) => {
+            const match = grievances.find((item) => item.id === ticketId);
+            setInspectedId(ticketId);
+            setResolutionNoteDraft(match?.resolutionNote ?? "");
+          }}
+        />
       )}
 
       {activeTab === "hierarchy" && tierLevel !== "LOCAL_BODY" && (
