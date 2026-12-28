@@ -16,6 +16,12 @@ import {
   type MatchMetadata,
   type NotificationChannel,
   type NotificationLogItem,
+  type ObservabilityActor,
+  type ObservabilityPolicyTier,
+  type ObservabilityStatsResponse,
+  type ObservabilityStatusBadge,
+  type PublicTraceItem,
+  type PublicTraceListResponse,
   type RecurringWardSummary,
   type RootIncidentDetail,
   type SimulatedGrievance,
@@ -967,5 +973,105 @@ export async function sendTestWebhook(payload?: {
     actionLogId: data.action_log_id ?? undefined,
     executionMs: Number(data.execution_ms ?? 0),
     message: data.message,
+  };
+}
+
+interface ApiObservabilityNodeSpan {
+  node: string;
+  duration_ms: number;
+  status: string;
+  summary: string;
+}
+
+interface ApiPublicTrace {
+  trace_id: string;
+  grievance_id: string;
+  timestamp: string;
+  node_path: string[];
+  node_spans: ApiObservabilityNodeSpan[];
+  policy_tier: ObservabilityPolicyTier;
+  decision: string;
+  status_badge: ObservabilityStatusBadge;
+  actor: ObservabilityActor;
+  category?: string | null;
+  ward?: string | null;
+  total_latency_ms: number;
+  model_name: string;
+  langfuse_url?: string | null;
+  is_public_trace: boolean;
+  redacted_summary: string;
+}
+
+interface ApiPublicTraceListResponse {
+  traces: ApiPublicTrace[];
+  total: number;
+  langfuse_configured: boolean;
+  public_traces_enabled: boolean;
+}
+
+interface ApiObservabilityStatsResponse {
+  total_traces: number;
+  avg_latency_ms: number;
+  success_rate_pct: number;
+  by_policy_tier: Record<string, number>;
+  by_decision: Record<string, number>;
+  langfuse_configured: boolean;
+  public_traces_enabled: boolean;
+}
+
+export async function fetchPublicObservabilityTraces(filters?: {
+  policyTier?: string;
+  decision?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<PublicTraceListResponse> {
+  const { data } = await api.get<ApiPublicTraceListResponse>("/api/observability/traces", {
+    params: {
+      policy_tier: filters?.policyTier && filters.policyTier !== "ALL" ? filters.policyTier : undefined,
+      decision: filters?.decision && filters.decision !== "ALL" ? filters.decision : undefined,
+      limit: filters?.limit ?? 50,
+      offset: filters?.offset ?? 0,
+    },
+  });
+  return {
+    traces: (data.traces || []).map((t): PublicTraceItem => ({
+      traceId: t.trace_id,
+      grievanceId: t.grievance_id,
+      timestamp: t.timestamp,
+      nodePath: t.node_path || [],
+      nodeSpans: (t.node_spans || []).map((s) => ({
+        node: s.node,
+        durationMs: Number(s.duration_ms ?? 0),
+        status: s.status,
+        summary: s.summary,
+      })),
+      policyTier: t.policy_tier,
+      decision: t.decision,
+      statusBadge: t.status_badge,
+      actor: t.actor,
+      category: t.category || undefined,
+      ward: t.ward || undefined,
+      totalLatencyMs: Number(t.total_latency_ms ?? 0),
+      modelName: t.model_name,
+      langfuseUrl: t.langfuse_url ?? null,
+      isPublicTrace: Boolean(t.is_public_trace),
+      redactedSummary: t.redacted_summary,
+    })),
+    total: Number(data.total ?? 0),
+    langfuseConfigured: Boolean(data.langfuse_configured),
+    publicTracesEnabled: Boolean(data.public_traces_enabled),
+  };
+}
+
+export async function fetchPublicObservabilityStats(): Promise<ObservabilityStatsResponse> {
+  const { data } = await api.get<ApiObservabilityStatsResponse>("/api/observability/stats");
+  return {
+    totalTraces: Number(data.total_traces ?? 0),
+    avgLatencyMs: Number(data.avg_latency_ms ?? 0),
+    successRatePct: Number(data.success_rate_pct ?? 0),
+    byPolicyTier: data.by_policy_tier || {},
+    byDecision: data.by_decision || {},
+    langfuseConfigured: Boolean(data.langfuse_configured),
+    publicTracesEnabled: Boolean(data.public_traces_enabled),
   };
 }

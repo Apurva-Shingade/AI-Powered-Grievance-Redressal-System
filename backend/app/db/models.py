@@ -554,3 +554,32 @@ class NotificationLog(Base):
 
     grievance = relationship("Grievance")
 
+
+class AiAuditLog(Base):
+    """PII-redacted agentic LangGraph execution trace ledger for public observability."""
+
+    __tablename__ = "ai_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trace_id = Column(String(64), nullable=False, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    policy_tier = Column(String(40), nullable=False, index=True)
+    decision = Column(String(60), nullable=False, index=True)
+    actor = Column(String(60), nullable=False, default="AI_SYSTEM")
+    node_path = Column(JSON, nullable=False, default=list)
+    node_spans = Column(JSON, nullable=False, default=list)
+    total_latency_ms = Column(Float, nullable=False, default=0.0)
+    model_name = Column(String(80), nullable=False, default="gemini-2.5-flash")
+    langfuse_url = Column(String(500), nullable=True)
+    is_public_trace = Column(Boolean, nullable=False, default=False)
+    redacted_summary = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance")
+
+

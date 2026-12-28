@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 import hashlib
 import logging
 import secrets
+import time
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Response, status
@@ -23,7 +24,13 @@ from app.services.incident_service import (
     format_ticket_code,
     propagate_incident_status,
 )
-from app.services.observability_service import observe_policy
+from app.services.observability_service import (
+    derive_decision_and_badge,
+    normalize_policy_tier,
+    observe_policy,
+    record_ai_audit_log,
+    stable_trace_id,
+)
 from app.services.policy_gate import run_policy_gate
 from app.services.triage_service import classify_grievance
 from app.services.webhook_service import deliver_pending_webhooks, enqueue_webhook, scan_sla_prebreaches
@@ -318,6 +325,7 @@ def submit_grievance(
         raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
     authorities = get_cached_public_authorities(db)
     triage_description = payload.normalized_description or payload.description
+    t_intent_started = time.perf_counter()
     triage = classify_grievance(
         triage_description,
         authorities=authorities or None,
@@ -330,6 +338,9 @@ def submit_grievance(
     )
     if original_triage["tier"] == "TYPE_1_SENSITIVE":
         triage = original_triage
+    intent_ms = round((time.perf_counter() - t_intent_started) * 1000.0, 2)
+
+    t_cluster_started = time.perf_counter()
     duplicate = find_duplicate_candidate(
         db,
         description=triage_description,
@@ -339,6 +350,7 @@ def submit_grievance(
         latitude=payload.latitude,
         longitude=payload.longitude,
     )
+    cluster_detect_ms = round((time.perf_counter() - t_cluster_started) * 1000.0, 2)
     region = payload.ward or payload.region or triage["region"]
     latitude = payload.latitude
     longitude = payload.longitude
@@ -375,6 +387,7 @@ def submit_grievance(
         db.add(grievance)
         db.flush()
         ticket_id = format_ticket_code(grievance.id)
+        t_attach_started = time.perf_counter()
         incident_membership, incident_root, root_incident = attach_to_root_incident(
             db,
             grievance,
@@ -383,6 +396,7 @@ def submit_grievance(
             ward=payload.ward,
             work_order_id=dup_work_order_id,
         )
+        cluster_total_ms = round(cluster_detect_ms + (time.perf_counter() - t_attach_started) * 1000.0, 2)
         grievance.triage = models.GrievanceTriage(
             tier=triage["tier"],
             tier_label=triage["tierLabel"],
@@ -402,6 +416,7 @@ def submit_grievance(
         )
         db.flush()
 
+        t_gate_started = time.perf_counter()
         with observe_policy(
             operation="grievance.policy_gate",
             seed=payload.session_id or secrets.token_hex(20),
@@ -427,6 +442,7 @@ def submit_grievance(
                 duplicate_work_order_id=dup_work_order_id,
                 trace_id=telemetry.get("trace_id"),
             )
+        gate_total_ms = round((time.perf_counter() - t_gate_started) * 1000.0, 2)
 
         grievance.category = triage["category"]
         grievance.priority = triage["priority"]
@@ -455,7 +471,9 @@ def submit_grievance(
         work_order_id = policy_result.get("work_order_id") or grievance.triage.work_order_id
         status_value = grievance.status
 
+        t_rag_started = time.perf_counter()
         precedents = find_precedents(db, triage_description, limit=3)
+        rag_ms = round((time.perf_counter() - t_rag_started) * 1000.0, 2)
         if policy_result.get("ground_truth_resolution_note"):
             precedents.insert(0, {
                 "category": triage["category"],
@@ -596,6 +614,88 @@ def submit_grievance(
                 },
             )
         db.add_all(actions)
+
+        executed_tools = policy_result.get("executed_tools", []) or []
+        tool_dispatch_ms = round(sum(float(item.get("execution_ms") or 0.0) for item in executed_tools), 2)
+        gate_only_ms = round(max(0.1, gate_total_ms - tool_dispatch_ms), 2)
+        total_trace_ms = round(intent_ms + rag_ms + cluster_total_ms + gate_only_ms + tool_dispatch_ms, 2)
+        policy_tier_norm = normalize_policy_tier(triage["tier"])
+        trace_decision, trace_badge = derive_decision_and_badge(
+            policy_tier=policy_tier_norm,
+            status=status_value,
+            work_order_id=work_order_id,
+            is_duplicate=bool(duplicate),
+        )
+        effective_trace_id = telemetry.get("trace_id") or stable_trace_id(
+            f"lokvani-{ticket_id}-{grievance.id}"
+        )
+        incident_code_val = root_incident.incident_code or format_incident_code(root_incident.id)
+        ward_display = payload.ward or grievance.region or "Nanded"
+        tool_names_used = [str(item.get("tool_name") or "tool") for item in executed_tools]
+        tool_failed = any(str(item.get("result_status") or "").upper() == "FAILED" for item in executed_tools)
+        node_spans = [
+            {
+                "node": "extract_intent",
+                "duration_ms": intent_ms,
+                "status": "SUCCESS",
+                "summary": (
+                    f"Classified category '{triage['category']}', priority '{triage['priority']}' "
+                    f"in {ward_display} ({round(float(triage.get('confidence') or 0.0) * 100)}% conf)."
+                ),
+            },
+            {
+                "node": "chroma_rag_lookup",
+                "duration_ms": rag_ms,
+                "status": "SUCCESS",
+                "summary": (
+                    f"Retrieved {len(precedents)} semantic/historical precedent(s) "
+                    + (f"(ground truth {policy_result.get('ground_truth_case_id')})" if policy_result.get("ground_truth_case_id") else "for triage grounding.")
+                ),
+            },
+            {
+                "node": "geo_temporal_clustering",
+                "duration_ms": cluster_total_ms,
+                "status": "SUCCESS",
+                "summary": (
+                    f"Linked {ticket_id} to active incident {incident_code_val} via {', '.join(duplicate.get('factors') or ['cluster'])}."
+                    if duplicate
+                    else f"Opened root incident {incident_code_val} (no active duplicate within configured 72h / 1.0km window)."
+                ),
+            },
+            {
+                "node": "3_tier_policy_gate",
+                "duration_ms": gate_only_ms,
+                "status": trace_badge,
+                "summary": f"LangGraph policy gate evaluated {policy_tier_norm} -> decision {trace_decision}.",
+            },
+            {
+                "node": "tool_dispatch",
+                "duration_ms": tool_dispatch_ms,
+                "status": "FAILED" if tool_failed else "SUCCESS",
+                "summary": (
+                    f"Executed {len(tool_names_used)} backend tool(s): {', '.join(tool_names_used)}."
+                    if tool_names_used
+                    else "Policy held without external dispatch."
+                ),
+            },
+        ]
+        record_ai_audit_log(
+            db,
+            trace_id=effective_trace_id,
+            grievance_id=grievance.id,
+            policy_tier=policy_tier_norm,
+            decision=trace_decision,
+            actor="AI_SYSTEM",
+            node_spans=node_spans,
+            total_latency_ms=total_trace_ms,
+            langfuse_url=telemetry.get("trace_url"),
+            is_public_trace=bool(telemetry.get("is_public")),
+            redacted_summary=(
+                f"{policy_tier_norm} processed for {triage['category']} in {ward_display} -> {trace_decision}"
+            ),
+            known_names=[current_user.name],
+        )
+
         db.commit()
         grievance = _get_grievance(db, grievance.id)
     except HTTPException:

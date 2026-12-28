@@ -691,3 +691,59 @@ export function formatCivicDate(iso?: string): string {
     minute: "2-digit",
   });
 }
+
+export type ObservabilityPolicyTier =
+  | "TIER_1_SENSITIVE"
+  | "TIER_2_ROUTINE"
+  | "TIER_3_CLARIFICATION";
+
+export type ObservabilityStatusBadge =
+  | "SUCCESS"
+  | "HUMAN_REVIEW"
+  | "CLARIFICATION";
+
+export type ObservabilityActor = "AI_SYSTEM" | "HUMAN_OFFICER";
+
+export interface ObservabilityNodeSpan {
+  node: string;
+  durationMs: number;
+  status: string;
+  summary: string;
+}
+
+export interface PublicTraceItem {
+  traceId: string;
+  grievanceId: string;
+  timestamp: string;
+  nodePath: string[];
+  nodeSpans: ObservabilityNodeSpan[];
+  policyTier: ObservabilityPolicyTier;
+  decision: string;
+  statusBadge: ObservabilityStatusBadge;
+  actor: ObservabilityActor;
+  category?: string;
+  ward?: string;
+  totalLatencyMs: number;
+  modelName: string;
+  langfuseUrl?: string | null;
+  isPublicTrace: boolean;
+  redactedSummary: string;
+}
+
+export interface PublicTraceListResponse {
+  traces: PublicTraceItem[];
+  total: number;
+  langfuseConfigured: boolean;
+  publicTracesEnabled: boolean;
+}
+
+export interface ObservabilityStatsResponse {
+  totalTraces: number;
+  avgLatencyMs: number;
+  successRatePct: number;
+  byPolicyTier: Record<string, number>;
+  byDecision: Record<string, number>;
+  langfuseConfigured: boolean;
+  publicTracesEnabled: boolean;
+}
+

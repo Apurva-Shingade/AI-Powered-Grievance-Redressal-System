@@ -6,6 +6,7 @@ import Link from "next/link";
 import {
   Gauge,
   NotePencil,
+  Pulse,
   ShieldCheck,
   SignIn,
   SignOut,
@@ -41,6 +42,12 @@ export default function Navbar() {
       label: "Citizen Dashboard",
       active: pathname === "/user/dashboard" || pathname === "/user",
       icon: Gauge,
+    },
+    {
+      href: "/observability",
+      label: "Traces",
+      active: pathname === "/observability",
+      icon: Pulse,
     },
   ];
 

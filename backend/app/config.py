@@ -114,3 +114,13 @@ WEBHOOK_TIMEOUT_SECONDS = min(
     ),
 )
 SIMULATE_NOTIFICATIONS = _env_bool("SIMULATE_NOTIFICATIONS", True)
+
+# LLM & Langfuse public observability configuration
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+LANGFUSE_HOST = (
+    os.getenv("LANGFUSE_HOST", "").strip()
+    or os.getenv("LANGFUSE_BASE_URL", "").strip()
+    or "https://cloud.langfuse.com"
+)
+LANGFUSE_MAKE_TRACES_PUBLIC = _env_bool("LANGFUSE_MAKE_TRACES_PUBLIC", False)
+

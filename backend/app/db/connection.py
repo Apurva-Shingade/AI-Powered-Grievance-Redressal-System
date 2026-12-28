@@ -195,6 +195,18 @@ def _ensure_schema_columns() -> None:
                 "ON mock_grievance_history (grievance_id)"
             )
         )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_grievance_created "
+                "ON ai_audit_logs (grievance_id, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_tier_created "
+                "ON ai_audit_logs (policy_tier, created_at)"
+            )
+        )
 
 
 def initialize_database():

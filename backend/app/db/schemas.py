@@ -492,3 +492,56 @@ class ActionSummaryResponse(BaseModel):
     simulate_notifications: bool
     assignee_directory_count: int
     registered_tools: list[str] = Field(default_factory=list)
+
+
+ObservabilityPolicyTier = Literal[
+    "TIER_1_SENSITIVE",
+    "TIER_2_ROUTINE",
+    "TIER_3_CLARIFICATION",
+]
+ObservabilityStatusBadge = Literal["SUCCESS", "HUMAN_REVIEW", "CLARIFICATION"]
+ObservabilityActor = Literal["AI_SYSTEM", "HUMAN_OFFICER"]
+
+
+class ObservabilityNodeSpan(BaseModel):
+    node: str
+    duration_ms: float
+    status: str = "SUCCESS"
+    summary: str = ""
+
+
+class PublicTraceResponse(BaseModel):
+    trace_id: str
+    grievance_id: str
+    timestamp: datetime
+    node_path: list[str] = Field(default_factory=list)
+    node_spans: list[ObservabilityNodeSpan] = Field(default_factory=list)
+    policy_tier: ObservabilityPolicyTier
+    decision: str
+    status_badge: ObservabilityStatusBadge
+    actor: ObservabilityActor
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    total_latency_ms: float
+    model_name: str
+    langfuse_url: Optional[str] = None
+    is_public_trace: bool = False
+    redacted_summary: str
+
+
+class PublicTraceListResponse(BaseModel):
+    traces: list[PublicTraceResponse] = Field(default_factory=list)
+    total: int = 0
+    langfuse_configured: bool = False
+    public_traces_enabled: bool = False
+
+
+class ObservabilityStatsResponse(BaseModel):
+    total_traces: int = 0
+    avg_latency_ms: float = 0.0
+    success_rate_pct: float = 0.0
+    by_policy_tier: dict[str, int] = Field(default_factory=dict)
+    by_decision: dict[str, int] = Field(default_factory=dict)
+    langfuse_configured: bool = False
+    public_traces_enabled: bool = False
+

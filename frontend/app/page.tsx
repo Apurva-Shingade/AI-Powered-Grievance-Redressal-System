@@ -867,6 +867,9 @@ export default function HomePage() {
               <Link000 href="/admin" className="hover:text-[#1D4ED8]">
                 Officer Command
               </Link000>
+              <Link000 href="/observability" className="hover:text-[#1D4ED8]">
+                Live Traces
+              </Link000>
               <Link003 href="mailto:kant19krishna@gmail.com" className="hover:text-[#1D4ED8]">
                 Support
               </Link003>

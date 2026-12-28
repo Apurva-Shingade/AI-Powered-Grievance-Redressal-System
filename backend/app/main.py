@@ -26,7 +26,7 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
-from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, policy, sla
+from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, observability, policy, sla
 from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
@@ -42,7 +42,7 @@ from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions")
+_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions", "/api/observability")
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
 
 
@@ -233,6 +233,7 @@ app.include_router(intake.router)
 app.include_router(policy.router)
 app.include_router(sla.router)
 app.include_router(actions.router)
+app.include_router(observability.router)
 
 
 @app.get("/")
