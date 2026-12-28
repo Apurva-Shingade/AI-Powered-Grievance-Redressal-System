@@ -279,6 +279,14 @@ class PublicObservabilityTests(unittest.TestCase):
                 self.assertTrue(trace["langfuse_url"].startswith("https://cloud.langfuse.com/"))
                 self.assertTrue(trace["is_public_trace"])
                 self.assertIn(trace["actor"], {"AI_SYSTEM", "HUMAN_OFFICER"})
+                self.assertNotIn("9460%", trace["node_spans"][0]["summary"])
+                self.assertNotIn("9740%", trace["node_spans"][0]["summary"])
+
+            self.assertEqual(observability_service.format_confidence_pct(94.6), "94.6%")
+            self.assertEqual(observability_service.format_confidence_pct(0.946), "94.6%")
+            self.assertEqual(observability_service.format_confidence_pct(0.92), "92%")
+            self.assertEqual(observability_service.format_confidence_pct(70.0), "70%")
+            self.assertIn("94.6% conf", raw_json)
 
             # Check filters
             t1_filtered = client.get("/api/observability/traces?policy_tier=TIER_1_SENSITIVE").json()

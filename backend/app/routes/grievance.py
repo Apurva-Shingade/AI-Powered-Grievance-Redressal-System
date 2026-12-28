@@ -26,6 +26,7 @@ from app.services.incident_service import (
 )
 from app.services.observability_service import (
     derive_decision_and_badge,
+    format_confidence_pct,
     normalize_policy_tier,
     observe_policy,
     record_ai_audit_log,
@@ -640,7 +641,7 @@ def submit_grievance(
                 "status": "SUCCESS",
                 "summary": (
                     f"Classified category '{triage['category']}', priority '{triage['priority']}' "
-                    f"in {ward_display} ({round(float(triage.get('confidence') or 0.0) * 100)}% conf)."
+                    f"in {ward_display} ({format_confidence_pct(triage.get('confidence'))} conf)."
                 ),
             },
             {

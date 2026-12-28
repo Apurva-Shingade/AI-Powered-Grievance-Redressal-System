@@ -231,6 +231,28 @@ def derive_decision_and_badge(
     return "AUTO_DISPATCHED", "SUCCESS"
 
 
+def format_confidence_pct(raw_confidence: Optional[float]) -> str:
+    """Format confidence uniformly whether stored on a 0..1 or 0..100 scale."""
+    if raw_confidence is None:
+        val = 90.0
+    else:
+        val = float(raw_confidence)
+        if 0.0 < val <= 1.0:
+            val *= 100.0
+    val = max(0.0, min(100.0, val))
+    return f"{val:.1f}%" if abs(val - round(val)) >= 0.05 else f"{round(val)}%"
+
+
+def _normalize_legacy_confidence(text: str) -> str:
+    def _fix(match: re.Match[str]) -> str:
+        num = float(match.group(1))
+        if num > 100.0:
+            return f"({format_confidence_pct(num / 100.0)} conf)"
+        return match.group(0)
+
+    return re.sub(r"\((\d+(?:\.\d+)?)%\s+conf\)", _fix, text)
+
+
 def _sanitize_spans(
     spans: Iterable[dict[str, Any]],
     *,
@@ -238,12 +260,13 @@ def _sanitize_spans(
 ) -> list[dict[str, Any]]:
     sanitized: list[dict[str, Any]] = []
     for item in spans:
+        clean_summary = redact_pii(str(item.get("summary") or ""), known_names=known_names)
         sanitized.append(
             {
                 "node": str(item.get("node") or "unknown")[:60],
                 "duration_ms": round(max(0.0, float(item.get("duration_ms") or 0.0)), 2),
                 "status": str(item.get("status") or "SUCCESS")[:30],
-                "summary": redact_pii(str(item.get("summary") or ""), known_names=known_names),
+                "summary": _normalize_legacy_confidence(clean_summary),
             }
         )
     return sanitized
@@ -357,7 +380,7 @@ def _synthesize_trace_from_grievance(
     precedent_count = int(policy_details.get("precedent_count") or 0)
     category_label = grievance.category or "General Civic"
     ward_label = (triage.ward if triage else None) or grievance.region or "Nanded"
-    confidence_pct = round(float(triage.confidence if triage else 0.9) * 100)
+    confidence_label = format_confidence_pct(triage.confidence if triage else 0.9)
     incident_code = (
         (root_inc.incident_code or format_incident_code(root_inc.id))
         if root_inc
@@ -388,7 +411,7 @@ def _synthesize_trace_from_grievance(
                 "node": "extract_intent",
                 "duration_ms": intent_ms,
                 "status": "SUCCESS",
-                "summary": f"Classified category '{category_label}', priority '{grievance.priority or 'Medium'}' in {ward_label} ({confidence_pct}% conf).",
+                "summary": f"Classified category '{category_label}', priority '{grievance.priority or 'Medium'}' in {ward_label} ({confidence_label} conf).",
             },
             {
                 "node": "chroma_rag_lookup",
