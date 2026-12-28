@@ -6,6 +6,7 @@ import {
   type AgentActionLogItem,
   type AuthorityNode,
   type AuthorityTierLevel,
+  type BatchCsvUploadResponse,
   type ChecklistItem,
   type DepartmentBottleneckMetric,
   type EscalationAlertItem,
@@ -1073,5 +1074,77 @@ export async function fetchPublicObservabilityStats(): Promise<ObservabilityStat
     byDecision: data.by_decision || {},
     langfuseConfigured: Boolean(data.langfuse_configured),
     publicTracesEnabled: Boolean(data.public_traces_enabled),
+  };
+}
+
+interface ApiBatchCsvRowResult {
+  row_number: number;
+  status: "PROCESSED" | "SKIPPED" | "FAILED";
+  grievance_id?: string | null;
+  trace_id?: string | null;
+  root_incident_id?: string | null;
+  is_grouped: boolean;
+  category?: string | null;
+  ward?: string | null;
+  policy_tier?: ObservabilityPolicyTier | null;
+  decision?: string | null;
+  work_order_id?: string | null;
+  precedent_count: number;
+  top_precedent_id?: string | null;
+  top_precedent_similarity?: number | null;
+  total_latency_ms: number;
+  langfuse_url?: string | null;
+  error?: string | null;
+}
+
+interface ApiBatchCsvUploadResponse {
+  filename: string;
+  total_rows: number;
+  processed_count: number;
+  failed_count: number;
+  duplicate_grouped_count: number;
+  tier_counts: Record<string, number>;
+  sla_alerts_created: number;
+  total_batch_latency_ms: number;
+  results: ApiBatchCsvRowResult[];
+}
+
+export async function uploadJudgeBatchCsv(file: File): Promise<BatchCsvUploadResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const { data } = await api.post<ApiBatchCsvUploadResponse>("/grievance/batch-csv", formData, {
+    timeout: 180_000,
+  });
+  return {
+    filename: data.filename,
+    totalRows: Number(data.total_rows ?? 0),
+    processedCount: Number(data.processed_count ?? 0),
+    failedCount: Number(data.failed_count ?? 0),
+    duplicateGroupedCount: Number(data.duplicate_grouped_count ?? 0),
+    tierCounts: data.tier_counts || {},
+    slaAlertsCreated: Number(data.sla_alerts_created ?? 0),
+    totalBatchLatencyMs: Number(data.total_batch_latency_ms ?? 0),
+    results: (data.results || []).map((row) => ({
+      rowNumber: Number(row.row_number),
+      status: row.status,
+      grievanceId: row.grievance_id || undefined,
+      traceId: row.trace_id || undefined,
+      rootIncidentId: row.root_incident_id || undefined,
+      isGrouped: Boolean(row.is_grouped),
+      category: row.category || undefined,
+      ward: row.ward || undefined,
+      policyTier: row.policy_tier || undefined,
+      decision: row.decision || undefined,
+      workOrderId: row.work_order_id || undefined,
+      precedentCount: Number(row.precedent_count ?? 0),
+      topPrecedentId: row.top_precedent_id || undefined,
+      topPrecedentSimilarity:
+        row.top_precedent_similarity !== null && row.top_precedent_similarity !== undefined
+          ? Number(row.top_precedent_similarity)
+          : undefined,
+      totalLatencyMs: Number(row.total_latency_ms ?? 0),
+      langfuseUrl: row.langfuse_url ?? null,
+      error: row.error || undefined,
+    })),
   };
 }

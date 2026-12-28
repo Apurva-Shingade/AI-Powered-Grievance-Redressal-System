@@ -17,6 +17,7 @@ import {
   ClipboardCheck,
   Crown,
   Edit3,
+  FileSpreadsheet,
   GitMerge,
   Layers,
   Map as MapIcon,
@@ -43,6 +44,7 @@ import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
 import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
 import ProactiveSlaPanel from "@/components/admin/ProactiveSlaPanel";
 import AutonomousActionsPanel from "@/components/admin/AutonomousActionsPanel";
+import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
@@ -88,7 +90,7 @@ import {
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
-export type CommandTabKey = "queue" | "escalations" | "actions" | "hierarchy" | "map" | "analytics";
+export type CommandTabKey = "queue" | "escalations" | "actions" | "judge-csv" | "hierarchy" | "map" | "analytics";
 
 interface AdminCommandWorkspaceProps {
   initialTab?: CommandTabKey;
@@ -571,6 +573,7 @@ export default function AdminCommandWorkspace({
           { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
+          { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
           { key: "map", label: "Exact Problem Map", icon: MapIcon },
         ] as const)
       : ([
@@ -581,6 +584,7 @@ export default function AdminCommandWorkspace({
           },
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
+          { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
           { key: "hierarchy", label: "Authority Tiers & Status", icon: Crown },
           { key: "map", label: "Exact Problem Map", icon: MapIcon },
           { key: "analytics", label: "Demand Forecasting", icon: BarChart3 },
@@ -1201,6 +1205,14 @@ export default function AdminCommandWorkspace({
             const match = grievances.find((item) => item.id === ticketId);
             setInspectedId(ticketId);
             setResolutionNoteDraft(match?.resolutionNote ?? "");
+          }}
+        />
+      )}
+
+      {activeTab === "judge-csv" && (
+        <JudgeCsvRunner
+          onBatchCompleted={() => {
+            void refreshBackend();
           }}
         />
       )}

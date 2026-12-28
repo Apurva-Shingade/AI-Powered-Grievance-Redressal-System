@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta
+import csv
 import hashlib
+import io
 import logging
 import secrets
 import time
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
@@ -33,6 +35,7 @@ from app.services.observability_service import (
     stable_trace_id,
 )
 from app.services.policy_gate import run_policy_gate
+from app.services.sla_predictor import evaluate_sla_risks
 from app.services.triage_service import classify_grievance
 from app.services.webhook_service import deliver_pending_webhooks, enqueue_webhook, scan_sla_prebreaches
 
@@ -41,6 +44,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/grievance", tags=["Grievance"])
 grievances_router = APIRouter(tags=["Grievance"])
 AI_ACTOR = "AI_SYSTEM"
+BATCH_CSV_MAX_BYTES = 900_000
+BATCH_CSV_MAX_ROWS = 100
+_GENERIC_CATEGORIES = {"", "Municipal Grievance", "Needs Manual Review", "General Civic", "Unknown"}
 STATUS_VALUES = {
     "Pending",
     "Escalated to Rank #1",
@@ -304,41 +310,105 @@ def _ensure_admin_scope(grievance: models.Grievance, admin: models.User, db: Ses
     return authority
 
 
-@router.post(
-    "/submit",
-    response_model=schemas.GrievanceResponse,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
-)
-@grievances_router.post(
-    "/grievances",
-    response_model=schemas.GrievanceResponse,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
-)
-def submit_grievance(
+def _deliver_pending_webhooks_bg() -> None:
+    """Deliver queued outbox webhooks after batch ingestion finishes."""
+    invalidate_analytics_cache()
+    try:
+        with SessionLocal() as bg_db:
+            deliver_pending_webhooks(bg_db)
+    except Exception:
+        logger.exception("batch_webhook_delivery_failed")
+
+
+def _normalize_csv_header(header: Optional[str]) -> str:
+    return (header or "").lstrip("\ufeff").strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def _pick_csv_value(row: dict[str, str], candidates: tuple[str, ...]) -> Optional[str]:
+    for key in candidates:
+        raw = row.get(key)
+        if raw is not None:
+            cleaned = str(raw).strip()
+            if cleaned:
+                return cleaned
+    return None
+
+
+def _parse_optional_coord(raw: Optional[str], minimum: float, maximum: float) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value < minimum or value > maximum:
+        return None
+    return value
+
+
+def _normalize_csv_language(raw: Optional[str]) -> str:
+    cleaned = (raw or "").strip().lower()
+    if cleaned in {"hi", "hindi", "hin"}:
+        return "hi"
+    if cleaned in {"mr", "marathi", "mar"}:
+        return "mr"
+    return "en"
+
+
+def _apply_csv_category_hint(
+    triage: dict,
+    category_hint: Optional[str],
+    authorities: list[dict],
+) -> None:
+    hint = (category_hint or "").strip()
+    if not hint or triage.get("tier") != "TYPE_2_AUTOMATED":
+        return
+    if triage.get("category") not in _GENERIC_CATEGORIES:
+        return
+    hint_lower = hint.lower()
+    for auth in authorities:
+        if not auth.get("active", True) or auth.get("tier_level") != "LOCAL_BODY":
+            continue
+        haystack = " ".join(
+            [
+                str(auth.get("name") or ""),
+                str(auth.get("department") or ""),
+                " ".join(str(k) for k in (auth.get("keywords") or [])),
+            ]
+        ).lower()
+        if hint_lower in haystack or str(auth.get("department") or "").lower() in hint_lower:
+            triage["category"] = hint[:100]
+            triage["suggestedAuthorityId"] = auth["id"]
+            return
+    triage["category"] = hint[:100]
+
+
+def _process_grievance_submission(
+    db: Session,
+    *,
     payload: schemas.GrievanceCreate,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user),
-):
-    if current_user.role != models.UserRole.user:
-        raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
-    authorities = get_cached_public_authorities(db)
+    current_user: models.User,
+    authorities: list[dict] | None = None,
+    category_hint: Optional[str] = None,
+) -> tuple[models.Grievance, dict]:
+    """Execute the full Triage -> 72h/1km Cluster -> 3-Tier Policy Gate -> RAG -> Observability pipeline."""
+    authorities_list = authorities if authorities is not None else get_cached_public_authorities(db)
     triage_description = payload.normalized_description or payload.description
     t_intent_started = time.perf_counter()
     triage = classify_grievance(
         triage_description,
-        authorities=authorities or None,
+        authorities=authorities_list or None,
         region=payload.ward or payload.region,
     )
     original_triage = classify_grievance(
         payload.description,
-        authorities=authorities or None,
+        authorities=authorities_list or None,
         region=payload.ward or payload.region,
     )
     if original_triage["tier"] == "TYPE_1_SENSITIVE":
         triage = original_triage
+    elif category_hint:
+        _apply_csv_category_hint(triage, category_hint, authorities_list)
     intent_ms = round((time.perf_counter() - t_intent_started) * 1000.0, 2)
 
     t_cluster_started = time.perf_counter()
@@ -361,7 +431,7 @@ def submit_grievance(
         longitude = longitude if longitude is not None else coordinates.get("lng")
 
     initial_authority_id = triage["suggestedAuthorityId"]
-    initial_assigned = next((a for a in authorities if a["id"] == initial_authority_id), None)
+    initial_assigned = next((a for a in authorities_list if a["id"] == initial_authority_id), None)
     initial_sla_hours = int((initial_assigned or {}).get("sla_hours") or 24)
     dup_work_order_id = (
         (
@@ -427,7 +497,7 @@ def submit_grievance(
             triage, policy_result = run_policy_gate(
                 triage,
                 description=triage_description,
-                authorities=authorities,
+                authorities=authorities_list,
                 language=payload.language,
                 session_id=payload.session_id or f"submit-{secrets.token_hex(24)}",
                 duplicate=bool(duplicate),
@@ -452,7 +522,7 @@ def submit_grievance(
             (grievance.triage.assigned_authority_id if grievance.triage else None)
             or triage["suggestedAuthorityId"]
         )
-        assigned = next((a for a in authorities if a["id"] == authority_id), None)
+        assigned = next((a for a in authorities_list if a["id"] == authority_id), None)
         sla_hours = int((assigned or {}).get("sla_hours") or initial_sla_hours)
 
         grievance.triage.tier = triage["tier"]
@@ -477,9 +547,11 @@ def submit_grievance(
         rag_ms = round((time.perf_counter() - t_rag_started) * 1000.0, 2)
         if policy_result.get("ground_truth_resolution_note"):
             precedents.insert(0, {
+                "ticket_id": policy_result.get("ground_truth_case_id"),
                 "category": triage["category"],
                 "similarity": policy_result.get("ground_truth_score", 0.0),
                 "resolution_note": sanitize_case_text(policy_result["ground_truth_resolution_note"])[:1200],
+                "source": "csv_ground_truth",
             })
             precedents = precedents[:3]
         solution = generate_solution(
@@ -532,6 +604,7 @@ def submit_grievance(
                             "category": item.get("category"),
                             "similarity": round(float(item.get("similarity") or 0.0), 4),
                             "resolution_note": str(item.get("resolution_note") or "")[:300],
+                            "source": item.get("source"),
                         }
                         for item in precedents[:3]
                     ],
@@ -634,6 +707,31 @@ def submit_grievance(
         ward_display = payload.ward or grievance.region or "Nanded"
         tool_names_used = [str(item.get("tool_name") or "tool") for item in executed_tools]
         tool_failed = any(str(item.get("result_status") or "").upper() == "FAILED" for item in executed_tools)
+        top_prec = precedents[0] if precedents else None
+        top_prec_id = (
+            str(top_prec.get("ticket_id"))
+            if top_prec and top_prec.get("ticket_id")
+            else policy_result.get("ground_truth_case_id")
+        )
+        top_prec_sim = (
+            round(float(top_prec.get("similarity") or 0.0), 4)
+            if top_prec and top_prec.get("similarity") is not None
+            else None
+        )
+        history_hits = sum(1 for item in precedents if "history" in str(item.get("source") or ""))
+        rag_summary = (
+            f"Matched {len(precedents)} RAG precedent(s)"
+            + (f" ({history_hits} HackFusion history)" if history_hits else "")
+            + (
+                f" · top: {top_prec_id or 'PRECEDENT'} ({top_prec.get('category') or triage['category']}, "
+                f"{format_confidence_pct(top_prec.get('similarity') or 0.0)} sim)"
+                if top_prec
+                else ""
+            )
+            + (f" · ground truth {policy_result.get('ground_truth_case_id')}" if policy_result.get("ground_truth_case_id") else ".")
+            if precedents
+            else "Queried mock_grievance_history & live ChromaDB; no historical precedent above threshold."
+        )
         node_spans = [
             {
                 "node": "extract_intent",
@@ -648,10 +746,7 @@ def submit_grievance(
                 "node": "chroma_rag_lookup",
                 "duration_ms": rag_ms,
                 "status": "SUCCESS",
-                "summary": (
-                    f"Retrieved {len(precedents)} semantic/historical precedent(s) "
-                    + (f"(ground truth {policy_result.get('ground_truth_case_id')})" if policy_result.get("ground_truth_case_id") else "for triage grounding.")
-                ),
+                "summary": rag_summary,
             },
             {
                 "node": "geo_temporal_clustering",
@@ -704,7 +799,7 @@ def submit_grievance(
         raise
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Could not submit grievance")
+        raise
 
     index_case(
         grievance_id=grievance.id,
@@ -725,8 +820,243 @@ def submit_grievance(
             ward=root_inc.ward or payload.ward,
             status=root_inc.status,
         )
-    background_tasks.add_task(_post_mutation_dispatch, "SUBMITTED", format_ticket_code(grievance.id), authority_id)
+
+    run_meta = {
+        "grievance_id": ticket_id,
+        "trace_id": effective_trace_id,
+        "root_incident_id": incident_code_val,
+        "is_grouped": bool(duplicate),
+        "category": grievance.category,
+        "ward": (grievance.triage.ward if grievance.triage else None) or grievance.region,
+        "authority_id": authority_id,
+        "policy_tier": policy_tier_norm,
+        "decision": trace_decision,
+        "work_order_id": work_order_id,
+        "precedent_count": len(precedents),
+        "top_precedent_id": top_prec_id,
+        "top_precedent_similarity": top_prec_sim,
+        "total_latency_ms": total_trace_ms,
+        "langfuse_url": telemetry.get("trace_url"),
+    }
+    return grievance, run_meta
+
+
+@router.post(
+    "/submit",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
+@grievances_router.post(
+    "/grievances",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
+def submit_grievance(
+    payload: schemas.GrievanceCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if current_user.role != models.UserRole.user:
+        raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
+    try:
+        grievance, run_meta = _process_grievance_submission(
+            db,
+            payload=payload,
+            current_user=current_user,
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=500, detail="Could not submit grievance")
+    background_tasks.add_task(
+        _post_mutation_dispatch,
+        "SUBMITTED",
+        run_meta["grievance_id"],
+        run_meta["authority_id"],
+    )
     return _grievance_payload(grievance)
+
+
+@router.post(
+    "/batch-csv",
+    response_model=schemas.BatchCsvUploadResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit("grievance-batch-csv", max_requests=6, window_seconds=60))],
+)
+@grievances_router.post(
+    "/grievances/batch-csv",
+    response_model=schemas.BatchCsvUploadResponse,
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(rate_limit("grievance-batch-csv", max_requests=6, window_seconds=60))],
+)
+async def batch_csv_intake(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Run every row of an uploaded judge CSV through the full agentic triage, clustering, and observability pipeline."""
+    batch_started = time.perf_counter()
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded CSV file is empty.")
+    if len(raw_bytes) > BATCH_CSV_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"CSV file exceeds the {BATCH_CSV_MAX_BYTES // 1024} KB limit per batch run.",
+        )
+    if b"\x00" in raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file contains invalid binary NUL bytes.")
+
+    try:
+        decoded_text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            decoded_text = raw_bytes.decode("cp1252")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="CSV file must be UTF-8 encoded text.") from exc
+
+    reader = csv.DictReader(io.StringIO(decoded_text))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV header row is missing.")
+
+    normalized_headers = [_normalize_csv_header(name) for name in reader.fieldnames if name is not None]
+    description_aliases = ("complaint_text", "description", "grievance_text", "text", "complaint", "issue")
+    if not any(alias in normalized_headers for alias in description_aliases):
+        raise HTTPException(
+            status_code=400,
+            detail="CSV must include a complaint_text or description column.",
+        )
+
+    rows = list(reader)
+    if not rows:
+        raise HTTPException(status_code=400, detail="CSV contains header row only and zero data rows.")
+    if len(rows) > BATCH_CSV_MAX_ROWS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Batch CSV supports up to {BATCH_CSV_MAX_ROWS} rows per upload (received {len(rows)}).",
+        )
+
+    authorities = get_cached_public_authorities(db)
+    results: list[schemas.BatchCsvRowResult] = []
+    tier_counts: dict[str, int] = {
+        "TIER_1_SENSITIVE": 0,
+        "TIER_2_ROUTINE": 0,
+        "TIER_3_CLARIFICATION": 0,
+    }
+    processed_count = 0
+    failed_count = 0
+    duplicate_grouped_count = 0
+
+    for idx, raw_row in enumerate(rows, start=1):
+        norm_row = {
+            _normalize_csv_header(k): ("" if v is None else str(v))
+            for k, v in raw_row.items()
+            if k is not None
+        }
+        description_val = _pick_csv_value(norm_row, description_aliases)
+        if not description_val:
+            failed_count += 1
+            results.append(
+                schemas.BatchCsvRowResult(
+                    row_number=idx,
+                    status="SKIPPED",
+                    error="Blank complaint text",
+                )
+            )
+            continue
+
+        ward_val = _pick_csv_value(norm_row, ("ward", "locality", "location", "taluka", "region", "area"))
+        lat_val = _parse_optional_coord(_pick_csv_value(norm_row, ("latitude", "lat")), -90.0, 90.0)
+        lon_val = _parse_optional_coord(_pick_csv_value(norm_row, ("longitude", "lon", "lng")), -180.0, 180.0)
+        category_hint = _pick_csv_value(norm_row, ("category", "category_name", "department"))
+        lang_val = _normalize_csv_language(_pick_csv_value(norm_row, ("language", "lang")))
+        landmark_val = _pick_csv_value(norm_row, ("landmark",))
+        pin_val = _pick_csv_value(norm_row, ("pin_code", "pincode", "postal_code"))
+
+        try:
+            row_payload = schemas.GrievanceCreate(
+                description=description_val[:5000],
+                ward=ward_val[:180] if ward_val else None,
+                region=ward_val[:150] if ward_val else None,
+                landmark=landmark_val[:240] if landmark_val else None,
+                pin_code=pin_val[:20] if pin_val else None,
+                latitude=lat_val,
+                longitude=lon_val,
+                language=lang_val,
+                source="Web Portal",
+                session_id=f"batch-{secrets.token_hex(16)}",
+            )
+            _, run_meta = _process_grievance_submission(
+                db,
+                payload=row_payload,
+                current_user=current_user,
+                authorities=authorities,
+                category_hint=category_hint,
+            )
+            processed_count += 1
+            tier_key = str(run_meta["policy_tier"])
+            tier_counts[tier_key] = tier_counts.get(tier_key, 0) + 1
+            if run_meta["is_grouped"]:
+                duplicate_grouped_count += 1
+            results.append(
+                schemas.BatchCsvRowResult(
+                    row_number=idx,
+                    status="PROCESSED",
+                    grievance_id=run_meta["grievance_id"],
+                    trace_id=run_meta["trace_id"],
+                    root_incident_id=run_meta["root_incident_id"],
+                    is_grouped=bool(run_meta["is_grouped"]),
+                    category=run_meta["category"],
+                    ward=run_meta["ward"],
+                    policy_tier=run_meta["policy_tier"],
+                    decision=run_meta["decision"],
+                    work_order_id=run_meta["work_order_id"],
+                    precedent_count=run_meta["precedent_count"],
+                    top_precedent_id=run_meta["top_precedent_id"],
+                    top_precedent_similarity=run_meta["top_precedent_similarity"],
+                    total_latency_ms=run_meta["total_latency_ms"],
+                    langfuse_url=run_meta["langfuse_url"],
+                )
+            )
+        except Exception as exc:
+            db.rollback()
+            failed_count += 1
+            results.append(
+                schemas.BatchCsvRowResult(
+                    row_number=idx,
+                    status="FAILED",
+                    error=str(exc)[:200],
+                )
+            )
+
+    sla_alerts_created = 0
+    if processed_count > 0:
+        try:
+            _, sla_counts = evaluate_sla_risks(db, create_alerts=True)
+            db.commit()
+            sla_alerts_created = int(sla_counts.get("alerts_created") or 0)
+        except Exception:
+            db.rollback()
+            logger.exception("batch_sla_evaluation_failed")
+        invalidate_analytics_cache()
+        background_tasks.add_task(_deliver_pending_webhooks_bg)
+
+    total_batch_latency_ms = round((time.perf_counter() - batch_started) * 1000.0, 2)
+    return schemas.BatchCsvUploadResponse(
+        filename=(file.filename or "judge_batch.csv")[:180],
+        total_rows=len(rows),
+        processed_count=processed_count,
+        failed_count=failed_count,
+        duplicate_grouped_count=duplicate_grouped_count,
+        tier_counts=tier_counts,
+        sla_alerts_created=sla_alerts_created,
+        total_batch_latency_ms=total_batch_latency_ms,
+        results=results,
+    )
 
 
 @router.get("/my-grievances", response_model=list[schemas.GrievanceResponse])

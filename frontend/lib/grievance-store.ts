@@ -747,3 +747,35 @@ export interface ObservabilityStatsResponse {
   publicTracesEnabled: boolean;
 }
 
+export interface BatchCsvRowResult {
+  rowNumber: number;
+  status: "PROCESSED" | "SKIPPED" | "FAILED";
+  grievanceId?: string;
+  traceId?: string;
+  rootIncidentId?: string;
+  isGrouped: boolean;
+  category?: string;
+  ward?: string;
+  policyTier?: ObservabilityPolicyTier;
+  decision?: string;
+  workOrderId?: string;
+  precedentCount: number;
+  topPrecedentId?: string;
+  topPrecedentSimilarity?: number;
+  totalLatencyMs: number;
+  langfuseUrl?: string | null;
+  error?: string;
+}
+
+export interface BatchCsvUploadResponse {
+  filename: string;
+  totalRows: number;
+  processedCount: number;
+  failedCount: number;
+  duplicateGroupedCount: number;
+  tierCounts: Record<string, number>;
+  slaAlertsCreated: number;
+  totalBatchLatencyMs: number;
+  results: BatchCsvRowResult[];
+}
+

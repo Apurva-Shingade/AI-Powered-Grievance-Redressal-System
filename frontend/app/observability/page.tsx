@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -14,6 +14,7 @@ import {
   Cpu,
   Database,
   ExternalLink,
+  FileSpreadsheet,
   Filter,
   GitBranch,
   HelpCircle,
@@ -29,6 +30,7 @@ import {
 } from "lucide-react";
 
 import CountUp from "@/components/CountUp";
+import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import SpotlightCard from "@/components/SpotlightCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -203,13 +205,45 @@ export default function PublicObservabilityPage() {
   const [error, setError] = useState<string>("");
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [copiedId, setCopiedId] = useState<boolean>(false);
+  const [showCsvRunner, setShowCsvRunner] = useState<boolean>(false);
+  const targetSelectionRef = useRef<{ grievanceId: string | null; traceId: string | null }>({
+    grievanceId: null,
+    traceId: null,
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    targetSelectionRef.current = {
+      grievanceId: params.get("grievance_id")?.trim() || null,
+      traceId: params.get("trace_id")?.trim() || null,
+    };
+  }, []);
 
   const applyBundle = useCallback(
     (tracesRes: { traces: PublicTraceItem[] }, statsRes: ObservabilityStatsResponse) => {
       setTraces(tracesRes.traces);
       setStats(statsRes);
       setLastUpdated(new Date().toLocaleTimeString());
+
+      const reqTrace = targetSelectionRef.current.traceId;
+      const reqGrievance = targetSelectionRef.current.grievanceId;
+      let explicitMatch: string | null = null;
+      if (reqTrace && tracesRes.traces.some((item) => item.traceId === reqTrace)) {
+        explicitMatch = reqTrace;
+      } else if (reqGrievance) {
+        const upper = reqGrievance.toUpperCase();
+        const byGrievance = tracesRes.traces.find(
+          (item) => item.grievanceId.toUpperCase() === upper
+        );
+        if (byGrievance) explicitMatch = byGrievance.traceId;
+      }
+      if (explicitMatch) {
+        targetSelectionRef.current = { grievanceId: null, traceId: null };
+      }
+
       setSelectedTraceId((prev) => {
+        if (explicitMatch) return explicitMatch;
         if (prev && tracesRes.traces.some((item) => item.traceId === prev)) {
           return prev;
         }
@@ -232,7 +266,7 @@ export default function PublicObservabilityPage() {
           fetchPublicObservabilityTraces({
             policyTier: tierFilter,
             decision: decisionFilter,
-            limit: 80,
+            limit: 200,
           }),
           fetchPublicObservabilityStats(),
         ]);
@@ -253,7 +287,7 @@ export default function PublicObservabilityPage() {
       fetchPublicObservabilityTraces({
         policyTier: tierFilter,
         decision: decisionFilter,
-        limit: 80,
+        limit: 200,
       }),
       fetchPublicObservabilityStats(),
     ])
@@ -382,6 +416,17 @@ export default function PublicObservabilityPage() {
 
             <Button
               type="button"
+              variant={showCsvRunner ? "default" : "outline"}
+              size="lg"
+              onClick={() => setShowCsvRunner((prev) => !prev)}
+              className="font-semibold cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>{showCsvRunner ? "Hide Judge CSV Runner" : "Judge CSV Runner"}</span>
+            </Button>
+
+            <Button
+              type="button"
               variant="outline"
               size="lg"
               onClick={() => void loadData(true)}
@@ -403,6 +448,19 @@ export default function PublicObservabilityPage() {
       </header>
 
       <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-6 sm:px-6">
+        {showCsvRunner && (
+          <JudgeCsvRunner
+            compactHeader
+            onBatchCompleted={() => {
+              void loadData(true);
+            }}
+            onSelectTrace={(traceId, grievanceId) => {
+              targetSelectionRef.current = { traceId, grievanceId };
+              setSelectedTraceId(traceId);
+              void loadData(true);
+            }}
+          />
+        )}
         {error && (
           <div
             role="alert"

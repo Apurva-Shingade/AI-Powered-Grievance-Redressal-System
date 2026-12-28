@@ -545,3 +545,36 @@ class ObservabilityStatsResponse(BaseModel):
     langfuse_configured: bool = False
     public_traces_enabled: bool = False
 
+
+class BatchCsvRowResult(BaseModel):
+    row_number: int
+    status: Literal["PROCESSED", "SKIPPED", "FAILED"]
+    grievance_id: Optional[str] = None
+    trace_id: Optional[str] = None
+    root_incident_id: Optional[str] = None
+    is_grouped: bool = False
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    policy_tier: Optional[ObservabilityPolicyTier] = None
+    decision: Optional[str] = None
+    work_order_id: Optional[str] = None
+    precedent_count: int = 0
+    top_precedent_id: Optional[str] = None
+    top_precedent_similarity: Optional[float] = None
+    total_latency_ms: float = 0.0
+    langfuse_url: Optional[str] = None
+    error: Optional[str] = None
+
+
+class BatchCsvUploadResponse(BaseModel):
+    filename: str
+    total_rows: int
+    processed_count: int
+    failed_count: int
+    duplicate_grouped_count: int
+    tier_counts: dict[str, int] = Field(default_factory=dict)
+    sla_alerts_created: int = 0
+    total_batch_latency_ms: float = 0.0
+    results: list[BatchCsvRowResult] = Field(default_factory=list)
+
+

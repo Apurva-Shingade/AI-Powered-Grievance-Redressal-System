@@ -26,7 +26,7 @@ from app.core.resilience import reset_all_rate_limiters  # noqa: E402
 from app.db import models  # noqa: E402
 from app.db.connection import SessionLocal, engine, initialize_database  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import agent_tools, observability_service  # noqa: E402
+from app.services import agent_tools, case_memory_service, observability_service  # noqa: E402
 from app.services.authority_service import seed_default_authorities  # noqa: E402
 
 atexit.register(engine.dispose)
@@ -308,6 +308,179 @@ class PublicObservabilityTests(unittest.TestCase):
             self.assertEqual(stats["by_policy_tier"]["TIER_1_SENSITIVE"], 1)
             self.assertEqual(stats["by_policy_tier"]["TIER_2_ROUTINE"], 2)
             self.assertEqual(stats["by_policy_tier"]["TIER_3_CLARIFICATION"], 1)
+
+    def test_find_precedents_uses_mock_history_chroma_and_sql_fallback(self) -> None:
+        class _FakeHistoryCollection:
+            def count(self) -> int:
+                return 800
+
+            def query(self, **_kwargs):
+                return {
+                    "ids": [["mock-history-42"]],
+                    "documents": [["Main drinking water pipeline burst near Shivaji Nagar lane 3."]],
+                    "metadatas": [[
+                        {
+                            "grievance_id": "GRV-00042",
+                            "category": "Water Supply",
+                            "category_id": "C001",
+                            "department_id": "D001",
+                            "broad_location_locality": "Shivaji Nagar",
+                            "broad_location_taluka": "Nanded",
+                            "submission_date": "2025-07-10",
+                            "resolution_date": "2025-07-12",
+                            "resolution_text": "Isolated sluice valve and replaced damaged pipeline sleeve.",
+                            "status": "Resolved",
+                        }
+                    ]],
+                    "distances": [[0.18]],
+                }
+
+        with SessionLocal() as db:
+            with patch.object(case_memory_service, "_get_history_collection", return_value=_FakeHistoryCollection()), patch.object(
+                case_memory_service, "_get_collection", return_value=None
+            ):
+                chroma_hits = case_memory_service.find_precedents(
+                    db,
+                    "Water pipeline burst flooding Shivaji Nagar lane 3",
+                    limit=3,
+                )
+            self.assertTrue(any(item.get("ticket_id") == "GRV-00042" for item in chroma_hits))
+            hist_item = next(item for item in chroma_hits if item.get("ticket_id") == "GRV-00042")
+            self.assertEqual(hist_item["source"], "mock_grievance_history_chroma")
+            self.assertGreater(hist_item["similarity"], 0.75)
+
+            # Verify SQL MockGrievanceHistory fallback works cleanly when Chroma is unavailable
+            db.add(
+                models.MockGrievanceHistory(
+                    grievance_id="GRV-00777",
+                    complaint_text="Overhead drinking water pipeline leak flooding Shivaji Nagar lane 3",
+                    category_id="C001",
+                    category="Water Supply",
+                    department_id="D001",
+                    broad_location_taluka="Nanded",
+                    broad_location_locality="Shivaji Nagar",
+                    department="Water Supply",
+                    ward="Shivaji Nagar",
+                    sla_hours=24,
+                    resolution_hours=6.0,
+                    status="Resolved",
+                    resolution_text="Dispatched water crew and sealed ruptured joint.",
+                )
+            )
+            db.commit()
+
+            with patch.object(case_memory_service, "_get_history_collection", return_value=None), patch.object(
+                case_memory_service, "_get_collection", return_value=None
+            ):
+                sql_hits = case_memory_service.find_precedents(
+                    db,
+                    "Drinking water pipeline leak flooding Shivaji Nagar lane 3",
+                    limit=3,
+                )
+            self.assertTrue(any(item.get("ticket_id") == "GRV-00777" for item in sql_hits))
+            sql_item = next(item for item in sql_hits if item.get("ticket_id") == "GRV-00777")
+            self.assertEqual(sql_item["source"], "mock_grievance_history_sql")
+
+    def test_batch_csv_intake_pipeline_and_observability_traces(self) -> None:
+        client = TestClient(app)
+        citizen_headers = {"Authorization": f"Bearer {self.citizen_token}"}
+        fake_langfuse = _FakeLangfuseClientWithPublic()
+
+        # Seed a resolved MockGrievanceHistory row so batch run surfaces a real historical precedent match
+        with SessionLocal() as db:
+            exists = db.query(models.MockGrievanceHistory).filter(models.MockGrievanceHistory.grievance_id == "GRV-00888").first()
+            if not exists:
+                db.add(
+                    models.MockGrievanceHistory(
+                        grievance_id="GRV-00888",
+                        complaint_text="Main drinking water pipe burst flooding lane 3 Shivaji Nagar",
+                        category_id="C001",
+                        category="Water Supply",
+                        department_id="D001",
+                        broad_location_taluka="Nanded",
+                        broad_location_locality="Shivaji Nagar",
+                        department="Water Supply",
+                        ward="Shivaji Nagar",
+                        sla_hours=24,
+                        resolution_hours=5.5,
+                        status="Resolved",
+                        resolution_text="Valve closed and pipe flange replaced.",
+                    )
+                )
+                db.commit()
+
+        # Unauthenticated upload must fail cleanly
+        unauth = client.post(
+            "/grievance/batch-csv",
+            files={"file": ("judge.csv", b"complaint_text\nTest complaint in Ward 4", "text/csv")},
+        )
+        self.assertEqual(unauth.status_code, 401)
+
+        # Missing required description/complaint_text header must return 400
+        bad_header = client.post(
+            "/grievance/batch-csv",
+            headers=citizen_headers,
+            files={"file": ("bad.csv", b"ward,priority\nWard 4,High", "text/csv")},
+        )
+        self.assertEqual(bad_header.status_code, 400)
+
+        csv_body = (
+            "complaint_text,ward,latitude,longitude,category,language\n"
+            '"Main drinking water pipe burst flooding lane 3 in Shivaji Nagar",Ward 4,19.1628,77.3112,Water Supply,en\n'
+            '"Main drinking water pipe burst flooding lane 3 in Shivaji Nagar today",Ward 4,19.1631,77.3115,Water Supply,en\n'
+            '"Anonymous bribery threat and extortion demand at municipal office — reporter 98765-43210 priya.obs@example.test",Ward 2,19.1601,77.3140,,en\n'
+            '"help test please",Ward 1,,, ,en\n'
+        ).encode("utf-8")
+
+        with patch.object(observability_service, "_get_client", return_value=fake_langfuse), patch.dict(
+            os.environ,
+            {
+                "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
+                "LANGFUSE_SECRET_KEY": "sk-lf-test",
+                "LANGFUSE_MAKE_TRACES_PUBLIC": "true",
+            },
+            clear=False,
+        ):
+            res = client.post(
+                "/grievance/batch-csv",
+                headers=citizen_headers,
+                files={"file": ("hackfusion_judges.csv", csv_body, "text/csv")},
+            )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        payload = res.json()
+        self.assertEqual(payload["total_rows"], 4)
+        self.assertEqual(payload["processed_count"], 4)
+        self.assertEqual(payload["failed_count"], 0)
+        self.assertEqual(payload["duplicate_grouped_count"], 1)
+        self.assertGreaterEqual(payload["tier_counts"]["TIER_1_SENSITIVE"], 1)
+        self.assertGreaterEqual(payload["tier_counts"]["TIER_2_ROUTINE"], 2)
+        self.assertGreaterEqual(payload["tier_counts"]["TIER_3_CLARIFICATION"], 1)
+
+        rows = payload["results"]
+        self.assertEqual(len(rows), 4)
+        self.assertFalse(rows[0]["is_grouped"])
+        self.assertTrue(rows[1]["is_grouped"])
+        self.assertEqual(rows[0]["root_incident_id"], rows[1]["root_incident_id"])
+        self.assertEqual(rows[1]["decision"], "DUPLICATE_LINKED")
+        self.assertEqual(rows[2]["policy_tier"], "TIER_1_SENSITIVE")
+        self.assertEqual(rows[2]["decision"], "HUMAN_REVIEW")
+        self.assertEqual(rows[3]["policy_tier"], "TIER_3_CLARIFICATION")
+        self.assertEqual(rows[3]["decision"], "CLARIFICATION_NEEDED")
+        self.assertGreaterEqual(rows[0]["precedent_count"], 1)
+        self.assertTrue(rows[0]["langfuse_url"].startswith("https://cloud.langfuse.com/"))
+
+        # Confirm observability trace feed exposes the batch traces + RAG span with zero PII
+        traces_res = client.get("/api/observability/traces?limit=20")
+        self.assertEqual(traces_res.status_code, 200)
+        self.assertNotIn("98765-43210", traces_res.text)
+        self.assertNotIn("priya.obs@example.test", traces_res.text)
+        batch_gids = {r["grievance_id"] for r in rows}
+        matching_traces = [t for t in traces_res.json()["traces"] if t["grievance_id"] in batch_gids]
+        self.assertEqual(len(matching_traces), 4)
+        row0_trace = next(t for t in matching_traces if t["grievance_id"] == rows[0]["grievance_id"])
+        rag_span = next(s for s in row0_trace["node_spans"] if s["node"] == "chroma_rag_lookup")
+        self.assertIn("RAG precedent", rag_span["summary"])
 
 
 if __name__ == "__main__":

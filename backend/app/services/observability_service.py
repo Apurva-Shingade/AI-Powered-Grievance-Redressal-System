@@ -378,6 +378,8 @@ def _synthesize_trace_from_grievance(
     langfuse_url = policy_details.get("langfuse_trace_url")
 
     precedent_count = int(policy_details.get("precedent_count") or 0)
+    precedent_matches = policy_details.get("precedent_matches") or []
+    top_precedent = precedent_matches[0] if isinstance(precedent_matches, list) and precedent_matches else None
     category_label = grievance.category or "General Civic"
     ward_label = (triage.ward if triage else None) or grievance.region or "Nanded"
     confidence_label = format_confidence_pct(triage.confidence if triage else 0.9)
@@ -417,7 +419,17 @@ def _synthesize_trace_from_grievance(
                 "node": "chroma_rag_lookup",
                 "duration_ms": rag_ms,
                 "status": "SUCCESS",
-                "summary": f"Queried semantic case memory; matched {precedent_count} historical resolution precedent(s).",
+                "summary": (
+                    f"Matched {precedent_count} RAG precedent(s)"
+                    + (
+                        f" · top: {top_precedent.get('ticket_id') or 'PRECEDENT'} "
+                        f"({top_precedent.get('category') or category_label}, "
+                        f"{format_confidence_pct(top_precedent.get('similarity'))} sim)"
+                        if top_precedent
+                        else ""
+                    )
+                    + "."
+                ),
             },
             {
                 "node": "geo_temporal_clustering",
