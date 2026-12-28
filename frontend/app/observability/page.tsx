@@ -21,6 +21,7 @@ import {
   Layers,
   MapPin,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -36,6 +37,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Link000 } from "@/components/ui/skiper-ui/skiper40";
+import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
 import {
   fetchPublicObservabilityStats,
@@ -196,9 +198,13 @@ function spanStatusBadge(status: string): string {
 
 export default function PublicObservabilityPage() {
   const [traces, setTraces] = useState<PublicTraceItem[]>([]);
+  const [totalMatchingTraces, setTotalMatchingTraces] = useState<number>(0);
   const [stats, setStats] = useState<ObservabilityStatsResponse | null>(null);
   const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [decisionFilter, setDecisionFilter] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const debouncedSearch = useDebounce(searchQuery, 250);
+  const [traceLimit, setTraceLimit] = useState<number>(200);
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -221,8 +227,9 @@ export default function PublicObservabilityPage() {
   }, []);
 
   const applyBundle = useCallback(
-    (tracesRes: { traces: PublicTraceItem[] }, statsRes: ObservabilityStatsResponse) => {
+    (tracesRes: { traces: PublicTraceItem[]; total: number }, statsRes: ObservabilityStatsResponse) => {
       setTraces(tracesRes.traces);
+      setTotalMatchingTraces(tracesRes.total);
       setStats(statsRes);
       setLastUpdated(new Date().toLocaleTimeString());
 
@@ -266,7 +273,8 @@ export default function PublicObservabilityPage() {
           fetchPublicObservabilityTraces({
             policyTier: tierFilter,
             decision: decisionFilter,
-            limit: 200,
+            q: debouncedSearch,
+            limit: traceLimit,
           }),
           fetchPublicObservabilityStats(),
         ]);
@@ -278,7 +286,7 @@ export default function PublicObservabilityPage() {
         setRefreshing(false);
       }
     },
-    [tierFilter, decisionFilter, applyBundle]
+    [tierFilter, decisionFilter, debouncedSearch, traceLimit, applyBundle]
   );
 
   useEffect(() => {
@@ -287,7 +295,8 @@ export default function PublicObservabilityPage() {
       fetchPublicObservabilityTraces({
         policyTier: tierFilter,
         decision: decisionFilter,
-        limit: 200,
+        q: debouncedSearch,
+        limit: traceLimit,
       }),
       fetchPublicObservabilityStats(),
     ])
@@ -308,7 +317,7 @@ export default function PublicObservabilityPage() {
     return () => {
       cancelled = true;
     };
-  }, [tierFilter, decisionFilter, applyBundle]);
+  }, [tierFilter, decisionFilter, debouncedSearch, traceLimit, applyBundle]);
 
   const selectedTrace = useMemo(() => {
     if (!traces.length) return null;
@@ -649,9 +658,23 @@ export default function PublicObservabilityPage() {
                   <Filter className="h-3.5 w-3.5 text-accent-foreground" />
                   <span>Agentic Trace Stream</span>
                 </CardTitle>
-                <span className="font-mono text-[11px] font-medium text-muted-foreground">
-                  {traces.length} shown
+                <span className="font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
+                  {totalMatchingTraces > traces.length
+                    ? `${traces.length} of ${totalMatchingTraces} shown`
+                    : `${traces.length} shown`}
                 </span>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  type="search"
+                  aria-label="Search traces by grievance ID, category, or ward"
+                  placeholder="Search GRV-ID, category, or ward…"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-card pl-8 pr-2.5 text-xs font-medium text-foreground placeholder:text-muted-foreground focus:border-accent-foreground focus:outline-none"
+                />
               </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -700,11 +723,11 @@ export default function PublicObservabilityPage() {
                     No traces found for the current view
                   </p>
                   <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-                    {tierFilter !== "ALL" || decisionFilter !== "ALL"
-                      ? "Try clearing the policy tier or decision filter to inspect all traces."
+                    {tierFilter !== "ALL" || decisionFilter !== "ALL" || searchQuery.trim()
+                      ? "Try clearing the search box, policy tier, or decision filter to inspect all traces."
                       : "Submit a civic grievance via the citizen portal to generate live LangGraph traces."}
                   </p>
-                  {(tierFilter !== "ALL" || decisionFilter !== "ALL") && (
+                  {(tierFilter !== "ALL" || decisionFilter !== "ALL" || searchQuery.trim()) && (
                     <Button
                       type="button"
                       variant="outline"
@@ -712,6 +735,7 @@ export default function PublicObservabilityPage() {
                       onClick={() => {
                         setTierFilter("ALL");
                         setDecisionFilter("ALL");
+                        setSearchQuery("");
                       }}
                       className="mt-3 border-input bg-card text-foreground hover:bg-muted cursor-pointer"
                     >
@@ -779,6 +803,20 @@ export default function PublicObservabilityPage() {
                     </button>
                   );
                 })
+              )}
+              {traces.length < totalMatchingTraces && traceLimit < 1000 && (
+                <div className="p-3 text-center bg-secondary/40">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={refreshing}
+                    onClick={() => setTraceLimit((prev) => Math.min(1000, prev + 200))}
+                    className="border-input bg-card text-foreground hover:bg-muted font-mono text-xs font-semibold cursor-pointer"
+                  >
+                    Load More Traces ({totalMatchingTraces - traces.length} remaining)
+                  </Button>
+                </div>
               )}
             </CardContent>
           </Card>

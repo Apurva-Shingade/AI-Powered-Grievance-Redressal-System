@@ -28,7 +28,8 @@ def list_public_traces(
     response: Response,
     policy_tier: Optional[str] = Query(default=None),
     decision: Optional[str] = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    q: Optional[str] = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
@@ -37,6 +38,7 @@ def list_public_traces(
         db,
         policy_tier=policy_tier,
         decision=decision,
+        q=q,
         limit=limit,
         offset=offset,
     )

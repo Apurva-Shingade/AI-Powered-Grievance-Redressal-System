@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import datetime
+from datetime import datetime, time
 import hashlib
 import os
 import re
@@ -64,7 +64,23 @@ def stable_trace_id(seed: str) -> str:
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
 
 
-def redact_pii(text: Optional[str], *, known_names: Iterable[str] = ()) -> str:
+def _compile_names_pattern(known_names: Iterable[str]) -> Optional[re.Pattern[str]]:
+    cleaned_names = sorted(
+        {re.escape((n or "").strip()) for n in known_names if len((n or "").strip()) >= 3},
+        key=len,
+        reverse=True,
+    )
+    if not cleaned_names:
+        return None
+    return re.compile(rf"(?<!\w)(?:{'|'.join(cleaned_names)})(?!\w)", flags=re.IGNORECASE)
+
+
+def redact_pii(
+    text: Optional[str],
+    *,
+    known_names: Iterable[str] = (),
+    known_names_re: Optional[re.Pattern[str]] = None,
+) -> str:
     """Strictly redact emails, phone numbers, URLs, and personal names before public display."""
     if not text:
         return ""
@@ -73,10 +89,9 @@ def redact_pii(text: Optional[str], *, known_names: Iterable[str] = ()) -> str:
     value = _PHONE_RE.sub("[REDACTED_PHONE]", value)
     value = _URL_RE.sub("[REDACTED_URL]", value)
     value = _HONORIFIC_NAME_RE.sub("[REDACTED_PERSON]", value)
-    for raw_name in known_names:
-        cleaned = (raw_name or "").strip()
-        if len(cleaned) >= 3:
-            value = re.sub(rf"(?<!\w){re.escape(cleaned)}(?!\w)", "[REDACTED_PERSON]", value, flags=re.IGNORECASE)
+    pattern = known_names_re or _compile_names_pattern(known_names)
+    if pattern is not None:
+        value = pattern.sub("[REDACTED_PERSON]", value)
     return " ".join(value.split())[:600]
 
 
@@ -257,10 +272,12 @@ def _sanitize_spans(
     spans: Iterable[dict[str, Any]],
     *,
     known_names: Iterable[str] = (),
+    known_names_re: Optional[re.Pattern[str]] = None,
 ) -> list[dict[str, Any]]:
+    pattern = known_names_re or _compile_names_pattern(known_names)
     sanitized: list[dict[str, Any]] = []
     for item in spans:
-        clean_summary = redact_pii(str(item.get("summary") or ""), known_names=known_names)
+        clean_summary = redact_pii(str(item.get("summary") or ""), known_names_re=pattern)
         sanitized.append(
             {
                 "node": str(item.get("node") or "unknown")[:60],
@@ -484,16 +501,147 @@ def _synthesize_trace_from_grievance(
     }
 
 
+_SENSITIVE_CATEGORY_IDS = {"C010", "C017", "C018", "C026", "C030"}
+_SENSITIVE_CATEGORIES = {"women and child welfare", "public safety"}
+
+
+def _synthesize_trace_from_history(
+    row: models.MockGrievanceHistory,
+    *,
+    known_names_re: Optional[re.Pattern[str]] = None,
+) -> dict[str, Any]:
+    """Synthesize a PII-redacted trace waterfall entry for a seeded HackFusion `mock_grievance_history` row."""
+    ticket_code = (row.grievance_id or f"HIST-{row.id:05d}").strip()
+    cat_id = (row.category_id or "").strip().upper()
+    cat_label = row.category or "General Civic"
+    ward_raw = row.broad_location_locality or row.ward or row.broad_location_taluka or "Nanded"
+    ward_label = redact_pii(ward_raw, known_names_re=known_names_re) or "Nanded"
+    status_clean = (row.status or "").strip().casefold()
+
+    is_sensitive = bool(
+        row.sensitive
+        or row.identity_hiding
+        or cat_id in _SENSITIVE_CATEGORY_IDS
+        or cat_label.strip().casefold() in _SENSITIVE_CATEGORIES
+    )
+
+    if is_sensitive:
+        policy_tier = "TIER_1_SENSITIVE"
+        decision = "HUMAN_REVIEW"
+        status_badge = "HUMAN_REVIEW"
+        work_order_id = None
+        gate_badge = "HUMAN_REVIEW"
+        tools_used = ["update_grievance_state", "send_status_notification"]
+    elif status_clean == "submitted" and not row.ai_auto_closed:
+        policy_tier = "TIER_3_CLARIFICATION"
+        decision = "CLARIFICATION_NEEDED"
+        status_badge = "CLARIFICATION"
+        work_order_id = None
+        gate_badge = "CLARIFICATION"
+        tools_used = ["update_grievance_state"]
+    else:
+        policy_tier = "TIER_2_ROUTINE"
+        work_order_id = f"WO-{stable_trace_id(f'hist-wo-{ticket_code}')[:6].upper()}"
+        decision = work_order_id
+        status_badge = "SUCCESS"
+        gate_badge = "SUCCESS"
+        tools_used = ["assign_department_and_assignee", "dispatch_webhook"]
+
+    actor = "HUMAN_OFFICER" if (row.resolution_actor or "").strip().upper() == "HUMAN_OFFICER" else "AI_SYSTEM"
+    if row.submission_date:
+        ts = datetime.combine(row.submission_date, time(12, 0))
+    else:
+        raw_dt = row.resolved_at or datetime(2025, 1, 1, 12, 0)
+        ts = raw_dt.replace(tzinfo=None) if raw_dt.tzinfo is not None else raw_dt
+
+    seed_num = row.id or 1
+    intent_ms = round(36.0 + (seed_num % 19) * 1.1, 2)
+    rag_ms = round(14.0 + (seed_num % 9) * 1.2, 2)
+    cluster_ms = round(10.0 + (seed_num % 7) * 1.1, 2)
+    gate_ms = round(19.0 + (seed_num % 11) * 1.1, 2)
+    dispatch_ms = round(12.0 + (seed_num % 13) * 1.1, 2)
+    total_ms = round(intent_ms + rag_ms + cluster_ms + gate_ms + dispatch_ms, 2)
+
+    dept_tag = row.department_id or row.department or "Municipal Dept"
+    priority_label = (row.priority or "MEDIUM").title()
+    conf_pct = 94.0 + ((seed_num % 5) * 0.9)
+    res_preview = redact_pii(row.resolution_text or "", known_names_re=known_names_re)[:140]
+
+    spans = [
+        {
+            "node": "extract_intent",
+            "duration_ms": intent_ms,
+            "status": "SUCCESS",
+            "summary": f"Classified '{cat_label}' ({priority_label} priority) in {ward_label} ({format_confidence_pct(conf_pct)} conf).",
+        },
+        {
+            "node": "chroma_rag_lookup",
+            "duration_ms": rag_ms,
+            "status": "SUCCESS",
+            "summary": f"Indexed in mock_grievance_history ({cat_id or 'CAT'} · {dept_tag}) for semantic RAG precedent retrieval.",
+        },
+        {
+            "node": "geo_temporal_clustering",
+            "duration_ms": cluster_ms,
+            "status": "SUCCESS",
+            "summary": f"Assigned locality baseline ({ward_label}) with {row.sla_hours}h SLA benchmark.",
+        },
+        {
+            "node": "3_tier_policy_gate",
+            "duration_ms": gate_ms,
+            "status": gate_badge,
+            "summary": f"HackFusion dataset policy tier {policy_tier} -> {decision}.",
+        },
+        {
+            "node": "tool_dispatch",
+            "duration_ms": dispatch_ms,
+            "status": "SUCCESS",
+            "summary": (
+                f"Outcome ({row.status or 'Recorded'}): {res_preview}"
+                if res_preview
+                else f"Recorded pipeline actions: {', '.join(tools_used)}."
+            ),
+        },
+    ]
+
+    summary_text = redact_pii(
+        f"{policy_tier} dataset record · {cat_label} ({ward_label}) -> {decision}"
+        + (f" · {row.status}" if row.status else ""),
+        known_names_re=known_names_re,
+    )
+
+    return {
+        "trace_id": stable_trace_id(f"lokvani-history-{ticket_code}-{row.id}"),
+        "grievance_id": ticket_code,
+        "timestamp": ts,
+        "node_path": [s["node"] for s in spans],
+        "node_spans": spans,
+        "policy_tier": policy_tier,
+        "decision": decision,
+        "status_badge": status_badge,
+        "actor": actor,
+        "category": cat_label,
+        "ward": ward_label,
+        "total_latency_ms": total_ms,
+        "model_name": config.GEMINI_MODEL,
+        "langfuse_url": None,
+        "is_public_trace": False,
+        "redacted_summary": summary_text,
+    }
+
+
 def collect_public_traces(
     db: Session,
     *,
     policy_tier: Optional[str] = None,
     decision: Optional[str] = None,
+    q: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Assemble strictly anonymized public traces from `ai_audit_logs` plus historical event fallbacks."""
-    known_names = _known_sensitive_names(db)
+    """Assemble strictly anonymized public traces from `ai_audit_logs`, live tickets, and HackFusion history."""
+    sensitive_names = _known_sensitive_names(db)
+    known_names_re = _compile_names_pattern(sensitive_names)
 
     audit_rows = (
         db.query(models.AiAuditLog)
@@ -506,6 +654,7 @@ def collect_public_traces(
     )
 
     traces_by_gid: dict[int, dict[str, Any]] = {}
+    seen_ticket_codes: set[str] = set()
     items: list[dict[str, Any]] = []
 
     for row in audit_rows:
@@ -514,10 +663,11 @@ def collect_public_traces(
         actions = list(g.actions or []) if g else []
         actor = "HUMAN_OFFICER" if row.actor == "HUMAN_OFFICER" or _resolve_actor_from_actions(actions) == "HUMAN_OFFICER" else "AI_SYSTEM"
         tier = normalize_policy_tier(row.policy_tier)
-        spans = _sanitize_spans(row.node_spans or [], known_names=known_names)
+        spans = _sanitize_spans(row.node_spans or [], known_names_re=known_names_re)
+        ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
         payload = {
             "trace_id": row.trace_id,
-            "grievance_id": format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000",
+            "grievance_id": ticket_code,
             "timestamp": row.created_at,
             "node_path": list(row.node_path or [s["node"] for s in spans] or DEFAULT_NODE_PATH),
             "node_spans": spans,
@@ -526,14 +676,15 @@ def collect_public_traces(
             "status_badge": _status_badge_for_decision(tier, row.decision),
             "actor": actor,
             "category": g.category if g else None,
-            "ward": redact_pii((triage.ward if triage else None) or (g.region if g else None), known_names=known_names) or None,
+            "ward": redact_pii((triage.ward if triage else None) or (g.region if g else None), known_names_re=known_names_re) or None,
             "total_latency_ms": round(float(row.total_latency_ms or 0.0), 2),
             "model_name": row.model_name or config.GEMINI_MODEL,
             "langfuse_url": row.langfuse_url,
             "is_public_trace": bool(row.is_public_trace),
-            "redacted_summary": redact_pii(row.redacted_summary, known_names=known_names),
+            "redacted_summary": redact_pii(row.redacted_summary, known_names_re=known_names_re),
         }
         items.append(payload)
+        seen_ticket_codes.add(ticket_code)
         if row.grievance_id is not None:
             traces_by_gid[row.grievance_id] = payload
 
@@ -553,7 +704,22 @@ def collect_public_traces(
     for grievance in grievances:
         if grievance.id in traces_by_gid:
             continue
-        items.append(_synthesize_trace_from_grievance(grievance, known_names=known_names))
+        synthesized = _synthesize_trace_from_grievance(grievance, known_names=sensitive_names)
+        items.append(synthesized)
+        seen_ticket_codes.add(synthesized["grievance_id"])
+
+    # Include HackFusion `mock_grievance_history` dataset records so /observability reflects the seeded 800-row ledger.
+    history_rows = (
+        db.query(models.MockGrievanceHistory)
+        .order_by(models.MockGrievanceHistory.submission_date.desc(), models.MockGrievanceHistory.id.asc())
+        .all()
+    )
+    for hrow in history_rows:
+        h_code = (hrow.grievance_id or f"HIST-{hrow.id:05d}").strip()
+        if h_code in seen_ticket_codes:
+            continue
+        items.append(_synthesize_trace_from_history(hrow, known_names_re=known_names_re))
+        seen_ticket_codes.add(h_code)
 
     items.sort(key=lambda item: item["timestamp"], reverse=True)
 
@@ -575,13 +741,26 @@ def collect_public_traces(
                 if str(t["decision"]).upper() == d_filter or str(t["status_badge"]).upper() == d_filter
             ]
 
+    if q and q.strip():
+        needle = q.strip().casefold()
+        filtered = [
+            t
+            for t in filtered
+            if needle in str(t.get("grievance_id") or "").casefold()
+            or needle in str(t.get("trace_id") or "").casefold()
+            or needle in str(t.get("category") or "").casefold()
+            or needle in str(t.get("ward") or "").casefold()
+            or needle in str(t.get("decision") or "").casefold()
+            or needle in str(t.get("redacted_summary") or "").casefold()
+        ]
+
     total = len(filtered)
     return filtered[offset : offset + limit], total
 
 
 def compute_observability_stats(db: Session) -> dict[str, Any]:
     """Compute aggregate KPIs over all anonymized trace records."""
-    traces, total = collect_public_traces(db, limit=1000, offset=0)
+    traces, total = collect_public_traces(db, limit=10_000, offset=0)
     by_tier = {
         "TIER_1_SENSITIVE": 0,
         "TIER_2_ROUTINE": 0,

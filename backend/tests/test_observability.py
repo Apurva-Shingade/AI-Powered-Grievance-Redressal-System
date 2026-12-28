@@ -106,7 +106,10 @@ class PublicObservabilityTests(unittest.TestCase):
         reset_all_rate_limiters()
 
     def test_01_empty_public_endpoints_no_auth_and_guards_preserved(self) -> None:
-        with TestClient(app) as client:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
             res_traces = client.get("/api/observability/traces")
             self.assertEqual(res_traces.status_code, 200)
             self.assertIn("no-store", res_traces.headers.get("cache-control", ""))
@@ -169,6 +172,7 @@ class PublicObservabilityTests(unittest.TestCase):
         citizen_headers = {"Authorization": f"Bearer {self.citizen_token}"}
 
         with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
             TestClient(app) as client,
             patch.dict(
                 os.environ,
@@ -352,7 +356,7 @@ class PublicObservabilityTests(unittest.TestCase):
             # Verify SQL MockGrievanceHistory fallback works cleanly when Chroma is unavailable
             db.add(
                 models.MockGrievanceHistory(
-                    grievance_id="GRV-00777",
+                    grievance_id="GRV-99777",
                     complaint_text="Overhead drinking water pipeline leak flooding Shivaji Nagar lane 3",
                     category_id="C001",
                     category="Water Supply",
@@ -377,8 +381,8 @@ class PublicObservabilityTests(unittest.TestCase):
                     "Drinking water pipeline leak flooding Shivaji Nagar lane 3",
                     limit=3,
                 )
-            self.assertTrue(any(item.get("ticket_id") == "GRV-00777" for item in sql_hits))
-            sql_item = next(item for item in sql_hits if item.get("ticket_id") == "GRV-00777")
+            self.assertTrue(any(item.get("ticket_id") == "GRV-99777" for item in sql_hits))
+            sql_item = next(item for item in sql_hits if item.get("ticket_id") == "GRV-99777")
             self.assertEqual(sql_item["source"], "mock_grievance_history_sql")
 
     def test_batch_csv_intake_pipeline_and_observability_traces(self) -> None:
@@ -388,11 +392,11 @@ class PublicObservabilityTests(unittest.TestCase):
 
         # Seed a resolved MockGrievanceHistory row so batch run surfaces a real historical precedent match
         with SessionLocal() as db:
-            exists = db.query(models.MockGrievanceHistory).filter(models.MockGrievanceHistory.grievance_id == "GRV-00888").first()
+            exists = db.query(models.MockGrievanceHistory).filter(models.MockGrievanceHistory.grievance_id == "GRV-99888").first()
             if not exists:
                 db.add(
                     models.MockGrievanceHistory(
-                        grievance_id="GRV-00888",
+                        grievance_id="GRV-99888",
                         complaint_text="Main drinking water pipe burst flooding lane 3 Shivaji Nagar",
                         category_id="C001",
                         category="Water Supply",
@@ -481,6 +485,110 @@ class PublicObservabilityTests(unittest.TestCase):
         row0_trace = next(t for t in matching_traces if t["grievance_id"] == rows[0]["grievance_id"])
         rag_span = next(s for s in row0_trace["node_spans"] if s["node"] == "chroma_rag_lookup")
         self.assertIn("RAG precedent", rag_span["summary"])
+
+    def test_mock_grievance_history_rows_surface_in_observability_with_tier_breakdown_and_search(self) -> None:
+        from datetime import date
+
+        with SessionLocal() as db:
+            db.add_all(
+                [
+                    models.MockGrievanceHistory(
+                        grievance_id="GRV-09001",
+                        complaint_text="Confidential child safety alert reported near Bahadarpura by 99887-76655",
+                        category_id="C018",
+                        category="Women and Child Welfare",
+                        department_id="D018",
+                        broad_location_taluka="Kandhar",
+                        broad_location_locality="Bahadarpura",
+                        submission_date=date(2026, 5, 9),
+                        department="District Child Protection Unit",
+                        ward="Bahadarpura",
+                        sla_hours=24,
+                        resolution_hours=12.0,
+                        status="In Progress",
+                        priority="CRITICAL",
+                        sensitive=True,
+                        identity_hiding=True,
+                        resolution_actor="HUMAN_OFFICER",
+                        ai_auto_closed=False,
+                    ),
+                    models.MockGrievanceHistory(
+                        grievance_id="GRV-09002",
+                        complaint_text="Pipeline leakage near Shivaji Nagar water tank",
+                        category_id="C003",
+                        category="Water Supply",
+                        department_id="D002",
+                        broad_location_taluka="Nanded",
+                        broad_location_locality="Shivaji Nagar",
+                        submission_date=date(2026, 6, 15),
+                        resolution_date=date(2026, 6, 16),
+                        department="Water Supply Department",
+                        ward="Shivaji Nagar",
+                        sla_hours=72,
+                        resolution_hours=24.0,
+                        status="Resolved",
+                        resolution_text="Leakage sealed by Water Supply duty crew.",
+                        priority="HIGH",
+                        sensitive=False,
+                        identity_hiding=False,
+                        resolution_actor="AI_SYSTEM_DEMO",
+                        ai_auto_closed=True,
+                    ),
+                    models.MockGrievanceHistory(
+                        grievance_id="GRV-09003",
+                        complaint_text="Bus shelter seating issue near Bhokar stand",
+                        category_id="C021",
+                        category="Transport",
+                        department_id="D012",
+                        broad_location_taluka="Bhokar",
+                        broad_location_locality="Bhokar Town",
+                        submission_date=date(2026, 7, 17),
+                        department="Transport Department",
+                        ward="Bhokar Town",
+                        sla_hours=120,
+                        resolution_hours=60.0,
+                        status="Submitted",
+                        priority="MEDIUM",
+                        sensitive=False,
+                        identity_hiding=False,
+                        resolution_actor="NOT_RESOLVED",
+                        ai_auto_closed=False,
+                    ),
+                ]
+            )
+            db.commit()
+
+        with TestClient(app) as client:
+            res = client.get("/api/observability/traces?limit=1000")
+            self.assertEqual(res.status_code, 200)
+            by_id = {t["grievance_id"]: t for t in res.json()["traces"]}
+            self.assertIn("GRV-09001", by_id)
+            self.assertEqual(by_id["GRV-09001"]["policy_tier"], "TIER_1_SENSITIVE")
+            self.assertEqual(by_id["GRV-09001"]["decision"], "HUMAN_REVIEW")
+            self.assertIn("GRV-09002", by_id)
+            self.assertEqual(by_id["GRV-09002"]["policy_tier"], "TIER_2_ROUTINE")
+            self.assertTrue(by_id["GRV-09002"]["decision"].startswith("WO-"))
+            self.assertIn("GRV-09003", by_id)
+            self.assertEqual(by_id["GRV-09003"]["policy_tier"], "TIER_3_CLARIFICATION")
+            self.assertEqual(by_id["GRV-09003"]["decision"], "CLARIFICATION_NEEDED")
+            self.assertNotIn("99887-76655", res.text)
+
+            # Verify query filter `q` isolates exact ticket and ward records cleanly
+            id_search_res = client.get("/api/observability/traces?q=GRV-09001")
+            self.assertEqual(id_search_res.status_code, 200)
+            self.assertEqual(id_search_res.json()["total"], 1)
+            self.assertEqual(id_search_res.json()["traces"][0]["grievance_id"], "GRV-09001")
+
+            ward_search_res = client.get("/api/observability/traces?q=Bahadarpura")
+            self.assertEqual(ward_search_res.status_code, 200)
+            self.assertGreaterEqual(ward_search_res.json()["total"], 1)
+
+            # Verify aggregate stats reflect all seeded HackFusion dataset rows (>= 800) across all 3 tiers
+            stats = client.get("/api/observability/stats").json()
+            self.assertGreaterEqual(stats["total_traces"], 800)
+            self.assertGreaterEqual(stats["by_policy_tier"]["TIER_1_SENSITIVE"], 100)
+            self.assertGreaterEqual(stats["by_policy_tier"]["TIER_2_ROUTINE"], 500)
+            self.assertGreaterEqual(stats["by_policy_tier"]["TIER_3_CLARIFICATION"], 50)
 
 
 if __name__ == "__main__":

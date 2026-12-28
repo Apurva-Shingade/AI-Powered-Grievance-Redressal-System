@@ -1,4 +1,4 @@
-import api from "@/lib/api";
+import api, { API_BASE_URL } from "@/lib/api";
 import {
   saveAuthorities,
   saveGrievances,
@@ -1020,20 +1020,54 @@ interface ApiObservabilityStatsResponse {
   public_traces_enabled: boolean;
 }
 
+async function fetchPublicObservabilityJson<T>(
+  path: string,
+  params?: Record<string, string | number | undefined>
+): Promise<T> {
+  const url = new URL(`${API_BASE_URL}${path}`);
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") {
+        url.searchParams.set(key, String(value));
+      }
+    }
+  }
+  const response = await fetch(url.toString(), {
+    method: "GET",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    let detail = `Observability service returned HTTP ${response.status}.`;
+    try {
+      const body = (await response.json()) as { detail?: unknown };
+      if (typeof body?.detail === "string" && body.detail.trim()) {
+        detail = body.detail;
+      }
+    } catch {
+      // Ignore non-JSON error body.
+    }
+    throw new Error(detail);
+  }
+  return (await response.json()) as T;
+}
+
 export async function fetchPublicObservabilityTraces(filters?: {
   policyTier?: string;
   decision?: string;
+  q?: string;
   limit?: number;
   offset?: number;
 }): Promise<PublicTraceListResponse> {
-  const { data } = await api.get<ApiPublicTraceListResponse>("/api/observability/traces", {
-    params: {
+  const data = await fetchPublicObservabilityJson<ApiPublicTraceListResponse>(
+    "/api/observability/traces",
+    {
       policy_tier: filters?.policyTier && filters.policyTier !== "ALL" ? filters.policyTier : undefined,
       decision: filters?.decision && filters.decision !== "ALL" ? filters.decision : undefined,
+      q: filters?.q?.trim() || undefined,
       limit: filters?.limit ?? 50,
       offset: filters?.offset ?? 0,
-    },
-  });
+    }
+  );
   return {
     traces: (data.traces || []).map((t): PublicTraceItem => ({
       traceId: t.trace_id,
@@ -1065,7 +1099,9 @@ export async function fetchPublicObservabilityTraces(filters?: {
 }
 
 export async function fetchPublicObservabilityStats(): Promise<ObservabilityStatsResponse> {
-  const { data } = await api.get<ApiObservabilityStatsResponse>("/api/observability/stats");
+  const data = await fetchPublicObservabilityJson<ApiObservabilityStatsResponse>(
+    "/api/observability/stats"
+  );
   return {
     totalTraces: Number(data.total_traces ?? 0),
     avgLatencyMs: Number(data.avg_latency_ms ?? 0),

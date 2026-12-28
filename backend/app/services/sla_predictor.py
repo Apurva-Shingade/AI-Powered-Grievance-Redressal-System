@@ -74,30 +74,69 @@ def _parse_iso_date(raw: str | None) -> Optional[datetime]:
     return None
 
 
-def seed_mock_grievance_history_if_empty(db: Session) -> int:
-    """Populate `mock_grievance_history` from bundled CSV if empty (supports compact & 800-row dataset)."""
-    if db.query(models.MockGrievanceHistory.id).first() is not None:
-        return 0
+def _parse_csv_bool(raw: str | None) -> Optional[bool]:
+    if raw is None or not raw.strip():
+        return None
+    cleaned = raw.strip().lower()
+    if cleaned in {"true", "1", "yes"}:
+        return True
+    if cleaned in {"false", "0", "no"}:
+        return False
+    return None
 
+
+def seed_mock_grievance_history_if_empty(db: Session) -> int:
+    """Populate/backfill `mock_grievance_history` idempotently by `grievance_id` from bundled CSV."""
     csv_path = BACKEND_DIR / "data" / "mock_grievance_history.csv"
     if not csv_path.exists():
+        return 0
+
+    existing_rows = db.query(models.MockGrievanceHistory).all()
+    if existing_rows and not any(r.grievance_id for r in existing_rows):
+        return 0
+
+    existing_by_gid = {r.grievance_id: r for r in existing_rows if r.grievance_id}
+    if existing_by_gid and len(existing_by_gid) >= 800 and all(
+        r.sensitive is not None and r.status is not None for r in existing_by_gid.values()
+    ):
         return 0
 
     auth_by_id = {auth.id: auth for auth in db.query(models.Authority).all()}
     dept_directory = _load_dept_directory_map()
     now = datetime.utcnow()
     inserted = 0
+    updated = 0
 
     with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         for row in reader:
+            gid = (row.get("grievance_id") or "").strip()[:32] or None
+            if gid and gid in existing_by_gid:
+                existing = existing_by_gid[gid]
+                changed = False
+                if existing.sensitive is None:
+                    existing.sensitive = _parse_csv_bool(row.get("sensitive"))
+                    changed = True
+                if existing.identity_hiding is None:
+                    existing.identity_hiding = _parse_csv_bool(row.get("identity_hiding"))
+                    changed = True
+                if existing.resolution_actor is None and row.get("resolution_actor"):
+                    existing.resolution_actor = (row.get("resolution_actor") or "").strip()[:80] or None
+                    changed = True
+                if existing.ai_auto_closed is None:
+                    existing.ai_auto_closed = _parse_csv_bool(row.get("ai_auto_closed"))
+                    changed = True
+                if existing.data_origin is None and row.get("data_origin"):
+                    existing.data_origin = (row.get("data_origin") or "").strip()[:60] or None
+                    changed = True
+                if changed:
+                    updated += 1
+                continue
+
             # Support both compact format and rich 800-row Nanded historical dataset
             if "submission_date" in row or "department_id" in row:
-                status_text = (row.get("status") or "").strip().casefold()
                 sub_dt = _parse_iso_date(row.get("submission_date"))
                 res_dt = _parse_iso_date(row.get("resolution_date"))
-                if not sub_dt or not res_dt or status_text not in {"resolved", "closed"}:
-                    continue
                 dept_id = (row.get("department_id") or "").strip()
                 mapped_auth_id = _DEPT_TO_AUTHORITY.get(dept_id)
                 authority = auth_by_id.get(mapped_auth_id) if mapped_auth_id else None
@@ -113,8 +152,12 @@ def seed_mock_grievance_history_if_empty(db: Session) -> int:
                 except (TypeError, ValueError):
                     sla_days = 3
                 sla_hours = sla_days * 24
-                resolution_hours = max(4.0, (res_dt - sub_dt).total_seconds() / 3600.0)
-                resolved_at = min(res_dt, now)
+                if sub_dt and res_dt:
+                    resolution_hours = max(4.0, (res_dt - sub_dt).total_seconds() / 3600.0)
+                    resolved_at = min(res_dt, now)
+                else:
+                    resolution_hours = round(float(sla_hours) * 0.5, 2)
+                    resolved_at = min(sub_dt or now, now)
                 req_auth = authority.id if authority else None
             else:
                 dept = (row.get("department") or "").strip()
@@ -134,7 +177,7 @@ def seed_mock_grievance_history_if_empty(db: Session) -> int:
 
             db.add(
                 models.MockGrievanceHistory(
-                    grievance_id=(row.get("grievance_id") or "").strip()[:32] or None,
+                    grievance_id=gid,
                     complaint_text=(row.get("complaint_text") or "").strip() or None,
                     category_id=(row.get("category_id") or "").strip()[:32] or None,
                     subcategory=(row.get("subcategory") or "").strip()[:220] or None,
@@ -148,6 +191,11 @@ def seed_mock_grievance_history_if_empty(db: Session) -> int:
                     citizen_feedback=(row.get("citizen_feedback") or "").strip()[:120] or None,
                     priority=(row.get("priority") or "").strip()[:40] or None,
                     sla_days=int(float(row["sla_days"])) if row.get("sla_days") else None,
+                    sensitive=_parse_csv_bool(row.get("sensitive")),
+                    identity_hiding=_parse_csv_bool(row.get("identity_hiding")),
+                    resolution_actor=(row.get("resolution_actor") or "").strip()[:80] or None,
+                    ai_auto_closed=_parse_csv_bool(row.get("ai_auto_closed")),
+                    data_origin=(row.get("data_origin") or "").strip()[:60] or None,
                     authority_id=req_auth,
                     department=dept[:220],
                     category=cat[:160],
@@ -160,7 +208,7 @@ def seed_mock_grievance_history_if_empty(db: Session) -> int:
             )
             inserted += 1
 
-    if inserted:
+    if inserted or updated:
         db.commit()
     return inserted
 
