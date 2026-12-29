@@ -11,14 +11,32 @@ import {
   type C001ComparisonResponse,
   type ChecklistItem,
   type DepartmentBottleneckMetric,
+  type DisputeResolutionResult,
   type EscalationAlertItem,
+<<<<<<< Updated upstream
   type EscalationSweepResponse,
+=======
+  type EscalationHistoryItem,
+  type EscalationOwnerRole,
+  type EscalationTriggerType,
+  type EvaluateSlaEscalationsResult,
+>>>>>>> Stashed changes
   type GrievanceEventItem,
   type GrievancePriority,
   type GrievanceStatus,
+  type GrievanceTaskItem,
+  type GrievanceTasksBundle,
   type GrievanceTier,
+<<<<<<< Updated upstream
   type HumanVerificationDecision,
   type LivePolicyApplyResponse,
+=======
+  type HotspotAnalysisBundle,
+  type HotspotAnalysisItem,
+  type HotspotInspectionApproval,
+  type HotspotPatternType,
+  type HotspotReviewStatus,
+>>>>>>> Stashed changes
   type MatchMetadata,
   type NotificationChannel,
   type NotificationLogItem,
@@ -33,16 +51,26 @@ import {
   type RecurringWardSummary,
   type RepairVerificationItem,
   type RootIncidentDetail,
+  type ScheduleInspectionResult,
+  type SeedHotspotDemoResult,
   type SimulatedGrievance,
   type SlaAtRiskItem,
   type SlaBottlenecksResponse,
   type SlaEvaluateResult,
   type SnapshotActivationResponse,
   STORAGE_KEYS,
+  type TaskStatus,
+  type TaskStatusUpdateResult,
+  type TaskTransferHistoryItem,
+  type TaskTransferResult,
   type TestWebhookResponse,
   type TransferRecord,
   type TriageEvaluationResult,
+<<<<<<< Updated upstream
   type VerificationVerdict,
+=======
+  type UnifiedGrievanceTimeline,
+>>>>>>> Stashed changes
   type WebhookDeliveryItem,
 } from "@/lib/grievance-store";
 
@@ -142,6 +170,7 @@ interface ApiGrievance {
   autonomous_actions_count?: number | null;
   audit_url?: string | null;
   langfuse_trace_url?: string | null;
+<<<<<<< Updated upstream
   category_id?: string | null;
   department_id?: string | null;
   policy_version_applied?: number | null;
@@ -157,6 +186,21 @@ interface ApiGrievance {
   escalation_level?: number | null;
   escalation_timer_due_at?: string | null;
   overdue_flagged?: boolean | null;
+=======
+  tasks_total?: number | null;
+  tasks_completed?: number | null;
+  required_tasks_total?: number | null;
+  required_tasks_completed?: number | null;
+  has_escalated_task?: boolean | null;
+  escalation_level?: number | null;
+  owner_role?: EscalationOwnerRole | string | null;
+  current_owner_name?: string | null;
+  current_owner_email?: string | null;
+  original_created_at?: string | null;
+  current_sla_deadline?: string | null;
+  human_intervention_required?: boolean | null;
+  reopen_count?: number | null;
+>>>>>>> Stashed changes
 }
 
 interface ApiEvaluation {
@@ -257,6 +301,8 @@ const STATUS_VALUES = new Set<GrievanceStatus>([
   "RESOLVED",
   "CLOSED",
   "CLARIFICATION_NEEDED",
+  "REOPENED_ESCALATED",
+  "HUMAN_INTERVENTION_REQUIRED",
 ]);
 
 export function mapAuthorityFromApi(authority: ApiAuthority): AuthorityNode {
@@ -387,6 +433,7 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     autonomousActionsCount: Number(value.autonomous_actions_count ?? 0),
     auditUrl: value.audit_url || undefined,
     langfuseTraceUrl: value.langfuse_trace_url || undefined,
+<<<<<<< Updated upstream
     categoryId: value.category_id || undefined,
     departmentId: value.department_id || undefined,
     policyVersionApplied:
@@ -408,6 +455,21 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
         : 0,
     escalationTimerDueAt: value.escalation_timer_due_at || undefined,
     overdueFlagged: Boolean(value.overdue_flagged),
+=======
+    tasksTotal: Number(value.tasks_total ?? 0),
+    tasksCompleted: Number(value.tasks_completed ?? 0),
+    requiredTasksTotal: Number(value.required_tasks_total ?? 0),
+    requiredTasksCompleted: Number(value.required_tasks_completed ?? 0),
+    hasEscalatedTask: Boolean(value.has_escalated_task),
+    escalationLevel: Number(value.escalation_level ?? 1),
+    ownerRole: (value.owner_role || "DUTY_OFFICER") as EscalationOwnerRole,
+    currentOwnerName: value.current_owner_name || undefined,
+    currentOwnerEmail: value.current_owner_email || undefined,
+    originalCreatedAt: value.original_created_at || value.created_at || undefined,
+    currentSlaDeadline: value.current_sla_deadline || value.sla_due_at || undefined,
+    humanInterventionRequired: Boolean(value.human_intervention_required),
+    reopenCount: Number(value.reopen_count ?? 0),
+>>>>>>> Stashed changes
   };
 }
 
@@ -1236,6 +1298,7 @@ export async function uploadJudgeBatchCsv(file: File): Promise<BatchCsvUploadRes
   };
 }
 
+<<<<<<< Updated upstream
 interface ApiActivePolicyResponse {
   active_version: number;
   version_tag: string;
@@ -1631,10 +1694,729 @@ export async function fetchC001LabComparison(taluka = "Nanded"): Promise<C001Com
       humanReviewRequired: Boolean(s.human_review_required),
       identityProtected: Boolean(s.identity_protected),
       mockWebhookId: s.mock_webhook_id || undefined,
+=======
+interface ApiGrievanceTask {
+  task_id: string;
+  grievance_db_id: number;
+  grievance_id: string;
+  title: string;
+  description: string;
+  owner_department_id: string;
+  owner_department_name: string;
+  deadline: string;
+  status: TaskStatus;
+  computed_readiness: TaskStatus;
+  depends_on_task_ids: string[];
+  blocking_tasks: { task_id: string; title: string; status: string }[];
+  is_required: boolean;
+  progress_version: number;
+  assigned_senior_officer?: string | null;
+  latest_progress_note?: string | null;
+  evidence_note?: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
+interface ApiTaskTransferHistory {
+  id: number;
+  task_id: string;
+  grievance_db_id: number;
+  grievance_id: string;
+  from_department_id: string;
+  from_department_name: string;
+  to_department_id: string;
+  to_department_name: string;
+  reason: string;
+  progress_version_snapshot: number;
+  loop_detected: boolean;
+  escalated_to?: string | null;
+  transferred_at: string;
+}
+
+interface ApiGrievanceTasksBundle {
+  grievance_db_id: number;
+  grievance_id: string;
+  parent_status: string;
+  can_close_parent: boolean;
+  blocking_close_reason?: string | null;
+  summary: {
+    total_tasks: number;
+    completed_tasks: number;
+    required_tasks: number;
+    required_completed_tasks: number;
+    blocked_tasks: number;
+    ready_tasks: number;
+    in_progress_tasks: number;
+    escalated_tasks: number;
+  };
+  tasks: ApiGrievanceTask[];
+  transfer_history: ApiTaskTransferHistory[];
+  departments: {
+    department_id: string;
+    department_name: string;
+    service_scope?: string | null;
+  }[];
+  loop_escalation_alert?: {
+    detected: boolean;
+    task_id: string;
+    escalated_to: string;
+    message: string;
+    transferred_at: string;
+  } | null;
+}
+
+function mapTaskFromApi(raw: ApiGrievanceTask): GrievanceTaskItem {
+  return {
+    taskId: raw.task_id,
+    grievanceDbId: Number(raw.grievance_db_id),
+    grievanceId: raw.grievance_id,
+    title: raw.title,
+    description: raw.description || "",
+    ownerDepartmentId: raw.owner_department_id,
+    ownerDepartmentName: raw.owner_department_name,
+    deadline: raw.deadline,
+    status: raw.status,
+    computedReadiness: raw.computed_readiness,
+    dependsOnTaskIds: raw.depends_on_task_ids || [],
+    blockingTasks: (raw.blocking_tasks || []).map((b) => ({
+      taskId: b.task_id,
+      title: b.title,
+      status: b.status,
+    })),
+    isRequired: Boolean(raw.is_required),
+    progressVersion: Number(raw.progress_version ?? 0),
+    assignedSeniorOfficer: raw.assigned_senior_officer || undefined,
+    latestProgressNote: raw.latest_progress_note || undefined,
+    evidenceNote: raw.evidence_note || undefined,
+    createdAt: raw.created_at,
+    updatedAt: raw.updated_at,
+    completedAt: raw.completed_at || undefined,
+  };
+}
+
+function mapTransferFromApi(raw: ApiTaskTransferHistory): TaskTransferHistoryItem {
+  return {
+    id: Number(raw.id),
+    taskId: raw.task_id,
+    grievanceDbId: Number(raw.grievance_db_id),
+    grievanceId: raw.grievance_id,
+    fromDepartmentId: raw.from_department_id,
+    fromDepartmentName: raw.from_department_name,
+    toDepartmentId: raw.to_department_id,
+    toDepartmentName: raw.to_department_name,
+    reason: raw.reason,
+    progressVersionSnapshot: Number(raw.progress_version_snapshot ?? 0),
+    loopDetected: Boolean(raw.loop_detected),
+    escalatedTo: raw.escalated_to || undefined,
+    transferredAt: raw.transferred_at,
+  };
+}
+
+function mapTasksBundleFromApi(raw: ApiGrievanceTasksBundle): GrievanceTasksBundle {
+  return {
+    grievanceDbId: Number(raw.grievance_db_id),
+    grievanceId: raw.grievance_id,
+    parentStatus: raw.parent_status,
+    canCloseParent: Boolean(raw.can_close_parent),
+    blockingCloseReason: raw.blocking_close_reason || undefined,
+    summary: {
+      totalTasks: Number(raw.summary?.total_tasks ?? 0),
+      completedTasks: Number(raw.summary?.completed_tasks ?? 0),
+      requiredTasks: Number(raw.summary?.required_tasks ?? 0),
+      requiredCompletedTasks: Number(raw.summary?.required_completed_tasks ?? 0),
+      blockedTasks: Number(raw.summary?.blocked_tasks ?? 0),
+      readyTasks: Number(raw.summary?.ready_tasks ?? 0),
+      inProgressTasks: Number(raw.summary?.in_progress_tasks ?? 0),
+      escalatedTasks: Number(raw.summary?.escalated_tasks ?? 0),
+    },
+    tasks: (raw.tasks || []).map(mapTaskFromApi),
+    transferHistory: (raw.transfer_history || []).map(mapTransferFromApi),
+    departments: (raw.departments || []).map((d) => ({
+      departmentId: d.department_id,
+      departmentName: d.department_name,
+      serviceScope: d.service_scope || undefined,
+    })),
+    loopEscalationAlert: raw.loop_escalation_alert
+      ? {
+          detected: Boolean(raw.loop_escalation_alert.detected),
+          taskId: raw.loop_escalation_alert.task_id,
+          escalatedTo: raw.loop_escalation_alert.escalated_to,
+          message: raw.loop_escalation_alert.message,
+          transferredAt: raw.loop_escalation_alert.transferred_at,
+        }
+      : null,
+  };
+}
+
+export async function fetchGrievanceTasks(
+  grievanceId: number | string
+): Promise<GrievanceTasksBundle> {
+  const { data } = await api.get<ApiGrievanceTasksBundle>(
+    `/api/grievances/${grievanceId}/tasks`
+  );
+  return mapTasksBundleFromApi(data);
+}
+
+export async function decomposeGrievanceTasks(
+  grievanceId: number | string,
+  payload?: {
+    preset?: "auto" | "burst_pipe_demo";
+    tasks?: {
+      ref_id?: string;
+      title: string;
+      description?: string;
+      owner_department_id: string;
+      depends_on?: string[];
+      deadline_hours?: number;
+      is_required?: boolean;
+    }[];
+  }
+): Promise<GrievanceTasksBundle> {
+  const { data } = await api.post<ApiGrievanceTasksBundle>(
+    `/api/grievances/${grievanceId}/tasks/decompose`,
+    payload ?? { preset: "auto" }
+  );
+  return mapTasksBundleFromApi(data);
+}
+
+export async function updateTaskStatusApi(
+  taskId: string,
+  payload: {
+    status?: TaskStatus;
+    progressNote?: string;
+    evidenceNote?: string;
+  }
+): Promise<TaskStatusUpdateResult> {
+  const { data } = await api.patch<{
+    task: ApiGrievanceTask;
+    unblocked_task_ids: string[];
+    bundle: ApiGrievanceTasksBundle;
+  }>(`/api/tasks/${encodeURIComponent(taskId)}/status`, {
+    status: payload.status,
+    progress_note: payload.progressNote,
+    evidence_note: payload.evidenceNote,
+  });
+  return {
+    task: mapTaskFromApi(data.task),
+    unblockedTaskIds: data.unblocked_task_ids || [],
+    bundle: mapTasksBundleFromApi(data.bundle),
+  };
+}
+
+export async function transferTaskApi(
+  taskId: string,
+  payload: {
+    toDepartmentId: string;
+    fromDepartmentId?: string;
+    reason: string;
+  }
+): Promise<TaskTransferResult> {
+  const { data } = await api.post<{
+    loop_detected: boolean;
+    transfer_stopped: boolean;
+    escalated_to?: string | null;
+    message: string;
+    task: ApiGrievanceTask;
+    transfer_record: ApiTaskTransferHistory;
+    bundle: ApiGrievanceTasksBundle;
+  }>(`/api/tasks/${encodeURIComponent(taskId)}/transfer`, {
+    to_department_id: payload.toDepartmentId,
+    from_department_id: payload.fromDepartmentId,
+    reason: payload.reason,
+  });
+  return {
+    loopDetected: Boolean(data.loop_detected),
+    transferStopped: Boolean(data.transfer_stopped),
+    escalatedTo: data.escalated_to || undefined,
+    message: data.message,
+    task: mapTaskFromApi(data.task),
+    transferRecord: mapTransferFromApi(data.transfer_record),
+    bundle: mapTasksBundleFromApi(data.bundle),
+  };
+}
+
+interface ApiCitedHotspotCase {
+  grievance_id: string;
+  grievance_db_id?: number | null;
+  root_incident_id?: string | null;
+  category: string;
+  submitted_at: string;
+  resolved_at?: string | null;
+  locality: string;
+  status: string;
+  source_origin: "live_grievance" | "mock_history";
+}
+
+interface ApiHotspotInspectionApproval {
+  hotspot_id: string;
+  status: "INSPECTION_APPROVED";
+  actor: string;
+  approved_by_email: string;
+  inspection_plan: string;
+  notes?: string | null;
+  audit_event_id?: number | null;
+  primary_grievance_id?: number | null;
+  approved_at: string;
+}
+
+interface ApiHotspotAnalysisItem {
+  hotspot_id: string;
+  locality: string;
+  taluka?: string | null;
+  latitude: number;
+  longitude: number;
+  categories_involved: string[];
+  category_group: string;
+  pattern_type: HotspotPatternType;
+  distinct_incidents_count: number;
+  total_reports_count: number;
+  comparison_summary: string;
+  recurrence_span_days: number;
+  post_repair_recurrences: number;
+  min_post_repair_gap_days?: number | null;
+  max_post_repair_gap_days?: number | null;
+  cited_cases: ApiCitedHotspotCase[];
+  possible_root_cause: string;
+  uncertainty_note: string;
+  recommended_preventive_inspection: string;
+  review_status: HotspotReviewStatus;
+  inspection_approval?: ApiHotspotInspectionApproval | null;
+}
+
+interface ApiHotspotAnalysisBundle {
+  generated_at: string;
+  summary: {
+    recurring_hotspots_count: number;
+    single_incident_clusters_count: number;
+    total_cited_cases: number;
+    inspections_approved_count: number;
+    min_gap_days: number;
+    cluster_window_hours: number;
+    cluster_radius_km: number;
+  };
+  recurring_hotspots: ApiHotspotAnalysisItem[];
+  single_incident_clusters: ApiHotspotAnalysisItem[];
+}
+
+function mapApprovalFromApi(
+  raw: ApiHotspotInspectionApproval
+): HotspotInspectionApproval {
+  return {
+    hotspotId: raw.hotspot_id,
+    status: raw.status,
+    actor: raw.actor,
+    approvedByEmail: raw.approved_by_email,
+    inspectionPlan: raw.inspection_plan,
+    notes: raw.notes || undefined,
+    auditEventId: raw.audit_event_id ?? undefined,
+    primaryGrievanceId: raw.primary_grievance_id ?? undefined,
+    approvedAt: raw.approved_at,
+  };
+}
+
+function mapHotspotItemFromApi(
+  raw: ApiHotspotAnalysisItem
+): HotspotAnalysisItem {
+  return {
+    hotspotId: raw.hotspot_id,
+    locality: raw.locality,
+    taluka: raw.taluka || undefined,
+    latitude: Number(raw.latitude),
+    longitude: Number(raw.longitude),
+    categoriesInvolved: raw.categories_involved || [],
+    categoryGroup: raw.category_group,
+    patternType: raw.pattern_type,
+    distinctIncidentsCount: Number(raw.distinct_incidents_count ?? 0),
+    totalReportsCount: Number(raw.total_reports_count ?? 0),
+    comparisonSummary: raw.comparison_summary,
+    recurrenceSpanDays: Number(raw.recurrence_span_days ?? 0),
+    postRepairRecurrences: Number(raw.post_repair_recurrences ?? 0),
+    minPostRepairGapDays: raw.min_post_repair_gap_days ?? undefined,
+    maxPostRepairGapDays: raw.max_post_repair_gap_days ?? undefined,
+    citedCases: (raw.cited_cases || []).map((c) => ({
+      grievanceId: c.grievance_id,
+      grievanceDbId: c.grievance_db_id ?? undefined,
+      rootIncidentId: c.root_incident_id || undefined,
+      category: c.category,
+      submittedAt: c.submitted_at,
+      resolvedAt: c.resolved_at || undefined,
+      locality: c.locality,
+      status: c.status,
+      sourceOrigin: c.source_origin,
+    })),
+    possibleRootCause: raw.possible_root_cause,
+    uncertaintyNote: raw.uncertainty_note,
+    recommendedPreventiveInspection: raw.recommended_preventive_inspection,
+    reviewStatus: raw.review_status,
+    inspectionApproval: raw.inspection_approval
+      ? mapApprovalFromApi(raw.inspection_approval)
+      : null,
+  };
+}
+
+function mapHotspotAnalysisFromApi(
+  raw: ApiHotspotAnalysisBundle
+): HotspotAnalysisBundle {
+  return {
+    generatedAt: raw.generated_at,
+    summary: {
+      recurringHotspotsCount: Number(raw.summary?.recurring_hotspots_count ?? 0),
+      singleIncidentClustersCount: Number(
+        raw.summary?.single_incident_clusters_count ?? 0
+      ),
+      totalCitedCases: Number(raw.summary?.total_cited_cases ?? 0),
+      inspectionsApprovedCount: Number(
+        raw.summary?.inspections_approved_count ?? 0
+      ),
+      minGapDays: Number(raw.summary?.min_gap_days ?? 14),
+      clusterWindowHours: Number(raw.summary?.cluster_window_hours ?? 72),
+      clusterRadiusKm: Number(raw.summary?.cluster_radius_km ?? 1),
+    },
+    recurringHotspots: (raw.recurring_hotspots || []).map(mapHotspotItemFromApi),
+    singleIncidentClusters: (raw.single_incident_clusters || []).map(
+      mapHotspotItemFromApi
+    ),
+  };
+}
+
+export async function fetchHotspotAnalysis(params?: {
+  includeHistory?: boolean;
+  minGapDays?: number;
+  pattern?: "ALL" | HotspotPatternType;
+}): Promise<HotspotAnalysisBundle> {
+  const { data } = await api.get<ApiHotspotAnalysisBundle>(
+    "/api/hotspots/analysis",
+    {
+      params: {
+        include_history: params?.includeHistory ?? true,
+        min_gap_days: params?.minGapDays ?? 14,
+        pattern: params?.pattern ?? "ALL",
+      },
+    }
+  );
+  return mapHotspotAnalysisFromApi(data);
+}
+
+export async function scheduleHotspotInspectionApi(
+  hotspotId: string,
+  payload?: { notes?: string; inspectionPlan?: string }
+): Promise<ScheduleInspectionResult> {
+  const { data } = await api.post<{
+    hotspot_id: string;
+    already_approved: boolean;
+    event_type: "INSPECTION_APPROVED";
+    actor: string;
+    message: string;
+    approval: ApiHotspotInspectionApproval;
+    hotspot: ApiHotspotAnalysisItem;
+  }>(`/api/hotspots/${encodeURIComponent(hotspotId)}/schedule-inspection`, {
+    notes: payload?.notes,
+    inspection_plan: payload?.inspectionPlan,
+  });
+  return {
+    hotspotId: data.hotspot_id,
+    alreadyApproved: Boolean(data.already_approved),
+    eventType: data.event_type,
+    actor: data.actor,
+    message: data.message,
+    approval: mapApprovalFromApi(data.approval),
+    hotspot: mapHotspotItemFromApi(data.hotspot),
+  };
+}
+
+export async function seedHotspotDemoApi(): Promise<SeedHotspotDemoResult> {
+  const { data } = await api.post<{
+    seeded_pattern_a: boolean;
+    seeded_pattern_b: boolean;
+    created_grievance_ids: string[];
+    message: string;
+    analysis: ApiHotspotAnalysisBundle;
+  }>("/api/hotspots/seed-demo");
+  return {
+    seededPatternA: Boolean(data.seeded_pattern_a),
+    seededPatternB: Boolean(data.seeded_pattern_b),
+    createdGrievanceIds: data.created_grievance_ids || [],
+    message: data.message,
+    analysis: mapHotspotAnalysisFromApi(data.analysis),
+  };
+}
+
+interface ApiEscalationHistoryItem {
+  id: number;
+  grievance_db_id: number;
+  grievance_id: string;
+  trigger_key: string;
+  trigger_type: EscalationTriggerType;
+  from_level: number;
+  to_level: number;
+  from_owner: string;
+  to_owner: string;
+  previous_deadline?: string | null;
+  new_deadline?: string | null;
+  reason: string;
+  notification_status: string;
+  triggered_at: string;
+}
+
+interface ApiUnifiedTimelineResponse {
+  grievance_db_id: number;
+  grievance_id: string;
+  title: string;
+  description: string;
+  category?: string | null;
+  ward?: string | null;
+  status: string;
+  escalation_level: number;
+  owner_role: EscalationOwnerRole;
+  current_owner_name?: string | null;
+  current_owner_email?: string | null;
+  original_created_at: string;
+  original_age_hours: number;
+  current_sla_deadline?: string | null;
+  human_intervention_required: boolean;
+  reopen_count: number;
+  work_order_id?: string | null;
+  resolution_note?: string | null;
+  solution?: string | null;
+  action_plan?: string | null;
+  checklist?: ApiChecklistItem[];
+  escalation_history: ApiEscalationHistoryItem[];
+  notifications: {
+    id: number;
+    recipient: string;
+    recipient_role?: string | null;
+    channel: string;
+    delivery_status: string;
+    subject?: string | null;
+    message_preview: string;
+    created_at: string;
+  }[];
+  timeline_items: {
+    node_id: string;
+    node_type:
+      | "SUBMISSION"
+      | "EVIDENCE"
+      | "ESCALATION"
+      | "NOTIFICATION"
+      | "HUMAN_INTERVENTION"
+      | "AUDIT_EVENT";
+    title: string;
+    subtitle?: string | null;
+    description: string;
+    actor: string;
+    timestamp: string;
+    level?: number | null;
+    owner_label?: string | null;
+    previous_deadline?: string | null;
+    new_deadline?: string | null;
+    notification_status?: string | null;
+    trigger_key?: string | null;
+    badge_tone: "neutral" | "info" | "warning" | "danger" | "success";
+  }[];
+}
+
+function mapEscalationHistoryItem(
+  raw: ApiEscalationHistoryItem
+): EscalationHistoryItem {
+  return {
+    id: Number(raw.id),
+    grievanceDbId: Number(raw.grievance_db_id),
+    grievanceId: raw.grievance_id,
+    triggerKey: raw.trigger_key,
+    triggerType: raw.trigger_type,
+    fromLevel: Number(raw.from_level),
+    toLevel: Number(raw.to_level),
+    fromOwner: raw.from_owner,
+    toOwner: raw.to_owner,
+    previousDeadline: raw.previous_deadline || undefined,
+    newDeadline: raw.new_deadline || undefined,
+    reason: raw.reason,
+    notificationStatus: raw.notification_status,
+    triggeredAt: raw.triggered_at,
+  };
+}
+
+export async function disputeGrievanceApi(
+  grievanceId: number | string,
+  payload: {
+    reason: string;
+    simulatedNow?: string;
+    clientTriggerId?: string;
+  }
+): Promise<DisputeResolutionResult> {
+  const { data } = await api.post<{
+    already_processed: boolean;
+    trigger_key: string;
+    message: string;
+    grievance_db_id: number;
+    grievance_id: string;
+    status: string;
+    escalation_level: number;
+    owner_role: EscalationOwnerRole;
+    current_owner_name?: string | null;
+    current_owner_email?: string | null;
+    original_created_at: string;
+    current_sla_deadline?: string | null;
+    human_intervention_required: boolean;
+    reopen_count: number;
+    escalation_event: ApiEscalationHistoryItem;
+    langfuse_trace_url?: string | null;
+  }>(`/api/grievances/${encodeURIComponent(String(grievanceId))}/dispute`, {
+    reason: payload.reason,
+    simulated_now: payload.simulatedNow,
+    client_trigger_id: payload.clientTriggerId,
+  });
+  return {
+    alreadyProcessed: Boolean(data.already_processed),
+    triggerKey: data.trigger_key,
+    message: data.message,
+    grievanceDbId: Number(data.grievance_db_id),
+    grievanceId: data.grievance_id,
+    status: data.status,
+    escalationLevel: Number(data.escalation_level),
+    ownerRole: data.owner_role,
+    currentOwnerName: data.current_owner_name || undefined,
+    currentOwnerEmail: data.current_owner_email || undefined,
+    originalCreatedAt: data.original_created_at,
+    currentSlaDeadline: data.current_sla_deadline || undefined,
+    humanInterventionRequired: Boolean(data.human_intervention_required),
+    reopenCount: Number(data.reopen_count ?? 0),
+    escalationEvent: mapEscalationHistoryItem(data.escalation_event),
+    langfuseTraceUrl: data.langfuse_trace_url ?? null,
+  };
+}
+
+export async function evaluateSlaEscalationsApi(payload?: {
+  simulatedNow?: string;
+  grievanceId?: string;
+}): Promise<EvaluateSlaEscalationsResult> {
+  const { data } = await api.post<{
+    evaluated_at: string;
+    simulated_now: string;
+    scanned_count: number;
+    escalated_count: number;
+    skipped_duplicate_count: number;
+    human_intervention_count: number;
+    escalations: {
+      grievance_db_id: number;
+      grievance_id: string;
+      trigger_key: string;
+      trigger_type: EscalationTriggerType;
+      from_level: number;
+      to_level: number;
+      from_owner: string;
+      to_owner: string;
+      previous_deadline?: string | null;
+      new_deadline?: string | null;
+      new_status: string;
+      human_intervention_required: boolean;
+      notification_status: string;
+      reason: string;
+      triggered_at: string;
+    }[];
+    langfuse_trace_url?: string | null;
+  }>("/api/escalations/evaluate-sla", {
+    simulated_now: payload?.simulatedNow,
+    grievance_id: payload?.grievanceId,
+  });
+  return {
+    evaluatedAt: data.evaluated_at,
+    simulatedNow: data.simulated_now,
+    scannedCount: Number(data.scanned_count ?? 0),
+    escalatedCount: Number(data.escalated_count ?? 0),
+    skippedDuplicateCount: Number(data.skipped_duplicate_count ?? 0),
+    humanInterventionCount: Number(data.human_intervention_count ?? 0),
+    escalations: (data.escalations || []).map((item) => ({
+      grievanceDbId: Number(item.grievance_db_id),
+      grievanceId: item.grievance_id,
+      triggerKey: item.trigger_key,
+      triggerType: item.trigger_type,
+      fromLevel: Number(item.from_level),
+      toLevel: Number(item.to_level),
+      fromOwner: item.from_owner,
+      toOwner: item.to_owner,
+      previousDeadline: item.previous_deadline || undefined,
+      newDeadline: item.new_deadline || undefined,
+      newStatus: item.new_status,
+      humanInterventionRequired: Boolean(item.human_intervention_required),
+      notificationStatus: item.notification_status,
+      reason: item.reason,
+      triggeredAt: item.triggered_at,
+    })),
+    langfuseTraceUrl: data.langfuse_trace_url ?? null,
+  };
+}
+
+export async function fetchUnifiedGrievanceTimeline(
+  grievanceId: number | string,
+  simulatedNow?: string
+): Promise<UnifiedGrievanceTimeline> {
+  const { data } = await api.get<ApiUnifiedTimelineResponse>(
+    `/api/grievances/${encodeURIComponent(String(grievanceId))}/timeline`,
+    {
+      params: simulatedNow ? { simulated_now: simulatedNow } : undefined,
+    }
+  );
+  return {
+    grievanceDbId: Number(data.grievance_db_id),
+    grievanceId: data.grievance_id,
+    title: data.title,
+    description: data.description,
+    category: data.category || undefined,
+    ward: data.ward || undefined,
+    status: data.status,
+    escalationLevel: Number(data.escalation_level ?? 1),
+    ownerRole: data.owner_role,
+    currentOwnerName: data.current_owner_name || undefined,
+    currentOwnerEmail: data.current_owner_email || undefined,
+    originalCreatedAt: data.original_created_at,
+    originalAgeHours: Number(data.original_age_hours ?? 0),
+    currentSlaDeadline: data.current_sla_deadline || undefined,
+    humanInterventionRequired: Boolean(data.human_intervention_required),
+    reopenCount: Number(data.reopen_count ?? 0),
+    workOrderId: data.work_order_id || undefined,
+    resolutionNote: data.resolution_note || undefined,
+    solution: data.solution || undefined,
+    actionPlan: data.action_plan || undefined,
+    checklist: (data.checklist || []).map((c) => ({
+      id: c.id || "",
+      label: c.label || "",
+      completed: Boolean(c.completed),
+      completedAt: c.completed_at || undefined,
+    })),
+    escalationHistory: (data.escalation_history || []).map(mapEscalationHistoryItem),
+    notifications: (data.notifications || []).map((n) => ({
+      id: Number(n.id),
+      recipient: n.recipient,
+      recipientRole: n.recipient_role || undefined,
+      channel: n.channel,
+      deliveryStatus: n.delivery_status,
+      subject: n.subject || undefined,
+      messagePreview: n.message_preview,
+      createdAt: n.created_at,
+    })),
+    timelineItems: (data.timeline_items || []).map((node) => ({
+      nodeId: node.node_id,
+      nodeType: node.node_type,
+      title: node.title,
+      subtitle: node.subtitle || undefined,
+      description: node.description,
+      actor: node.actor,
+      timestamp: node.timestamp,
+      level: node.level ?? undefined,
+      ownerLabel: node.owner_label || undefined,
+      previousDeadline: node.previous_deadline || undefined,
+      newDeadline: node.new_deadline || undefined,
+      notificationStatus: node.notification_status || undefined,
+      triggerKey: node.trigger_key || undefined,
+      badgeTone: node.badge_tone,
+>>>>>>> Stashed changes
     })),
   };
 }
 
+<<<<<<< Updated upstream
 export async function triggerPolicyEscalationSweep(): Promise<EscalationSweepResponse> {
   const { data } = await api.post<{
     checked_count: number;
@@ -1647,3 +2429,5 @@ export async function triggerPolicyEscalationSweep(): Promise<EscalationSweepRes
     overdueFlaggedCount: Number(data.overdue_flagged_count ?? 0),
   };
 }
+=======
+>>>>>>> Stashed changes

@@ -1,0 +1,199 @@
+{
+  "mode": "implement",
+  "objective": "Implement HackFusion 4.0 Extension 07: Reopening, Escalation Ladder & Simulated SLA Clock across PostgreSQL/SQLAlchemy models, FastAPI escalation engine & routes, Langfuse redacted telemetry, and Next.js Citizen & Admin UI.",
+  "budget": "balanced",
+  "delegation_policy": "forbidden",
+  "allowed_write_scope": [
+    "backend/app/main.py",
+    "backend/app/db/models.py",
+    "backend/app/db/connection.py",
+    "backend/app/db/schemas.py",
+    "backend/app/routes/grievance.py",
+    "backend/app/routes/escalations.py",
+    "backend/app/services/escalation_engine.py",
+    "backend/app/services/incident_service.py",
+    "backend/app/services/agent_tools.py",
+    "backend/tests/test_escalation_ladder.py",
+    "frontend/lib/grievance-store.ts",
+    "frontend/lib/grievance-api.ts",
+    "frontend/components/UnifiedCaseTimeline.tsx",
+    "frontend/components/CitizenDashboardWorkspace.tsx",
+    "frontend/components/admin/AdminCommandWorkspace.tsx"
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "statement": "Database schema adds escalation_level, owner_role, current_owner_name, current_owner_email, original_created_at, current_sla_deadline, human_intervention_required, and reopen_count on grievances plus append-only escalation_history with unique trigger_key while preserving existing IDs and FKs",
+      "validators": [
+        "backend-escalation-tests"
+      ]
+    },
+    {
+      "id": "AC2",
+      "statement": "escalation_engine.dispute_resolution reopens RESOLVED/CLOSED grievances under exact same GRV-XXXX ID preserving original_created_at and prior history, guarantees idempotency via trigger_key, escalates strictly one level, sets next deadline, and logs notifications",
+      "validators": [
+        "backend-escalation-tests"
+      ]
+    },
+    {
+      "id": "AC3",
+      "statement": "escalation_engine.evaluate_sla_escalations accepts simulated_now, processes overdue cases at most once per trigger_key (L1->L2 +48h, L2->L3 +24h, L3->HUMAN_INTERVENTION_REQUIRED with SENIOR_SLA_MISSED), and logs grievance_events and PII-redacted Langfuse spans",
+      "validators": [
+        "backend-escalation-tests"
+      ]
+    },
+    {
+      "id": "AC4",
+      "statement": "routes/escalations.py exposes POST /api/grievances/{grievance_id}/dispute, POST /api/escalations/evaluate-sla, and GET /api/grievances/{grievance_id}/timeline with RBAC and complete unified timeline output",
+      "validators": [
+        "backend-escalation-tests"
+      ]
+    },
+    {
+      "id": "AC5",
+      "statement": "Extended statuses REOPENED_ESCALATED and HUMAN_INTERVENTION_REQUIRED integrate cleanly across grievance submission, status fan-out, and agent tools without breaking workflows",
+      "validators": [
+        "backend-escalation-tests"
+      ]
+    },
+    {
+      "id": "AC6",
+      "statement": "Existing hotspots, task orchestration, security, clustering, autonomous actions, observability, and SLA prediction test suites pass with zero regressions",
+      "validators": [
+        "backend-hotspots-tests",
+        "backend-tasks-tests",
+        "backend-security-tests",
+        "backend-clustering-tests",
+        "backend-actions-tests",
+        "backend-observability-tests",
+        "backend-sla-tests"
+      ]
+    },
+    {
+      "id": "AC7",
+      "statement": "Next.js Citizen Dispute UI, Admin Simulated SLA Clock Bar, role badges, and UnifiedCaseTimeline compile and lint cleanly with TypeScript and ESLint",
+      "validators": [
+        "frontend-typecheck",
+        "frontend-eslint"
+      ]
+    }
+  ],
+  "validators": [
+    {
+      "id": "backend-escalation-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_escalation_ladder.py",
+        "-v"
+      ],
+      "criterion_ids": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "AC4",
+        "AC5"
+      ]
+    },
+    {
+      "id": "backend-hotspots-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_hotspot_analysis.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-tasks-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_task_orchestration.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-security-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_security_and_resilience.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-clustering-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_incident_clustering.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-actions-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_autonomous_actions.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-observability-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_observability.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "backend-sla-tests",
+      "command": [
+        "backend/.venv/Scripts/python.exe",
+        "backend/tests/test_sla_prediction.py"
+      ],
+      "criterion_ids": [
+        "AC6"
+      ]
+    },
+    {
+      "id": "frontend-typecheck",
+      "command": [
+        "C:\\Program Files\\nodejs\\node.exe",
+        "frontend/node_modules/typescript/bin/tsc",
+        "-p",
+        "frontend/tsconfig.json",
+        "--noEmit"
+      ],
+      "criterion_ids": [
+        "AC7"
+      ]
+    },
+    {
+      "id": "frontend-eslint",
+      "command": [
+        "C:\\Program Files\\nodejs\\node.exe",
+        "frontend/node_modules/eslint/bin/eslint.js",
+        "-c",
+        "frontend/eslint.config.mjs",
+        "frontend/components/UnifiedCaseTimeline.tsx",
+        "frontend/components/CitizenDashboardWorkspace.tsx",
+        "frontend/components/admin/AdminCommandWorkspace.tsx",
+        "frontend/lib/grievance-api.ts",
+        "frontend/lib/grievance-store.ts"
+      ],
+      "criterion_ids": [
+        "AC7"
+      ]
+    }
+  ],
+  "session_key": "conversation-9ce77ff631a922b2af43c2ad"
+}

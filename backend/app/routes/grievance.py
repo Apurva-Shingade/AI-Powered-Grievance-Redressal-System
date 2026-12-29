@@ -16,6 +16,7 @@ from app.core.resilience import rate_limit
 from app.db import models, schemas
 from app.db.connection import SessionLocal, get_db
 from app.services.analytics_service import invalidate_analytics_cache
+from app.services.escalation_engine import ensure_grievance_escalation_defaults
 from app.services.authority_service import get_cached_public_authorities
 from app.services.case_memory_service import find_precedents, index_case, index_incident, sanitize_case_text
 from app.services.gemini_service import generate_solution
@@ -51,6 +52,7 @@ from app.services.observability_service import (
 )
 from app.services.policy_gate import run_policy_gate
 from app.services.sla_predictor import evaluate_sla_risks
+from app.services.task_orchestrator import ParentClosureBlockedError, assert_parent_can_close
 from app.services.triage_service import classify_grievance
 from app.services.webhook_service import deliver_pending_webhooks, enqueue_webhook, scan_sla_prebreaches
 
@@ -77,6 +79,8 @@ STATUS_VALUES = {
     "RESOLVED",
     "CLOSED",
     "CLARIFICATION_NEEDED",
+    "REOPENED_ESCALATED",
+    "HUMAN_INTERVENTION_REQUIRED",
 }
 
 
@@ -151,6 +155,8 @@ def _grievance_query(db: Session):
         selectinload(models.Grievance.action_logs),
         selectinload(models.Grievance.events),
         selectinload(models.Grievance.checklist_items),
+        selectinload(models.Grievance.tasks),
+        selectinload(models.Grievance.escalation_history),
         selectinload(models.Grievance.incident_membership)
         .joinedload(models.IncidentMembership.root_incident)
         .selectinload(models.RootIncident.members),
@@ -240,6 +246,8 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
     ticket_code = format_ticket_code(grievance.id)
     policy_action = next((action for action in reversed(grievance.actions) if action.action == "POLICY_GATE_COMPLETED"), None)
     policy_details = (policy_action.details or {}) if policy_action else {}
+    tasks = list(grievance.tasks or [])
+    required_tasks = [t for t in tasks if t.is_required]
     return {
         "id": grievance.id,
         "grievance_id": ticket_code,
@@ -295,6 +303,7 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "autonomous_actions_count": len(grievance.action_logs or []),
         "audit_url": f"/grievance/{grievance.id}/actions",
         "langfuse_trace_url": policy_details.get("langfuse_trace_url"),
+<<<<<<< Updated upstream
         "category_id": grievance.category_id,
         "department_id": grievance.department_id,
         "policy_version_applied": grievance.policy_version_applied,
@@ -310,6 +319,21 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "escalation_level": int(grievance.escalation_level or 0),
         "escalation_timer_due_at": grievance.escalation_timer_due_at,
         "overdue_flagged": bool(grievance.overdue_flagged),
+=======
+        "tasks_total": len(tasks),
+        "tasks_completed": sum(1 for t in tasks if t.status == "COMPLETED"),
+        "required_tasks_total": len(required_tasks),
+        "required_tasks_completed": sum(1 for t in required_tasks if t.status == "COMPLETED"),
+        "has_escalated_task": any(t.status == "ESCALATED" for t in tasks),
+        "escalation_level": int(grievance.escalation_level or 1),
+        "owner_role": grievance.owner_role or "DUTY_OFFICER",
+        "current_owner_name": grievance.current_owner_name or (triage.assigned_officer_name if triage else None),
+        "current_owner_email": grievance.current_owner_email or (authority.contact_email if authority else None),
+        "original_created_at": grievance.original_created_at or grievance.created_at,
+        "current_sla_deadline": grievance.current_sla_deadline or (triage.sla_due_at if triage else None),
+        "human_intervention_required": bool(grievance.human_intervention_required),
+        "reopen_count": int(grievance.reopen_count or 0),
+>>>>>>> Stashed changes
     }
 
 
@@ -890,6 +914,7 @@ def _process_grievance_submission(
                     "audit_url": f"/grievance/{grievance.id}/actions",
                 },
             )
+        ensure_grievance_escalation_defaults(db, grievance)
         db.add_all(actions)
 
         executed_tools = policy_result.get("executed_tools", []) or []
@@ -1501,6 +1526,7 @@ def update_grievance_status(
     if actor_authority.tier_level != "DISTRICT" and triage and triage.assigned_authority_id != actor_authority.id:
         raise HTTPException(status_code=403, detail="Only the assigned authority may update this grievance")
     note = payload.resolution_note.strip() if payload and payload.resolution_note else None
+<<<<<<< Updated upstream
     is_sensitive = bool((triage and triage.tier == "TYPE_1_SENSITIVE") or grievance.human_review_required or grievance.identity_protected)
     if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
         if (grievance.evidence_mode or "").lower() == "officer_note" and not note:
@@ -1513,6 +1539,19 @@ def update_grievance_status(
                 status_code=400,
                 detail="A human resolution note is required to resolve a sensitive or protected grievance",
             )
+=======
+    is_sensitive = bool(triage and triage.tier == "TYPE_1_SENSITIVE")
+    if is_sensitive and next_status in {"Resolved", "RESOLVED"} and not note:
+        raise HTTPException(
+            status_code=400,
+            detail="A human resolution note is required to resolve a sensitive grievance",
+        )
+    if next_status in {"Resolved", "RESOLVED"}:
+        try:
+            assert_parent_can_close(db, grievance.id)
+        except ParentClosureBlockedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+>>>>>>> Stashed changes
 
     root_incident = grievance.incident_membership.root_incident if grievance.incident_membership else None
     updated_grievances: list[models.Grievance]
@@ -1532,7 +1571,12 @@ def update_grievance_status(
         previous_status = grievance.status
         grievance.status = next_status
         if triage:
+<<<<<<< Updated upstream
             if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
+=======
+            if next_status in {"Resolved", "RESOLVED"}:
+                grievance.human_intervention_required = False
+>>>>>>> Stashed changes
                 triage.resolved_at = triage.resolved_at or datetime.utcnow()
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"

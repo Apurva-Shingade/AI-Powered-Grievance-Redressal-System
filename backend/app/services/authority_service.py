@@ -1,3 +1,4 @@
+import csv
 from datetime import datetime, timedelta
 import json
 import os
@@ -7,7 +8,15 @@ from sqlalchemy.orm import Session
 from app.auth.utils import hash_password
 from app.config import BACKEND_DIR
 from app.core.resilience import app_cache
-from app.db.models import Authority, Grievance, GrievanceTriage, User, UserAuthority, UserRole
+from app.db.models import (
+    Authority,
+    DepartmentDirectory,
+    Grievance,
+    GrievanceTriage,
+    User,
+    UserAuthority,
+    UserRole,
+)
 from app.services.ground_truth_service import load_master_rows
 
 
@@ -330,3 +339,64 @@ def seed_demo_grievances_if_empty(db: Session) -> int:
 
 def invalidate_authority_cache() -> None:
     app_cache.invalidate_prefix("authorities:")
+
+
+_FALLBACK_DEPARTMENT_DIRECTORY: tuple[dict[str, str], ...] = (
+    {"department_id": "D001", "department_name": "Public Works Department", "service_scope": "Road maintenance, potholes, street infrastructure"},
+    {"department_id": "D002", "department_name": "Water Supply Department", "service_scope": "Water supply, pipeline leakage, water quality"},
+    {"department_id": "D003", "department_name": "Sanitation Department", "service_scope": "Waste collection, public cleanliness, drainage cleaning"},
+    {"department_id": "D004", "department_name": "Public Health Department", "service_scope": "Public health facilities, sanitation-related health risks"},
+    {"department_id": "D005", "department_name": "Electricity Distribution Department", "service_scope": "Streetlights, power supply and electrical hazards"},
+    {"department_id": "D019", "department_name": "Disaster Management Cell", "service_scope": "Flooding, storm damage and emergency coordination"},
+    {"department_id": "D020", "department_name": "District Grievance Coordination Cell", "service_scope": "Cross-department routing, tracking and escalation"},
+)
+
+
+def seed_department_directory_if_empty(db: Session) -> int:
+    """Idempotently seed `department_directory` from bundled CSV (with minimal fallback)."""
+    existing_ids = {row[0] for row in db.query(DepartmentDirectory.department_id).all()}
+    csv_path = BACKEND_DIR / "data" / "department_directory.csv"
+    inserted = 0
+
+    if csv_path.exists():
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                did = (row.get("department_id") or "").strip()
+                dname = (row.get("department_name") or "").strip()
+                if not did or not dname or did in existing_ids:
+                    continue
+                existing_ids.add(did)
+                db.add(
+                    DepartmentDirectory(
+                        department_id=did[:32],
+                        department_name=dname[:220],
+                        service_scope=(row.get("service_scope") or "").strip() or None,
+                        jurisdiction_type=(row.get("jurisdiction_type") or "").strip()[:120] or None,
+                        jurisdiction_mapping=(row.get("jurisdiction_mapping") or "").strip() or None,
+                        contact_email_demo=(row.get("contact_email_demo") or "").strip()[:180] or None,
+                        contact_channel=(row.get("contact_channel") or "").strip()[:180] or None,
+                        mock_webhook_id=(row.get("mock_webhook_id") or "").strip()[:120] or None,
+                        is_real_contact=str(row.get("is_real_contact") or "").strip().lower() in {"1", "true", "yes"},
+                        notes=(row.get("notes") or "").strip() or None,
+                    )
+                )
+                inserted += 1
+    else:
+        for item in _FALLBACK_DEPARTMENT_DIRECTORY:
+            did = item["department_id"]
+            if did in existing_ids:
+                continue
+            existing_ids.add(did)
+            db.add(
+                DepartmentDirectory(
+                    department_id=did,
+                    department_name=item["department_name"],
+                    service_scope=item["service_scope"],
+                    is_real_contact=False,
+                )
+            )
+            inserted += 1
+
+    if inserted:
+        db.commit()
+    return inserted

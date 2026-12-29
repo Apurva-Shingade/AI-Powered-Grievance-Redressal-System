@@ -26,6 +26,8 @@ ACTIVE_STATUSES = {
     "HUMAN_VERIFICATION_REQUIRED",
     "IN_PROGRESS",
     "CLARIFICATION_NEEDED",
+    "REOPENED_ESCALATED",
+    "HUMAN_INTERVENTION_REQUIRED",
 }
 ACTIVE_INCIDENT_STATUSES = {"OPEN", "IN_PROGRESS", "ESCALATED"}
 _GENERIC_LOCALITIES = {"unknown", "current gps location", "nanded"}
@@ -108,6 +110,10 @@ def map_status_for_incident_fanout(raw_status: str) -> tuple[str, str]:
         return "IN_PROGRESS", "AI Auto-Dispatched"
     if cleaned == "Transferred":
         return "IN_PROGRESS", "Transferred"
+    if upper == "REOPENED_ESCALATED":
+        return "ESCALATED", "REOPENED_ESCALATED"
+    if upper == "HUMAN_INTERVENTION_REQUIRED":
+        return "ESCALATED", "HUMAN_INTERVENTION_REQUIRED"
     raise ValueError(f"Unsupported status: {raw_status}")
 
 
@@ -187,9 +193,13 @@ def find_duplicate_candidate(
     best: dict[str, Any] | None = None
     best_rank: tuple[float, float, float] | None = None
     for incident, root_g, dist_km, hours_apart, geo_mode in spatial_candidates:
-        semantic = chroma_scores.get(incident.id)
-        if semantic is None:
-            semantic = text_cosine_similarity(description, root_g.description)
+        chroma_score = chroma_scores.get(incident.id)
+        text_score = text_cosine_similarity(description, root_g.description)
+        if chroma_score is None:
+            semantic = text_score
+        else:
+            # Re-ground against active SQL root_g.description in case shared Chroma cache holds a stale ID.
+            semantic = max(chroma_score, text_score) if text_score >= sim_threshold else text_score
         if semantic < sim_threshold:
             continue
 
@@ -371,6 +381,11 @@ def propagate_incident_status(
     if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"} and not note:
         if any(g.triage and g.triage.tier == "TYPE_1_SENSITIVE" for g in linked_grievances):
             raise ValueError("A human resolution note is required to resolve a sensitive grievance")
+    if target_grievance_status == "Resolved":
+        from app.services.task_orchestrator import assert_parent_can_close
+
+        for linked in linked_grievances:
+            assert_parent_can_close(db, linked.id)
 
     incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
     now = datetime.utcnow()

@@ -1,0 +1,1191 @@
+"""Extension 07: Reopening, Escalation Ladder & Simulated SLA Clock service."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import logging
+import re
+from typing import Any, Optional
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.db import models
+from app.services.incident_service import format_incident_code, format_ticket_code
+from app.services.observability_service import (
+    normalize_policy_tier,
+    observe_policy,
+    record_ai_audit_log,
+    record_tool_execution,
+    redact_pii,
+    stable_trace_id,
+)
+
+
+_logger = logging.getLogger("lokvani.escalation_engine")
+
+LEVEL_TO_ROLE: dict[int, str] = {
+    1: "DUTY_OFFICER",
+    2: "SUPERVISOR",
+    3: "SENIOR_OFFICER",
+}
+ROLE_LABELS: dict[str, str] = {
+    "DUTY_OFFICER": "L1 · Duty Officer",
+    "SUPERVISOR": "L2 · Supervisor",
+    "SENIOR_OFFICER": "L3 · Senior Officer",
+}
+ROLE_DEADLINE_HOURS: dict[int, int] = {
+    1: 24,
+    2: 48,
+    3: 24,
+}
+RESOLVED_STATUSES = {"Resolved", "RESOLVED", "Closed", "CLOSED"}
+_CLIENT_TRIGGER_CLEAN_RE = re.compile(r"[^A-Za-z0-9._:-]+")
+
+
+class EscalationNotFoundError(ValueError):
+    """Raised when a target grievance cannot be located."""
+
+
+class EscalationValidationError(ValueError):
+    """Raised when dispute or SLA evaluation inputs are invalid."""
+
+
+class EscalationConflictError(ValueError):
+    """Raised when grievance state prevents reopening or escalation."""
+
+
+def _naive_utc(dt: datetime | None) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _clean_reason(raw: Optional[str], fallback: str) -> str:
+    cleaned = " ".join((raw or "").split())
+    return cleaned[:1500] if cleaned else fallback
+
+
+def _clean_client_trigger_id(raw: Optional[str]) -> Optional[str]:
+    cleaned = _CLIENT_TRIGGER_CLEAN_RE.sub("-", (raw or "").strip()).strip("-")
+    return cleaned[:64] or None
+
+
+def _known_pii_names(db: Session, grievance: models.Grievance) -> list[str]:
+    names: list[str] = []
+    if grievance.user and grievance.user.name:
+        names.append(grievance.user.name)
+    if grievance.current_owner_name:
+        names.append(grievance.current_owner_name)
+    for (name,) in db.query(models.User.name).all():
+        if name:
+            names.append(name)
+    for (officer_name,) in db.query(models.DepartmentAssignee.officer_name).all():
+        if officer_name:
+            names.append(officer_name)
+    return names
+
+
+def _resolve_owner_for_level(
+    db: Session,
+    grievance: models.Grievance,
+    level: int,
+) -> tuple[str, str, str, Optional[str]]:
+    """Return `(owner_role, owner_name, owner_email, target_authority_id)` for ladder level `1..3`."""
+    bounded_level = max(1, min(3, int(level or 1)))
+    triage = grievance.triage
+    current_auth = None
+    if triage and triage.assigned_authority_id:
+        current_auth = (
+            triage.authority
+            if triage.authority and triage.authority.id == triage.assigned_authority_id
+            else db.query(models.Authority)
+            .filter(models.Authority.id == triage.assigned_authority_id)
+            .first()
+        )
+    elif triage and triage.authority:
+        current_auth = triage.authority
+
+    if bounded_level == 1:
+        dept_label = (current_auth.name if current_auth else None) or grievance.category or "Municipal Desk"
+        owner_name = (
+            (triage.assigned_officer_name if triage and triage.assigned_officer_name else None)
+            or (f"{current_auth.head_title} ({dept_label})" if current_auth else f"Duty Officer · {dept_label}")
+        )[:160]
+        owner_email = (
+            (current_auth.contact_email if current_auth and current_auth.contact_email else None)
+            or "duty.officer@nanded.gov.in"
+        )[:180]
+        return "DUTY_OFFICER", owner_name, owner_email, (current_auth.id if current_auth else None)
+
+    if bounded_level == 2:
+        supervisor_auth = (
+            db.query(models.Authority)
+            .filter(models.Authority.id == current_auth.parent_authority_id)
+            .first()
+            if current_auth and current_auth.parent_authority_id and current_auth.tier_level == "LOCAL_BODY"
+            else None
+        )
+        if supervisor_auth is None or supervisor_auth.tier_level != "TAHSIL":
+            supervisor_auth = (
+                db.query(models.Authority)
+                .filter(models.Authority.id == "auth-tahsil-nanded", models.Authority.active.is_(True))
+                .first()
+                or db.query(models.Authority)
+                .filter(models.Authority.tier_level == "TAHSIL", models.Authority.active.is_(True))
+                .first()
+            )
+        dept_context = (current_auth.department if current_auth else None) or grievance.category or "Town Operations"
+        if supervisor_auth is not None:
+            owner_name = f"{supervisor_auth.head_title} · {supervisor_auth.name}"[:160]
+            owner_email = (supervisor_auth.contact_email or "supervisor.nanded@nanded.gov.in")[:180]
+            target_auth_id = (
+                current_auth.id
+                if current_auth and current_auth.tier_level == "DISTRICT"
+                else supervisor_auth.id
+            )
+        else:
+            owner_name = f"Sub-Divisional Supervisor · {dept_context}"[:160]
+            owner_email = "supervisor.nanded@nanded.gov.in"
+            target_auth_id = current_auth.id if current_auth else None
+        return "SUPERVISOR", owner_name, owner_email, target_auth_id
+
+    senior_auth = (
+        db.query(models.Authority)
+        .filter(models.Authority.id == "auth-district-collector", models.Authority.active.is_(True))
+        .first()
+        or db.query(models.Authority)
+        .filter(models.Authority.is_apex.is_(True), models.Authority.active.is_(True))
+        .first()
+    )
+    if senior_auth is not None:
+        return (
+            "SENIOR_OFFICER",
+            f"Senior Officer · {senior_auth.head_title}"[:160],
+            (senior_auth.contact_email or "district.collector@nanded.gov.in")[:180],
+            senior_auth.id,
+        )
+    return (
+        "SENIOR_OFFICER",
+        "Senior Officer · District Collector & Nodal Authority",
+        "district.collector@nanded.gov.in",
+        current_auth.id if current_auth else None,
+    )
+
+
+def ensure_grievance_escalation_defaults(db: Session, grievance: models.Grievance) -> None:
+    """Safely initialize Extension 07 columns for new or legacy grievances."""
+    if grievance.original_created_at is None:
+        grievance.original_created_at = grievance.created_at or datetime.utcnow()
+    if grievance.escalation_level is None or int(grievance.escalation_level) < 1:
+        grievance.escalation_level = 1
+    level = int(grievance.escalation_level)
+    if not grievance.owner_role or grievance.owner_role not in set(LEVEL_TO_ROLE.values()):
+        grievance.owner_role = LEVEL_TO_ROLE.get(min(3, level), "DUTY_OFFICER")
+    triage = grievance.triage
+    if grievance.current_sla_deadline is None:
+        if triage and triage.sla_due_at is not None:
+            grievance.current_sla_deadline = triage.sla_due_at
+        else:
+            auth_hours = (
+                int(triage.authority.sla_hours)
+                if triage and triage.authority and triage.authority.sla_hours
+                else ROLE_DEADLINE_HOURS.get(min(3, level), 24)
+            )
+            base_ts = _naive_utc(grievance.original_created_at or grievance.created_at) or datetime.utcnow()
+            grievance.current_sla_deadline = base_ts + timedelta(hours=auth_hours)
+    if not grievance.current_owner_name or not grievance.current_owner_email:
+        _, resolved_name, resolved_email, _ = _resolve_owner_for_level(db, grievance, level)
+        grievance.current_owner_name = grievance.current_owner_name or resolved_name
+        grievance.current_owner_email = grievance.current_owner_email or resolved_email
+    if grievance.human_intervention_required is None:
+        grievance.human_intervention_required = False
+    if grievance.reopen_count is None:
+        grievance.reopen_count = 0
+
+
+def _format_owner_label(role: str, name: Optional[str]) -> str:
+    prefix = ROLE_LABELS.get(role, role)
+    cleaned_name = (name or "").strip()
+    if cleaned_name and prefix not in cleaned_name:
+        return f"{prefix} ({cleaned_name})"[:220]
+    return (cleaned_name or prefix)[:220]
+
+
+def _load_grievance_with_context(db: Session, grievance_id: int) -> models.Grievance:
+    grievance = (
+        db.query(models.Grievance)
+        .options(
+            joinedload(models.Grievance.user),
+            joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
+            selectinload(models.Grievance.actions),
+            selectinload(models.Grievance.events),
+            selectinload(models.Grievance.checklist_items),
+            selectinload(models.Grievance.tasks),
+            selectinload(models.Grievance.escalation_history),
+            selectinload(models.Grievance.incident_membership).joinedload(
+                models.IncidentMembership.root_incident
+            ),
+        )
+        .filter(models.Grievance.id == grievance_id)
+        .first()
+    )
+    if not grievance:
+        raise EscalationNotFoundError(f"Grievance {grievance_id} not found")
+    return grievance
+
+
+def _history_item_payload(item: models.EscalationHistory) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "grievance_db_id": item.grievance_id,
+        "grievance_id": format_ticket_code(item.grievance_id),
+        "trigger_key": item.trigger_key,
+        "trigger_type": item.trigger_type,
+        "from_level": int(item.from_level),
+        "to_level": int(item.to_level),
+        "from_owner": item.from_owner,
+        "to_owner": item.to_owner,
+        "previous_deadline": item.previous_deadline,
+        "new_deadline": item.new_deadline,
+        "reason": item.reason,
+        "notification_status": item.notification_status,
+        "triggered_at": item.triggered_at,
+    }
+
+
+def _log_owner_notification(
+    db: Session,
+    *,
+    grievance_id: int,
+    recipient_email: str,
+    recipient_role: str,
+    subject: str,
+    preview: str,
+    timestamp: datetime,
+) -> models.NotificationLog:
+    row = models.NotificationLog(
+        grievance_id=grievance_id,
+        recipient=recipient_email[:180],
+        recipient_role=recipient_role[:60],
+        channel="EMAIL",
+        delivery_status="SIMULATED_SENT",
+        subject=subject[:240],
+        message_preview=preview[:1000],
+        execution_ms=3.2,
+        created_at=timestamp,
+    )
+    db.add(row)
+    return row
+
+
+def _record_escalation_telemetry(
+    db: Session,
+    *,
+    grievance: models.Grievance,
+    trigger_key: str,
+    trigger_type: str,
+    from_level: int,
+    to_level: int,
+    previous_status: str,
+    new_status: str,
+    authority_id: Optional[str],
+    reason: str,
+    simulated_clock_used: bool,
+    actor: str,
+) -> Optional[str]:
+    """Emit PII-redacted telemetry to Langfuse and persist an audit row in `ai_audit_logs`."""
+    known_names = _known_pii_names(db, grievance)
+    redacted_reason = redact_pii(reason, known_names=known_names)
+    triage = grievance.triage
+    raw_tier = triage.tier if triage else "TYPE_2_AUTOMATED"
+    policy_tier = normalize_policy_tier(raw_tier)
+    ticket_code = format_ticket_code(grievance.id)
+    ward_label = redact_pii(
+        (triage.ward if triage else None) or grievance.region or "Nanded",
+        known_names=known_names,
+    )
+    seed = f"lokvani-escalation-{trigger_key}"
+    trace_url: Optional[str] = None
+    trace_id = stable_trace_id(seed)
+    is_public = False
+
+    with observe_policy(
+        operation=f"escalation.{trigger_type.lower()}",
+        seed=seed,
+        category=grievance.category or "General Civic",
+        tier=raw_tier,
+    ) as telemetry:
+        effective_trace_id = telemetry.get("trace_id") or trace_id
+        trace_url = telemetry.get("trace_url")
+        is_public = bool(telemetry.get("is_public"))
+        record_tool_execution(
+            trace_id=telemetry.get("trace_id"),
+            tool_name="escalate_grievance_ladder",
+            result_status="SUCCESS",
+            execution_ms=6.5,
+            grievance_id=grievance.id,
+            metadata={
+                "event_type": trigger_type,
+                "previous_status": previous_status,
+                "new_status": new_status,
+                "status": f"L{from_level}->L{to_level}",
+                "authority_id": authority_id,
+                "tier": policy_tier,
+                "simulated": simulated_clock_used,
+            },
+        )
+        record_tool_execution(
+            trace_id=telemetry.get("trace_id"),
+            tool_name="send_escalation_notification",
+            result_status="SIMULATED",
+            execution_ms=3.2,
+            grievance_id=grievance.id,
+            metadata={
+                "event_type": f"{trigger_type}_NOTIFY",
+                "channel": "EMAIL",
+                "status": "SENT_LOGGED",
+                "simulated": simulated_clock_used,
+            },
+        )
+        trace_id = effective_trace_id
+
+    node_spans = [
+        {
+            "node": "escalation_trigger_check",
+            "duration_ms": 2.4,
+            "status": "SUCCESS",
+            "summary": f"Processed unique idempotency key {trigger_key} (L{from_level} -> L{to_level}).",
+        },
+        {
+            "node": "escalation_ladder_transition",
+            "duration_ms": 4.1,
+            "status": "HUMAN_REVIEW" if new_status == "HUMAN_INTERVENTION_REQUIRED" else "SUCCESS",
+            "summary": f"{ticket_code} status {previous_status} -> {new_status} in {ward_label}. Reason: {redacted_reason[:140]}",
+        },
+        {
+            "node": "owner_notification_dispatch",
+            "duration_ms": 3.2,
+            "status": "SUCCESS",
+            "summary": "Logged SENT_LOGGED notification to escalated role owner (PII redacted).",
+        },
+    ]
+    record_ai_audit_log(
+        db,
+        trace_id=trace_id,
+        grievance_id=grievance.id,
+        policy_tier=policy_tier,
+        decision="HUMAN_REVIEW" if new_status == "HUMAN_INTERVENTION_REQUIRED" else trigger_type,
+        actor=actor,
+        node_spans=node_spans,
+        total_latency_ms=9.7,
+        langfuse_url=trace_url,
+        is_public_trace=is_public,
+        redacted_summary=(
+            f"{trigger_type} on {ticket_code} ({grievance.category or 'Civic'}) L{from_level}->L{to_level} -> "
+            f"{new_status}. {redacted_reason[:180]}"
+        ),
+        known_names=known_names,
+    )
+    return trace_url
+
+
+def _ensure_human_intervention_alert(
+    db: Session,
+    *,
+    grievance: models.Grievance,
+    trigger_key: str,
+    reason: str,
+    triggered_at: datetime,
+) -> None:
+    district_auth = (
+        db.query(models.Authority)
+        .filter(models.Authority.id == "auth-district-collector")
+        .first()
+        or db.query(models.Authority)
+        .filter(models.Authority.is_apex.is_(True))
+        .first()
+    )
+    ticket_code = format_ticket_code(grievance.id)
+    department_name = district_auth.department if district_auth else "District Collectorate Apex"
+    db.add(
+        models.EscalationAlert(
+            grievance_id=grievance.id,
+            root_incident_id=grievance.root_incident_id,
+            authority_id=district_auth.id if district_auth else None,
+            department=department_name[:220],
+            alert_type="SENIOR_SLA_MISSED",
+            severity="CRITICAL",
+            message=(
+                f"HUMAN INTERVENTION REQUIRED for {ticket_code}: Level 3 Senior Officer SLA expired. "
+                f"{reason}"
+            ),
+            alert_metadata={
+                "trigger_key": trigger_key,
+                "escalation_level": 3,
+                "triggered_at": triggered_at.isoformat(),
+            },
+            created_at=triggered_at,
+        )
+    )
+    sup_key = f"human-intervention-{trigger_key}"[:180]
+    if not db.query(models.SupervisorAlert.id).filter_by(event_key=sup_key).first():
+        db.add(
+            models.SupervisorAlert(
+                event_key=sup_key,
+                grievance_id=grievance.id,
+                authority_id=district_auth.id if district_auth else None,
+                alert_type="HUMAN_INTERVENTION",
+                threshold_percent=100.0,
+                created_at=triggered_at,
+            )
+        )
+
+
+def dispute_resolution(
+    db: Session,
+    grievance_id: int,
+    *,
+    reason: str,
+    actor_user: Optional[models.User] = None,
+    actor_label: Optional[str] = None,
+    simulated_now: Optional[datetime] = None,
+    client_trigger_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Reopen a resolved/closed grievance under the exact same ID and escalate one ladder level."""
+    grievance = _load_grievance_with_context(db, grievance_id)
+    ensure_grievance_escalation_defaults(db, grievance)
+    ticket_code = format_ticket_code(grievance.id)
+    cleaned_reason = _clean_reason(reason, "Citizen disputed resolution as incomplete or unsatisfactory.")
+    now = _naive_utc(simulated_now) or datetime.utcnow()
+    simulated_clock_used = simulated_now is not None
+
+    cleaned_client_id = _clean_client_trigger_id(client_trigger_id)
+    if cleaned_client_id:
+        candidate_key = f"{ticket_code}:DISPUTE:{cleaned_client_id}"[:120]
+        existing = (
+            db.query(models.EscalationHistory)
+            .filter(models.EscalationHistory.trigger_key == candidate_key)
+            .first()
+        )
+        if existing is not None:
+            return {
+                "already_processed": True,
+                "trigger_key": existing.trigger_key,
+                "message": f"Dispute trigger {existing.trigger_key} was already processed.",
+                "grievance_db_id": grievance.id,
+                "grievance_id": ticket_code,
+                "status": grievance.status,
+                "escalation_level": int(grievance.escalation_level or 1),
+                "owner_role": grievance.owner_role or "DUTY_OFFICER",
+                "current_owner_name": grievance.current_owner_name,
+                "current_owner_email": grievance.current_owner_email,
+                "original_created_at": grievance.original_created_at or grievance.created_at,
+                "current_sla_deadline": grievance.current_sla_deadline,
+                "human_intervention_required": bool(grievance.human_intervention_required),
+                "reopen_count": int(grievance.reopen_count or 0),
+                "escalation_event": _history_item_payload(existing),
+                "langfuse_trace_url": None,
+            }
+
+    if grievance.status not in RESOLVED_STATUSES:
+        raise EscalationConflictError(
+            f"Only RESOLVED or CLOSED grievances can be disputed (current status: {grievance.status})."
+        )
+
+    next_reopen_count = int(grievance.reopen_count or 0) + 1
+    trigger_key = (
+        f"{ticket_code}:DISPUTE:{cleaned_client_id}"[:120]
+        if cleaned_client_id
+        else f"{ticket_code}:DISPUTE:{next_reopen_count}"[:120]
+    )
+    existing = (
+        db.query(models.EscalationHistory)
+        .filter(models.EscalationHistory.trigger_key == trigger_key)
+        .first()
+    )
+    if existing is not None:
+        return {
+            "already_processed": True,
+            "trigger_key": existing.trigger_key,
+            "message": f"Dispute trigger {existing.trigger_key} was already processed.",
+            "grievance_db_id": grievance.id,
+            "grievance_id": ticket_code,
+            "status": grievance.status,
+            "escalation_level": int(grievance.escalation_level or 1),
+            "owner_role": grievance.owner_role or "DUTY_OFFICER",
+            "current_owner_name": grievance.current_owner_name,
+            "current_owner_email": grievance.current_owner_email,
+            "original_created_at": grievance.original_created_at or grievance.created_at,
+            "current_sla_deadline": grievance.current_sla_deadline,
+            "human_intervention_required": bool(grievance.human_intervention_required),
+            "reopen_count": int(grievance.reopen_count or 0),
+            "escalation_event": _history_item_payload(existing),
+            "langfuse_trace_url": None,
+        }
+
+    previous_status = grievance.status
+    from_level = int(grievance.escalation_level or 1)
+    from_role = grievance.owner_role or LEVEL_TO_ROLE.get(min(3, from_level), "DUTY_OFFICER")
+    from_owner = _format_owner_label(from_role, grievance.current_owner_name)
+    previous_deadline = grievance.current_sla_deadline or (
+        grievance.triage.sla_due_at if grievance.triage else None
+    )
+
+    if from_level < 3:
+        to_level = from_level + 1
+        next_status = "REOPENED_ESCALATED"
+        human_req = bool(grievance.human_intervention_required)
+        deadline_hours = ROLE_DEADLINE_HOURS.get(to_level, 48)
+    else:
+        to_level = 3
+        next_status = "HUMAN_INTERVENTION_REQUIRED"
+        human_req = True
+        deadline_hours = ROLE_DEADLINE_HOURS[3]
+
+    new_deadline = now + timedelta(hours=deadline_hours)
+    to_role, to_name, to_email, target_auth_id = _resolve_owner_for_level(db, grievance, to_level)
+    to_owner_label = _format_owner_label(to_role, to_name)
+
+    grievance.status = next_status
+    grievance.reopen_count = next_reopen_count
+    grievance.escalation_level = to_level
+    grievance.owner_role = to_role
+    grievance.current_owner_name = to_name
+    grievance.current_owner_email = to_email
+    grievance.current_sla_deadline = new_deadline
+    grievance.human_intervention_required = human_req
+
+    triage = grievance.triage
+    if triage:
+        triage.resolved_at = None
+        triage.solved_by_local_body = False
+        triage.transferred_at = now
+        triage.sla_due_at = new_deadline
+        triage.sla_eta = f"{deadline_hours}h {to_role.replace('_', ' ').title()} SLA"
+        triage.assigned_officer_name = to_name
+        triage.assigned_officer_role = f"L{to_level} {to_role.replace('_', ' ').title()}"
+        if target_auth_id:
+            triage.assigned_authority_id = target_auth_id
+
+    if grievance.incident_membership and grievance.incident_membership.root_incident:
+        root_inc = grievance.incident_membership.root_incident
+        root_inc.status = "ESCALATED"
+        root_inc.updated_at = now
+
+    history_row = models.EscalationHistory(
+        grievance_id=grievance.id,
+        trigger_key=trigger_key,
+        trigger_type="CITIZEN_DISPUTE",
+        from_level=from_level,
+        to_level=to_level,
+        from_owner=from_owner,
+        to_owner=to_owner_label,
+        previous_deadline=previous_deadline,
+        new_deadline=new_deadline,
+        reason=cleaned_reason,
+        notification_status="SENT_LOGGED",
+        triggered_at=now,
+    )
+    db.add(history_row)
+
+    _log_owner_notification(
+        db,
+        grievance_id=grievance.id,
+        recipient_email=to_email,
+        recipient_role=to_role,
+        subject=f"[{ticket_code}] Citizen Dispute Reopened — Escalated to {to_role}",
+        preview=(
+            f"{ticket_code} reopened by citizen dispute (#{next_reopen_count}). "
+            f"Assigned to {to_owner_label} with new deadline {new_deadline.isoformat()}Z. "
+            f"Reason: {cleaned_reason}"
+        ),
+        timestamp=now,
+    )
+
+    actor_str = actor_label or (actor_user.email if actor_user else "CITIZEN")
+    db.add(
+        models.GrievanceEvent(
+            grievance_id=grievance.id,
+            root_incident_id=grievance.incident_membership.root_incident_id if grievance.incident_membership else None,
+            event_type="CITIZEN_DISPUTE_REOPENED",
+            actor=actor_str,
+            previous_status=previous_status,
+            new_status=next_status,
+            message=(
+                f"Citizen disputed resolution on {ticket_code} (reopen #{next_reopen_count}). "
+                f"Escalated L{from_level} -> L{to_level} ({to_owner_label}); "
+                f"new deadline {new_deadline.strftime('%Y-%m-%d %H:%M')} UTC. Reason: {cleaned_reason}"
+            ),
+            event_metadata={
+                "trigger_key": trigger_key,
+                "trigger_type": "CITIZEN_DISPUTE",
+                "from_level": from_level,
+                "to_level": to_level,
+                "from_owner": from_owner,
+                "to_owner": to_owner_label,
+                "previous_deadline": previous_deadline.isoformat() if previous_deadline else None,
+                "new_deadline": new_deadline.isoformat(),
+                "notification_status": "SENT_LOGGED",
+                "reopen_count": next_reopen_count,
+                "simulated_clock": simulated_clock_used,
+            },
+            created_at=now,
+        )
+    )
+    db.add(
+        models.GrievanceAction(
+            grievance_id=grievance.id,
+            actor=actor_str,
+            actor_user_id=actor_user.id if actor_user else None,
+            action="CITIZEN_DISPUTE_REOPENED",
+            details={
+                "trigger_key": trigger_key,
+                "from_status": previous_status,
+                "to_status": next_status,
+                "from_level": from_level,
+                "to_level": to_level,
+                "reason": cleaned_reason,
+                "reopen_count": next_reopen_count,
+            },
+            created_at=now,
+        )
+    )
+    if human_req:
+        _ensure_human_intervention_alert(
+            db,
+            grievance=grievance,
+            trigger_key=trigger_key,
+            reason=cleaned_reason,
+            triggered_at=now,
+        )
+
+    trace_url = _record_escalation_telemetry(
+        db,
+        grievance=grievance,
+        trigger_key=trigger_key,
+        trigger_type="CITIZEN_DISPUTE",
+        from_level=from_level,
+        to_level=to_level,
+        previous_status=previous_status,
+        new_status=next_status,
+        authority_id=target_auth_id,
+        reason=cleaned_reason,
+        simulated_clock_used=simulated_clock_used,
+        actor="AI_SYSTEM" if actor_user and actor_user.role == models.UserRole.user else "HUMAN_OFFICER",
+    )
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = (
+            db.query(models.EscalationHistory)
+            .filter(models.EscalationHistory.trigger_key == trigger_key)
+            .first()
+        )
+        grievance = _load_grievance_with_context(db, grievance_id)
+        if existing is not None:
+            return {
+                "already_processed": True,
+                "trigger_key": existing.trigger_key,
+                "message": f"Dispute trigger {existing.trigger_key} was already processed.",
+                "grievance_db_id": grievance.id,
+                "grievance_id": ticket_code,
+                "status": grievance.status,
+                "escalation_level": int(grievance.escalation_level or 1),
+                "owner_role": grievance.owner_role or "DUTY_OFFICER",
+                "current_owner_name": grievance.current_owner_name,
+                "current_owner_email": grievance.current_owner_email,
+                "original_created_at": grievance.original_created_at or grievance.created_at,
+                "current_sla_deadline": grievance.current_sla_deadline,
+                "human_intervention_required": bool(grievance.human_intervention_required),
+                "reopen_count": int(grievance.reopen_count or 0),
+                "escalation_event": _history_item_payload(existing),
+                "langfuse_trace_url": trace_url,
+            }
+        raise
+
+    db.refresh(history_row)
+    return {
+        "already_processed": False,
+        "trigger_key": trigger_key,
+        "message": (
+            f"Same ticket {ticket_code} reopened and escalated from Level {from_level} to Level {to_level} ({to_role})."
+            if from_level < 3
+            else f"{ticket_code} reached Level 3 ceiling and is flagged for HUMAN_INTERVENTION_REQUIRED."
+        ),
+        "grievance_db_id": grievance.id,
+        "grievance_id": ticket_code,
+        "status": grievance.status,
+        "escalation_level": int(grievance.escalation_level),
+        "owner_role": grievance.owner_role,
+        "current_owner_name": grievance.current_owner_name,
+        "current_owner_email": grievance.current_owner_email,
+        "original_created_at": grievance.original_created_at or grievance.created_at,
+        "current_sla_deadline": grievance.current_sla_deadline,
+        "human_intervention_required": bool(grievance.human_intervention_required),
+        "reopen_count": int(grievance.reopen_count or 0),
+        "escalation_event": _history_item_payload(history_row),
+        "langfuse_trace_url": trace_url,
+    }
+
+
+def evaluate_sla_escalations(
+    db: Session,
+    *,
+    simulated_now: Optional[datetime] = None,
+    grievance_ids: Optional[list[int]] = None,
+    authority_ids: Optional[set[str]] = None,
+    actor: str = "SLA_ESCALATION_ENGINE",
+) -> dict[str, Any]:
+    """Scan open/reopened grievances against real or simulated clock and escalate strictly once per trigger."""
+    now = _naive_utc(simulated_now) or datetime.utcnow()
+    simulated_clock_used = simulated_now is not None
+
+    query = (
+        db.query(models.Grievance)
+        .options(
+            joinedload(models.Grievance.user),
+            joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
+            selectinload(models.Grievance.escalation_history),
+            selectinload(models.Grievance.incident_membership).joinedload(
+                models.IncidentMembership.root_incident
+            ),
+        )
+        .filter(models.Grievance.status.notin_(list(RESOLVED_STATUSES)))
+        .order_by(models.Grievance.id.asc())
+    )
+    if grievance_ids:
+        query = query.filter(models.Grievance.id.in_(grievance_ids))
+    candidates = query.all()
+
+    escalations: list[dict[str, Any]] = []
+    scanned_count = 0
+    skipped_duplicate_count = 0
+    human_intervention_count = 0
+    last_trace_url: Optional[str] = None
+
+    for grievance in candidates:
+        triage = grievance.triage
+        if authority_ids is not None:
+            assigned_auth = triage.assigned_authority_id if triage else None
+            if assigned_auth not in authority_ids:
+                continue
+
+        scanned_count += 1
+        ensure_grievance_escalation_defaults(db, grievance)
+        deadline = _naive_utc(grievance.current_sla_deadline or (triage.sla_due_at if triage else None))
+        if deadline is None or now <= deadline:
+            continue
+
+        from_level = int(grievance.escalation_level or 1)
+        ticket_code = format_ticket_code(grievance.id)
+        trigger_key = f"{ticket_code}:SLA_MISS:L{from_level}"[:120]
+
+        existing_keys = {item.trigger_key for item in (grievance.escalation_history or [])}
+        if (
+            trigger_key in existing_keys
+            or db.query(models.EscalationHistory.id).filter_by(trigger_key=trigger_key).first() is not None
+        ):
+            skipped_duplicate_count += 1
+            continue
+
+        previous_status = grievance.status
+        from_role = grievance.owner_role or LEVEL_TO_ROLE.get(min(3, from_level), "DUTY_OFFICER")
+        from_owner = _format_owner_label(from_role, grievance.current_owner_name)
+        previous_deadline = deadline
+
+        if from_level == 1:
+            to_level = 2
+            trigger_type = "SLA_MISSED"
+            new_deadline: Optional[datetime] = now + timedelta(hours=ROLE_DEADLINE_HOURS[2])
+            next_status = "REOPENED_ESCALATED" if int(grievance.reopen_count or 0) > 0 else "Escalated to Rank #1"
+            human_req = bool(grievance.human_intervention_required)
+            reason = (
+                f"Level 1 Duty Officer SLA deadline ({previous_deadline.strftime('%Y-%m-%d %H:%M')} UTC) "
+                f"missed at {now.strftime('%Y-%m-%d %H:%M')} UTC. Escalated to Level 2 Supervisor (+48h SLA)."
+            )
+        elif from_level == 2:
+            to_level = 3
+            trigger_type = "SLA_MISSED"
+            new_deadline = now + timedelta(hours=ROLE_DEADLINE_HOURS[3])
+            next_status = "REOPENED_ESCALATED" if int(grievance.reopen_count or 0) > 0 else "Escalated to Rank #1"
+            human_req = bool(grievance.human_intervention_required)
+            reason = (
+                f"Level 2 Supervisor SLA deadline ({previous_deadline.strftime('%Y-%m-%d %H:%M')} UTC) "
+                f"missed at {now.strftime('%Y-%m-%d %H:%M')} UTC. Escalated to Level 3 Senior Officer (+24h SLA)."
+            )
+        else:
+            to_level = 3
+            trigger_type = "SENIOR_SLA_MISSED"
+            new_deadline = previous_deadline
+            next_status = "HUMAN_INTERVENTION_REQUIRED"
+            human_req = True
+            reason = (
+                f"Level 3 Senior Officer SLA deadline ({previous_deadline.strftime('%Y-%m-%d %H:%M')} UTC) "
+                f"missed at {now.strftime('%Y-%m-%d %H:%M')} UTC. Escalation ceiling reached; "
+                f"flagged for District Collector / Admin Human Intervention."
+            )
+
+        to_role, to_name, to_email, target_auth_id = _resolve_owner_for_level(db, grievance, to_level)
+        to_owner_label = _format_owner_label(to_role, to_name)
+
+        grievance.escalation_level = to_level
+        grievance.owner_role = to_role
+        grievance.current_owner_name = to_name
+        grievance.current_owner_email = to_email
+        grievance.current_sla_deadline = new_deadline
+        grievance.human_intervention_required = human_req
+        grievance.status = next_status
+
+        if triage:
+            triage.transferred_at = now
+            if new_deadline is not None and trigger_type != "SENIOR_SLA_MISSED":
+                hours = ROLE_DEADLINE_HOURS.get(to_level, 24)
+                triage.sla_due_at = new_deadline
+                triage.sla_eta = f"{hours}h {to_role.replace('_', ' ').title()} SLA"
+            elif trigger_type == "SENIOR_SLA_MISSED":
+                triage.sla_eta = "HUMAN INTERVENTION REQUIRED"
+            triage.assigned_officer_name = to_name
+            triage.assigned_officer_role = (
+                "Human Intervention Queue"
+                if human_req
+                else f"L{to_level} {to_role.replace('_', ' ').title()}"
+            )
+            if target_auth_id:
+                triage.assigned_authority_id = target_auth_id
+
+        if grievance.incident_membership and grievance.incident_membership.root_incident:
+            root_inc = grievance.incident_membership.root_incident
+            root_inc.status = "ESCALATED"
+            root_inc.updated_at = now
+
+        history_row = models.EscalationHistory(
+            grievance_id=grievance.id,
+            trigger_key=trigger_key,
+            trigger_type=trigger_type,
+            from_level=from_level,
+            to_level=to_level,
+            from_owner=from_owner,
+            to_owner=to_owner_label,
+            previous_deadline=previous_deadline,
+            new_deadline=new_deadline,
+            reason=reason,
+            notification_status="SENT_LOGGED",
+            triggered_at=now,
+        )
+        db.add(history_row)
+
+        notif_subject = (
+            f"[{ticket_code}] URGENT: Level 3 Senior SLA Missed — Human Intervention Required"
+            if trigger_type == "SENIOR_SLA_MISSED"
+            else f"[{ticket_code}] SLA Missed (L{from_level}) — Escalated to L{to_level} {to_role}"
+        )
+        _log_owner_notification(
+            db,
+            grievance_id=grievance.id,
+            recipient_email=to_email,
+            recipient_role=to_role,
+            subject=notif_subject,
+            preview=reason,
+            timestamp=now,
+        )
+
+        event_type = "SENIOR_SLA_MISSED" if trigger_type == "SENIOR_SLA_MISSED" else "SLA_ESCALATED"
+        db.add(
+            models.GrievanceEvent(
+                grievance_id=grievance.id,
+                root_incident_id=grievance.incident_membership.root_incident_id if grievance.incident_membership else None,
+                event_type=event_type,
+                actor=actor,
+                previous_status=previous_status,
+                new_status=next_status,
+                message=reason,
+                event_metadata={
+                    "trigger_key": trigger_key,
+                    "trigger_type": trigger_type,
+                    "from_level": from_level,
+                    "to_level": to_level,
+                    "from_owner": from_owner,
+                    "to_owner": to_owner_label,
+                    "previous_deadline": previous_deadline.isoformat(),
+                    "new_deadline": new_deadline.isoformat() if new_deadline else None,
+                    "notification_status": "SENT_LOGGED",
+                    "human_intervention_required": human_req,
+                    "simulated_now": now.isoformat(),
+                },
+                created_at=now,
+            )
+        )
+        db.add(
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=actor,
+                action=event_type,
+                details={
+                    "trigger_key": trigger_key,
+                    "trigger_type": trigger_type,
+                    "from_level": from_level,
+                    "to_level": to_level,
+                    "human_intervention_required": human_req,
+                    "simulated_now": now.isoformat(),
+                },
+                created_at=now,
+            )
+        )
+
+        if trigger_type == "SENIOR_SLA_MISSED":
+            human_intervention_count += 1
+            _ensure_human_intervention_alert(
+                db,
+                grievance=grievance,
+                trigger_key=trigger_key,
+                reason=reason,
+                triggered_at=now,
+            )
+
+        trace_url = _record_escalation_telemetry(
+            db,
+            grievance=grievance,
+            trigger_key=trigger_key,
+            trigger_type=trigger_type,
+            from_level=from_level,
+            to_level=to_level,
+            previous_status=previous_status,
+            new_status=next_status,
+            authority_id=target_auth_id,
+            reason=reason,
+            simulated_clock_used=simulated_clock_used,
+            actor="AI_SYSTEM",
+        )
+        if trace_url:
+            last_trace_url = trace_url
+
+        try:
+            db.flush()
+            escalations.append(
+                {
+                    "grievance_db_id": grievance.id,
+                    "grievance_id": ticket_code,
+                    "trigger_key": trigger_key,
+                    "trigger_type": trigger_type,
+                    "from_level": from_level,
+                    "to_level": to_level,
+                    "from_owner": from_owner,
+                    "to_owner": to_owner_label,
+                    "previous_deadline": previous_deadline,
+                    "new_deadline": new_deadline,
+                    "new_status": next_status,
+                    "human_intervention_required": human_req,
+                    "notification_status": "SENT_LOGGED",
+                    "reason": reason,
+                    "triggered_at": now,
+                }
+            )
+        except IntegrityError:
+            db.rollback()
+            skipped_duplicate_count += 1
+
+    db.commit()
+    return {
+        "evaluated_at": datetime.utcnow(),
+        "simulated_now": now,
+        "scanned_count": scanned_count,
+        "escalated_count": len(escalations),
+        "skipped_duplicate_count": skipped_duplicate_count,
+        "human_intervention_count": human_intervention_count,
+        "escalations": escalations,
+        "langfuse_trace_url": last_trace_url,
+    }
+
+
+def get_unified_grievance_timeline(
+    db: Session,
+    grievance_id: int,
+    *,
+    simulated_now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Assemble submission, original age, evidence, deadlines, disputes, escalations, and notifications under one ID."""
+    grievance = _load_grievance_with_context(db, grievance_id)
+    ensure_grievance_escalation_defaults(db, grievance)
+    ticket_code = format_ticket_code(grievance.id)
+    triage = grievance.triage
+    original_created = _naive_utc(grievance.original_created_at or grievance.created_at) or datetime.utcnow()
+    ref_now = _naive_utc(simulated_now) or datetime.utcnow()
+    original_age_hours = round(max(0.0, (ref_now - original_created).total_seconds() / 3600.0), 2)
+
+    history_rows = sorted(
+        list(grievance.escalation_history or []),
+        key=lambda row: (_naive_utc(row.triggered_at) or original_created, row.id),
+    )
+    notifications = (
+        db.query(models.NotificationLog)
+        .filter(models.NotificationLog.grievance_id == grievance.id)
+        .order_by(models.NotificationLog.created_at.asc(), models.NotificationLog.id.asc())
+        .all()
+    )
+
+    timeline_nodes: list[dict[str, Any]] = []
+
+    timeline_nodes.append(
+        {
+            "node_id": f"sub-{grievance.id}",
+            "node_type": "SUBMISSION",
+            "title": f"Original Submission · {ticket_code}",
+            "subtitle": f"Original Age Preserved: {original_age_hours:.1f}h ({original_created.strftime('%Y-%m-%d %H:%M')} UTC)",
+            "description": grievance.description,
+            "actor": grievance.user.email if grievance.user else "Citizen Portal",
+            "timestamp": original_created,
+            "level": 1,
+            "owner_label": ROLE_LABELS["DUTY_OFFICER"],
+            "previous_deadline": None,
+            "new_deadline": (
+                history_rows[0].previous_deadline
+                if history_rows and history_rows[0].previous_deadline
+                else (triage.sla_due_at if triage else grievance.current_sla_deadline)
+            ),
+            "notification_status": None,
+            "trigger_key": None,
+            "badge_tone": "info",
+        }
+    )
+
+    checklist = [
+        {
+            "id": item.item_key,
+            "label": item.label,
+            "completed": bool(item.completed),
+            "completed_at": item.completed_at,
+        }
+        for item in (grievance.checklist_items or [])
+    ]
+    completed_chk = sum(1 for c in checklist if c["completed"])
+    initial_deadline = (
+        history_rows[0].previous_deadline
+        if history_rows and history_rows[0].previous_deadline
+        else (triage.sla_due_at if triage else grievance.current_sla_deadline)
+    )
+    evidence_parts = [
+        f"Triage: {triage.tier_label if triage else 'Reviewed'}",
+        f"Work Order: {triage.work_order_id}" if triage and triage.work_order_id else None,
+        f"Checklist: {completed_chk}/{len(checklist)} completed" if checklist else None,
+        f"Resolution Note: {triage.resolution_note}" if triage and triage.resolution_note else None,
+    ]
+    timeline_nodes.append(
+        {
+            "node_id": f"evid-{grievance.id}",
+            "node_type": "EVIDENCE",
+            "title": "AI Evidence, Work Order & Initial SLA Deadline",
+            "subtitle": f"Initial Deadline: {initial_deadline.strftime('%Y-%m-%d %H:%M')} UTC" if initial_deadline else "SLA Assigned",
+            "description": " · ".join(part for part in evidence_parts if part) or "Complaint evidence preserved across reopens.",
+            "actor": "AI_SYSTEM",
+            "timestamp": original_created + timedelta(seconds=1),
+            "level": 1,
+            "owner_label": _format_owner_label("DUTY_OFFICER", triage.assigned_officer_name if triage else None),
+            "previous_deadline": None,
+            "new_deadline": initial_deadline,
+            "notification_status": None,
+            "trigger_key": None,
+            "badge_tone": "success" if triage and triage.resolution_note else "neutral",
+        }
+    )
+
+    for idx, hist in enumerate(history_rows, start=1):
+        is_human_flag = hist.trigger_type == "SENIOR_SLA_MISSED" or (
+            hist.to_level >= 3 and hist.from_level >= 3 and grievance.human_intervention_required
+        )
+        if hist.trigger_type == "CITIZEN_DISPUTE":
+            title = f"Escalation #{idx} · Citizen Dispute Reopened Case"
+            tone = "warning"
+        elif hist.trigger_type == "SENIOR_SLA_MISSED":
+            title = f"Flagged for Human Intervention · Senior Officer SLA Missed"
+            tone = "danger"
+        else:
+            title = f"Escalation #{idx} · SLA Missed (Level {hist.from_level} → Level {hist.to_level})"
+            tone = "warning" if hist.to_level == 2 else "danger"
+
+        timeline_nodes.append(
+            {
+                "node_id": f"esc-{hist.id}",
+                "node_type": "HUMAN_INTERVENTION" if is_human_flag else "ESCALATION",
+                "title": title,
+                "subtitle": f"{hist.from_owner} → {hist.to_owner}",
+                "description": hist.reason,
+                "actor": "CITIZEN" if hist.trigger_type == "CITIZEN_DISPUTE" else "SLA_ESCALATION_ENGINE",
+                "timestamp": _naive_utc(hist.triggered_at) or original_created,
+                "level": int(hist.to_level),
+                "owner_label": hist.to_owner,
+                "previous_deadline": hist.previous_deadline,
+                "new_deadline": hist.new_deadline,
+                "notification_status": hist.notification_status,
+                "trigger_key": hist.trigger_key,
+                "badge_tone": tone,
+            }
+        )
+
+    skip_event_types = {"CITIZEN_DISPUTE_REOPENED", "SLA_ESCALATED", "SENIOR_SLA_MISSED"}
+    for ev in (grievance.events or []):
+        if ev.event_type in skip_event_types:
+            continue
+        timeline_nodes.append(
+            {
+                "node_id": f"evt-{ev.id}",
+                "node_type": "AUDIT_EVENT",
+                "title": ev.event_type.replace("_", " ").title(),
+                "subtitle": f"Status: {ev.previous_status} → {ev.new_status}" if ev.previous_status and ev.new_status else None,
+                "description": ev.message,
+                "actor": ev.actor,
+                "timestamp": _naive_utc(ev.created_at) or original_created,
+                "level": None,
+                "owner_label": None,
+                "previous_deadline": None,
+                "new_deadline": None,
+                "notification_status": None,
+                "trigger_key": (ev.event_metadata or {}).get("trigger_key"),
+                "badge_tone": "success" if ev.new_status in {"Resolved", "RESOLVED"} else "neutral",
+            }
+        )
+
+    timeline_nodes.sort(key=lambda node: (_naive_utc(node["timestamp"]) or original_created, node["node_id"]))
+
+    return {
+        "grievance_db_id": grievance.id,
+        "grievance_id": ticket_code,
+        "title": (triage.title if triage else None) or grievance.description[:90],
+        "description": grievance.description,
+        "category": grievance.category,
+        "ward": (triage.ward if triage else None) or grievance.region,
+        "status": grievance.status,
+        "escalation_level": int(grievance.escalation_level or 1),
+        "owner_role": grievance.owner_role or "DUTY_OFFICER",
+        "current_owner_name": grievance.current_owner_name,
+        "current_owner_email": grievance.current_owner_email,
+        "original_created_at": original_created,
+        "original_age_hours": original_age_hours,
+        "current_sla_deadline": grievance.current_sla_deadline,
+        "human_intervention_required": bool(grievance.human_intervention_required),
+        "reopen_count": int(grievance.reopen_count or 0),
+        "work_order_id": triage.work_order_id if triage else None,
+        "resolution_note": triage.resolution_note if triage else None,
+        "solution": grievance.solution,
+        "action_plan": triage.action_plan if triage else None,
+        "checklist": checklist,
+        "escalation_history": [_history_item_payload(item) for item in history_rows],
+        "notifications": [
+            {
+                "id": n.id,
+                "recipient": n.recipient,
+                "recipient_role": n.recipient_role,
+                "channel": n.channel,
+                "delivery_status": n.delivery_status,
+                "subject": n.subject,
+                "message_preview": n.message_preview,
+                "created_at": n.created_at,
+            }
+            for n in notifications
+        ],
+        "timeline_items": timeline_nodes,
+    }

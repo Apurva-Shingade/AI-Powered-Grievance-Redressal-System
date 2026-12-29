@@ -90,6 +90,14 @@ class Grievance(Base):
     solution = Column(Text, nullable=True)
     status = Column(String(50), default="Pending", nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    escalation_level = Column(Integer, default=1, nullable=False, index=True)
+    owner_role = Column(String(40), default="DUTY_OFFICER", nullable=False, index=True)
+    current_owner_name = Column(String(160), nullable=True)
+    current_owner_email = Column(String(180), nullable=True)
+    original_created_at = Column(DateTime, nullable=True, index=True)
+    current_sla_deadline = Column(DateTime, nullable=True, index=True)
+    human_intervention_required = Column(Boolean, default=False, nullable=False, index=True)
+    reopen_count = Column(Integer, default=0, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     category_id = Column(String(32), nullable=True, index=True)
     department_id = Column(String(32), nullable=True, index=True)
@@ -156,11 +164,31 @@ class Grievance(Base):
         cascade="all, delete-orphan",
         order_by="AgentActionLog.created_at",
     )
+<<<<<<< Updated upstream
     verifications = relationship(
         "RepairVerification",
         back_populates="grievance",
         cascade="all, delete-orphan",
         order_by="RepairVerification.created_at.desc()",
+=======
+    tasks = relationship(
+        "GrievanceTask",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="GrievanceTask.task_id",
+    )
+    task_transfers = relationship(
+        "TaskTransferHistory",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="TaskTransferHistory.transferred_at",
+    )
+    escalation_history = relationship(
+        "EscalationHistory",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="EscalationHistory.triggered_at, EscalationHistory.id",
+>>>>>>> Stashed changes
     )
 
 
@@ -606,6 +634,7 @@ class AiAuditLog(Base):
     grievance = relationship("Grievance")
 
 
+<<<<<<< Updated upstream
 class PolicyVersion(Base):
     """Versioned live policy & schema update ledger (V1..V4+) with checksum idempotency."""
 
@@ -701,12 +730,21 @@ class RepairVerification(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     verification_id = Column(String(32), nullable=False, unique=True, index=True)
+=======
+class GrievanceTask(Base):
+    """Linked multi-department child task with dependency rules and loop escalation tracking."""
+
+    __tablename__ = "grievance_tasks"
+
+    task_id = Column(String(32), primary_key=True, index=True)
+>>>>>>> Stashed changes
     grievance_id = Column(
         Integer,
         ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
+<<<<<<< Updated upstream
     before_photo_url = Column(String(500), nullable=True)
     after_photo_url = Column(String(500), nullable=False)
     before_sha256 = Column(String(64), nullable=True, index=True)
@@ -737,5 +775,141 @@ class RepairVerification(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance", back_populates="verifications")
+=======
+    title = Column(String(220), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    owner_department_id = Column(
+        String(32),
+        ForeignKey("department_directory.department_id"),
+        nullable=False,
+        index=True,
+    )
+    deadline = Column(DateTime, nullable=False)
+    status = Column(String(30), nullable=False, default="READY", index=True)
+    depends_on_task_ids = Column(JSON, nullable=False, default=list)
+    is_required = Column(Boolean, nullable=False, default=True)
+    progress_version = Column(Integer, nullable=False, default=0)
+    assigned_senior_officer = Column(String(220), nullable=True)
+    latest_progress_note = Column(Text, nullable=True)
+    evidence_note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    completed_at = Column(DateTime, nullable=True)
+
+    grievance = relationship("Grievance", back_populates="tasks")
+    owner_department = relationship("DepartmentDirectory")
+    transfers = relationship(
+        "TaskTransferHistory",
+        back_populates="task",
+        cascade="all, delete-orphan",
+        order_by="TaskTransferHistory.transferred_at, TaskTransferHistory.id",
+    )
+
+
+class TaskTransferHistory(Base):
+    """Immutable audit log of inter-department task hand-offs and A->B->A loop detection."""
+
+    __tablename__ = "task_transfer_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(
+        String(32),
+        ForeignKey("grievance_tasks.task_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    from_department_id = Column(
+        String(32),
+        ForeignKey("department_directory.department_id"),
+        nullable=False,
+        index=True,
+    )
+    to_department_id = Column(
+        String(32),
+        ForeignKey("department_directory.department_id"),
+        nullable=False,
+        index=True,
+    )
+    reason = Column(Text, nullable=False)
+    progress_version_snapshot = Column(Integer, nullable=False, default=0)
+    loop_detected = Column(Boolean, nullable=False, default=False, index=True)
+    escalated_to = Column(String(220), nullable=True)
+    transferred_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    task = relationship("GrievanceTask", back_populates="transfers")
+    grievance = relationship("Grievance", back_populates="task_transfers")
+    from_department = relationship(
+        "DepartmentDirectory", foreign_keys=[from_department_id]
+    )
+    to_department = relationship(
+        "DepartmentDirectory", foreign_keys=[to_department_id]
+    )
+
+
+class HotspotInspection(Base):
+    """Stores officer approvals of AI-proposed preventive inspections for recurring hotspots."""
+
+    __tablename__ = "hotspot_inspections"
+
+    id = Column(Integer, primary_key=True, index=True)
+    hotspot_id = Column(String(96), unique=True, nullable=False, index=True)
+    locality = Column(String(180), nullable=False, index=True)
+    category_group = Column(String(80), nullable=False, index=True)
+    pattern_type = Column(String(40), nullable=False, default="RECURRING_HOTSPOT")
+    status = Column(String(40), nullable=False, default="INSPECTION_APPROVED", index=True)
+    actor = Column(String(60), nullable=False, default="HUMAN_OFFICER")
+    approved_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    approved_by_email = Column(String(180), nullable=False)
+    inspection_plan = Column(Text, nullable=False)
+    notes = Column(Text, nullable=True)
+    cited_grievance_ids = Column(JSON, nullable=False, default=list)
+    primary_grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    audit_event_id = Column(Integer, nullable=True)
+    approved_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    approved_by = relationship("User")
+    primary_grievance = relationship("Grievance")
+
+
+class EscalationHistory(Base):
+    """Append-only timeline of citizen disputes, SLA escalations, and human intervention flags."""
+
+    __tablename__ = "escalation_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    trigger_key = Column(String(120), unique=True, nullable=False, index=True)
+    trigger_type = Column(String(40), nullable=False, index=True)
+    from_level = Column(Integer, nullable=False)
+    to_level = Column(Integer, nullable=False)
+    from_owner = Column(String(220), nullable=False)
+    to_owner = Column(String(220), nullable=False)
+    previous_deadline = Column(DateTime, nullable=True)
+    new_deadline = Column(DateTime, nullable=True)
+    reason = Column(Text, nullable=False)
+    notification_status = Column(String(40), nullable=False, default="SENT_LOGGED")
+    triggered_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance", back_populates="escalation_history")
+
+>>>>>>> Stashed changes
 
 

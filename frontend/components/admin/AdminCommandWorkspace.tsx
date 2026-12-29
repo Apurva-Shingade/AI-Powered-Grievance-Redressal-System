@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -16,10 +16,16 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Clock,
   Crown,
   Edit3,
+<<<<<<< Updated upstream
   FileCode2,
+=======
+  FastForward,
+>>>>>>> Stashed changes
   FileSpreadsheet,
+  Flame,
   GitMerge,
   Layers,
   Map as MapIcon,
@@ -27,6 +33,7 @@ import {
   Mic,
   Monitor,
   Navigation,
+  Play,
   Plus,
   RotateCcw,
   Save,
@@ -48,6 +55,9 @@ import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
 import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
 import ProactiveSlaPanel from "@/components/admin/ProactiveSlaPanel";
 import AutonomousActionsPanel from "@/components/admin/AutonomousActionsPanel";
+import RecurringHotspotsPanel from "@/components/admin/RecurringHotspotsPanel";
+import LinkedTasksPanel from "@/components/LinkedTasksPanel";
+import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
 import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ElectricBorder from "@/components/ElectricBorder";
@@ -58,8 +68,10 @@ import { useAdminSession } from "@/lib/admin-auth";
 import api, { extractApiError } from "@/lib/api";
 import {
   batchUpdateAuthorityRanks,
+  evaluateSlaEscalationsApi,
   fetchAdminGrievances,
   fetchAuthorities,
+  fetchHotspotAnalysis,
   replaceCachedGrievance,
   sendAdminStatusUpdate,
   sendChecklistUpdate,
@@ -90,11 +102,25 @@ import {
   useGrievancesStore,
   type AuthorityNode,
   type GrievanceStatus,
+  type GrievanceTasksBundle,
   type GrievanceTier,
+  type HotspotAnalysisBundle,
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
+<<<<<<< Updated upstream
 export type CommandTabKey = "queue" | "escalations" | "actions" | "judge-csv" | "live-policy" | "hierarchy" | "map" | "analytics";
+=======
+export type CommandTabKey =
+  | "queue"
+  | "hotspots"
+  | "escalations"
+  | "actions"
+  | "judge-csv"
+  | "hierarchy"
+  | "map"
+  | "analytics";
+>>>>>>> Stashed changes
 
 interface AdminCommandWorkspaceProps {
   initialTab?: CommandTabKey;
@@ -111,6 +137,8 @@ const ALL_STATUSES: GrievanceStatus[] = [
   "IN_PROGRESS",
   "In Progress",
   "CLARIFICATION_NEEDED",
+  "REOPENED_ESCALATED",
+  "HUMAN_INTERVENTION_REQUIRED",
   "RESOLVED",
   "Resolved",
 ];
@@ -170,6 +198,7 @@ export default function AdminCommandWorkspace({
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const [inspectedIncidentId, setInspectedIncidentId] = useState<string | null>(null);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [inspectedTasksBundle, setInspectedTasksBundle] = useState<GrievanceTasksBundle | null>(null);
   const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
   const [workflowError, setWorkflowError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -187,12 +216,77 @@ export default function AdminCommandWorkspace({
   });
   const [editingAuthId, setEditingAuthId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<AuthorityNode | null>(null);
+  const [hotspotAnalysis, setHotspotAnalysis] = useState<HotspotAnalysisBundle | null>(null);
+  const [simulatedOffsetHours, setSimulatedOffsetHours] = useState<number>(0);
+  const [simulatedNowIso, setSimulatedNowIso] = useState<string | null>(null);
+  const [slaClockBusy, setSlaClockBusy] = useState(false);
+  const [slaClockNotice, setSlaClockNotice] = useState("");
+  const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (simulatedOffsetHours <= 0) {
+        setSimulatedNowIso(null);
+        return;
+      }
+      setSimulatedNowIso(
+        new Date(Date.now() + simulatedOffsetHours * 3600_000).toISOString()
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [simulatedOffsetHours]);
+
+  const handleAdvanceSimulatedClock = (deltaHours: number) => {
+    setSimulatedOffsetHours((prev) => prev + deltaHours);
+    setSlaClockNotice("");
+  };
+
+  const handleResetSimulatedClock = () => {
+    setSimulatedOffsetHours(0);
+    setSlaClockNotice("Clock reset to Real Time.");
+  };
+
+  const handleRunSlaEscalationCheck = async () => {
+    if (slaClockBusy) return;
+    setSlaClockBusy(true);
+    setWorkflowError("");
+    setSlaClockNotice("");
+    try {
+      const result = await evaluateSlaEscalationsApi({
+        simulatedNow: simulatedNowIso || undefined,
+      });
+      setSlaClockNotice(
+        `Scanned ${result.scannedCount} active grievances @ ${
+          simulatedOffsetHours > 0 ? `+${simulatedOffsetHours}h simulated` : "Real Time"
+        }: ${result.escalatedCount} escalated, ${result.skippedDuplicateCount} already-triggered skipped, ${result.humanInterventionCount} flagged Human Intervention Required.`
+      );
+      await fetchAdminGrievances();
+      setTimelineRefreshSignal((n) => n + 1);
+    } catch (requestError) {
+      setWorkflowError(extractApiError(requestError, "Could not run SLA escalation check."));
+    } finally {
+      setSlaClockBusy(false);
+    }
+  };
 
   const refreshBackend = useCallback(async () => {
     setRefreshing(true);
     setWorkflowError("");
     try {
-      await Promise.all([fetchAdminGrievances(), fetchAuthorities()]);
+      const [, , hsBundle] = await Promise.all([
+        fetchAdminGrievances(),
+        fetchAuthorities(),
+        fetchHotspotAnalysis({ includeHistory: true, minGapDays: 14, pattern: "ALL" }).catch(
+          () => null
+        ),
+      ]);
+      if (hsBundle) {
+        setHotspotAnalysis(hsBundle);
+      }
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not load the command desk data from the server."));
     } finally {
@@ -223,6 +317,52 @@ export default function AdminCommandWorkspace({
     () => (inspectedId ? grievances.find((g) => g.id === inspectedId) ?? null : null),
     [grievances, inspectedId]
   );
+
+  const grievancesRef = useRef(grievances);
+  useEffect(() => {
+    grievancesRef.current = grievances;
+  }, [grievances]);
+
+  const handleInspectedTasksChanged = useCallback((bundle: GrievanceTasksBundle) => {
+    setInspectedTasksBundle(bundle);
+    const target = grievancesRef.current.find((item) => item.numericId === bundle.grievanceDbId);
+    if (
+      target &&
+      (target.tasksTotal !== bundle.summary.totalTasks ||
+        target.tasksCompleted !== bundle.summary.completedTasks ||
+        target.requiredTasksTotal !== bundle.summary.requiredTasks ||
+        target.requiredTasksCompleted !== bundle.summary.requiredCompletedTasks ||
+        Boolean(target.hasEscalatedTask) !== (bundle.summary.escalatedTasks > 0))
+    ) {
+      replaceCachedGrievance({
+        ...target,
+        tasksTotal: bundle.summary.totalTasks,
+        tasksCompleted: bundle.summary.completedTasks,
+        requiredTasksTotal: bundle.summary.requiredTasks,
+        requiredTasksCompleted: bundle.summary.requiredCompletedTasks,
+        hasEscalatedTask: bundle.summary.escalatedTasks > 0,
+      });
+    }
+  }, []);
+
+  const inspectedRequiredTotal =
+    inspectedTasksBundle && inspected && inspectedTasksBundle.grievanceDbId === inspected.numericId
+      ? inspectedTasksBundle.summary.requiredTasks
+      : (inspected?.requiredTasksTotal ?? 0);
+  const inspectedRequiredCompleted =
+    inspectedTasksBundle && inspected && inspectedTasksBundle.grievanceDbId === inspected.numericId
+      ? inspectedTasksBundle.summary.requiredCompletedTasks
+      : (inspected?.requiredTasksCompleted ?? 0);
+  const inspectedBlockedByTasks =
+    inspectedRequiredTotal > 0 && inspectedRequiredCompleted < inspectedRequiredTotal;
+  const inspectedCloseBlockReason =
+    (inspectedTasksBundle &&
+      inspected &&
+      inspectedTasksBundle.grievanceDbId === inspected.numericId &&
+      inspectedTasksBundle.blockingCloseReason) ||
+    (inspectedBlockedByTasks
+      ? `${inspectedRequiredCompleted} / ${inspectedRequiredTotal} required child tasks completed. Complete all required department tasks before closing.`
+      : "");
 
   const tahsilAuthorities = useMemo(
     () => authorities.filter((a) => a.tierLevel === "TAHSIL" && a.active),
@@ -562,6 +702,40 @@ export default function AdminCommandWorkspace({
   );
 
   const mapHotspots: HotspotPoint[] = useMemo(() => {
+    if (hotspotAnalysis) {
+      const recurring: HotspotPoint[] = hotspotAnalysis.recurringHotspots.map((h) => ({
+        location: h.locality,
+        lat: h.latitude,
+        lng: h.longitude,
+        complaint_count: h.totalReportsCount,
+        categories: h.categoriesInvolved,
+        severity: h.postRepairRecurrences >= 2 ? "High" : "Medium",
+        patternType: "RECURRING_HOTSPOT",
+        distinctIncidentsCount: h.distinctIncidentsCount,
+        totalReportsCount: h.totalReportsCount,
+        comparisonSummary: h.comparisonSummary,
+        possibleRootCause: h.possibleRootCause,
+        reviewStatus: h.reviewStatus,
+      }));
+      const singleClusters: HotspotPoint[] = hotspotAnalysis.singleIncidentClusters.map((h) => ({
+        location: h.locality,
+        lat: h.latitude,
+        lng: h.longitude,
+        complaint_count: h.totalReportsCount,
+        categories: h.categoriesInvolved,
+        severity: "Medium",
+        patternType: "SINGLE_INCIDENT_CLUSTER",
+        distinctIncidentsCount: h.distinctIncidentsCount,
+        totalReportsCount: h.totalReportsCount,
+        comparisonSummary: h.comparisonSummary,
+        possibleRootCause: h.possibleRootCause,
+        reviewStatus: h.reviewStatus,
+      }));
+      if (recurring.length > 0 || singleClusters.length > 0) {
+        return [...recurring, ...singleClusters];
+      }
+    }
+
     const byWard = new Map<string, SimulatedGrievance[]>();
     scopedGrievances
       .filter((g) => g.tier !== "TYPE_3_INVALID")
@@ -579,7 +753,7 @@ export default function AdminCommandWorkspace({
       categories: Array.from(new Set(items.map((i) => i.category))),
       severity: items.some((i) => i.priority === "Critical") ? "High" : "Medium",
     }));
-  }, [scopedGrievances]);
+  }, [hotspotAnalysis, scopedGrievances]);
 
   const analyticsStatusCounts = useMemo(() => {
     const pending = scopedGrievances.filter(
@@ -617,7 +791,11 @@ export default function AdminCommandWorkspace({
     tierLevel === "LOCAL_BODY"
       ? ([
           { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
+<<<<<<< Updated upstream
           { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
+=======
+          { key: "hotspots", label: "Recurring Hotspots & Root Causes", icon: Flame },
+>>>>>>> Stashed changes
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -629,7 +807,11 @@ export default function AdminCommandWorkspace({
             label: tierLevel === "DISTRICT" ? "Live Escalations & Transfer" : "Tahsil Dispatch Queue",
             icon: Layers,
           },
+<<<<<<< Updated upstream
           { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
+=======
+          { key: "hotspots", label: "Recurring Hotspots & Root Causes", icon: Flame },
+>>>>>>> Stashed changes
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -792,8 +974,84 @@ export default function AdminCommandWorkspace({
 
       {activeTab === "queue" && (
         <div className="space-y-4">
+<<<<<<< Updated upstream
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E2DED5] p-4 shadow-xs">
             <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
+=======
+          {/* Simulated SLA Clock (Demo Mode) Bar */}
+          <div className="rounded-lg border border-[#E4E4E7] bg-white p-4 shadow-xs space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-[#1D4ED8]">
+                    <Clock size={14} />
+                    Simulated SLA Clock (Demo Mode)
+                  </span>
+                  <span
+                    className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
+                      simulatedOffsetHours > 0
+                        ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                        : "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                    }`}
+                  >
+                    {simulatedOffsetHours > 0 && simulatedNowIso
+                      ? `+${simulatedOffsetHours}h Ahead (${new Date(simulatedNowIso).toLocaleString()})`
+                      : "Real Time Active"}
+                  </span>
+                </div>
+                <p className="text-xs text-[#52525B]">
+                  Advance simulated time to test L1 → L2 → L3 → Human Intervention Required SLA escalations without waiting in real time. Each trigger fires strictly once.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {([24, 48, 72] as const).map((hrs) => (
+                  <button
+                    key={hrs}
+                    type="button"
+                    onClick={() => handleAdvanceSimulatedClock(hrs)}
+                    className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] hover:bg-white text-xs font-mono font-bold text-[#18181B] cursor-pointer"
+                  >
+                    <FastForward size={13} className="text-[#1D4ED8]" />
+                    <span>+{hrs}h</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={simulatedOffsetHours === 0}
+                  onClick={handleResetSimulatedClock}
+                  className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] disabled:opacity-45 text-xs font-semibold text-[#52525B] cursor-pointer"
+                >
+                  <RotateCcw size={13} />
+                  <span>Reset to Real Time</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={slaClockBusy}
+                  onClick={() => void handleRunSlaEscalationCheck()}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Play size={13} />
+                  <span>
+                    {slaClockBusy ? "Evaluating SLA…" : "Run SLA Escalation Check"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {slaClockNotice && (
+              <div
+                role="status"
+                className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#1D4ED8]"
+              >
+                {slaClockNotice}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E4E4E7] p-4 shadow-xs">
+            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
+>>>>>>> Stashed changes
               {(
                 [
                   { key: "ALL", label: `All (${scopedGrievances.length})` },
@@ -946,6 +1204,41 @@ export default function AdminCommandWorkspace({
                             Lead: {g.assignedOfficerName}
                           </span>
                         )}
+                        {(g.requiredTasksTotal ?? 0) > 0 && (
+                          <span
+                            className={`font-mono text-xs font-bold px-2 py-0.5 rounded-md border ${
+                              (g.requiredTasksCompleted ?? 0) >= (g.requiredTasksTotal ?? 0)
+                                ? "border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E]"
+                                : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                            }`}
+                          >
+                            {g.requiredTasksCompleted ?? 0}/{g.requiredTasksTotal} tasks
+                          </span>
+                        )}
+                        {g.hasEscalatedTask && (
+                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]">
+                            Loop Escalated
+                          </span>
+                        )}
+                        {(() => {
+                          const roleMeta = getEscalationBadgeMeta({
+                            escalationLevel: g.escalationLevel,
+                            ownerRole: g.ownerRole,
+                            humanInterventionRequired: g.humanInterventionRequired,
+                          });
+                          return (
+                            <span
+                              className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
+                            >
+                              {roleMeta.label}
+                            </span>
+                          );
+                        })()}
+                        {(g.reopenCount ?? 0) > 0 && (
+                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]">
+                            Reopened ×{g.reopenCount}
+                          </span>
+                        )}
                       </div>
 
                       <h3 className="text-base sm:text-lg font-bold text-[#0B2545]">{g.title}</h3>
@@ -1025,6 +1318,7 @@ export default function AdminCommandWorkspace({
 
                       {/* Level 3 Local Body gets direct Solved / Not Solved execution controls */}
                       {tierLevel === "LOCAL_BODY" ? (
+<<<<<<< Updated upstream
                         <button
                           type="button"
                           onClick={() =>
@@ -1045,6 +1339,42 @@ export default function AdminCommandWorkspace({
                             {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
                           </span>
                         </button>
+=======
+                        (() => {
+                          const queueBlockedByTasks =
+                            g.status !== "Resolved" &&
+                            (g.requiredTasksTotal ?? 0) > 0 &&
+                            (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
+                          return (
+                            <button
+                              type="button"
+                              disabled={queueBlockedByTasks}
+                              title={
+                                queueBlockedByTasks
+                                  ? `${g.requiredTasksCompleted ?? 0} / ${g.requiredTasksTotal} required tasks completed`
+                                  : undefined
+                              }
+                              onClick={() =>
+                                handleStatusChange(
+                                  g.id,
+                                  g.status === "Resolved" ? "In Progress" : "Resolved",
+                                  g.resolutionNote
+                                )
+                              }
+                              className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                                g.status === "Resolved"
+                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
+                                  : "border-[#D4D4D8] bg-white text-[#18181B] hover:border-[#047857] hover:text-[#047857]"
+                              }`}
+                            >
+                              <CheckCircle2 size={15} />
+                              <span>
+                                {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
+                              </span>
+                            </button>
+                          );
+                        })()
+>>>>>>> Stashed changes
                       ) : (
                         <select
                           aria-label={`Update status for ${g.id}`}
@@ -1054,17 +1384,25 @@ export default function AdminCommandWorkspace({
                           }
                           className="h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-xs sm:text-sm font-semibold text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
                         >
-                          {ALL_STATUSES.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
+                          {ALL_STATUSES.map((st) => {
+                            const isResolveOption = st === "Resolved" || st === "RESOLVED";
+                            const blockedResolve =
+                              isResolveOption &&
+                              (g.requiredTasksTotal ?? 0) > 0 &&
+                              (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
+                            return (
+                              <option key={st} value={st} disabled={blockedResolve}>
+                                {blockedResolve ? `${st} (Tasks incomplete)` : st}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
 
                       <button
                         type="button"
                         onClick={() => {
+                          setInspectedTasksBundle(null);
                           setInspectedId(g.id);
                           setResolutionNoteDraft(g.resolutionNote ?? "");
                         }}
@@ -1227,6 +1565,18 @@ export default function AdminCommandWorkspace({
             )}
           </div>
         </div>
+      )}
+
+      {activeTab === "hotspots" && (
+        <RecurringHotspotsPanel
+          mapGrievances={mapGrievances}
+          onAnalysisUpdated={setHotspotAnalysis}
+          onInspectTicket={(ticketId) => {
+            const match = grievances.find((item) => item.id === ticketId);
+            setInspectedId(ticketId);
+            setResolutionNoteDraft(match?.resolutionNote ?? "");
+          }}
+        />
       )}
 
       {activeTab === "escalations" && (
@@ -1686,6 +2036,20 @@ export default function AdminCommandWorkspace({
                   <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E2DED5] text-[#0B2545]">
                     {inspected.status}
                   </span>
+                  {(() => {
+                    const roleMeta = getEscalationBadgeMeta({
+                      escalationLevel: inspected.escalationLevel,
+                      ownerRole: inspected.ownerRole,
+                      humanInterventionRequired: inspected.humanInterventionRequired,
+                    });
+                    return (
+                      <span
+                        className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
+                      >
+                        {roleMeta.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <h2 id="inspector-title" className="text-lg font-extrabold text-[#0B2545] mt-1">
                   Exact Location, Timeline & Execution Checklist
@@ -1693,7 +2057,10 @@ export default function AdminCommandWorkspace({
               </div>
               <button
                 type="button"
-                onClick={() => setInspectedId(null)}
+                onClick={() => {
+                  setInspectedId(null);
+                  setInspectedTasksBundle(null);
+                }}
                 aria-label="Close inspector"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D1CCC0] bg-white text-[#4B5563] hover:text-[#0B2545] cursor-pointer"
               >
@@ -1758,6 +2125,7 @@ export default function AdminCommandWorkspace({
 
               <OfficerAuditPanel grievanceId={inspected.numericId} />
 
+<<<<<<< Updated upstream
               <FieldVerificationPanel
                 grievance={inspected}
                 onVerificationChanged={() => {
@@ -1765,6 +2133,60 @@ export default function AdminCommandWorkspace({
                 }}
               />
 
+=======
+              <UnifiedCaseTimeline
+                key={`admin-timeline-${inspected.numericId}`}
+                grievanceId={inspected.numericId}
+                simulatedNowIso={simulatedNowIso}
+                refreshSignal={timelineRefreshSignal}
+              />
+
+              <LinkedTasksPanel
+                key={inspected.numericId}
+                grievanceId={inspected.numericId}
+                mode="admin"
+                onTasksChanged={handleInspectedTasksChanged}
+              />
+
+              {/* Parent Closure Guard Status Bar */}
+              {inspectedRequiredTotal > 0 && inspected.status !== "Resolved" && (
+                <div
+                  className={`rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                    inspectedBlockedByTasks
+                      ? "border-[#FDE68A] bg-[#FFFBEB]"
+                      : "border-[#99F6E4] bg-[#F0FDFA]"
+                  }`}
+                >
+                  <div className="space-y-0.5 text-xs">
+                    <div className="font-extrabold text-[#18181B]">
+                      Parent Closure Gate: {inspectedRequiredCompleted} / {inspectedRequiredTotal} required tasks completed
+                    </div>
+                    <p className={inspectedBlockedByTasks ? "text-[#B45309] font-medium" : "text-[#0F766E] font-medium"}>
+                      {inspectedBlockedByTasks
+                        ? inspectedCloseBlockReason
+                        : "All required department tasks are COMPLETED. Parent grievance may now be closed."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={inspectedBlockedByTasks || Boolean(busyTicketKey)}
+                    title={inspectedBlockedByTasks ? inspectedCloseBlockReason : undefined}
+                    onClick={() =>
+                      handleStatusChange(
+                        inspected.id,
+                        "Resolved",
+                        resolutionNoteDraft.trim() || undefined
+                      )
+                    }
+                    className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#047857] hover:bg-[#065F46] disabled:bg-[#E4E4E7] disabled:text-[#71717A] disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>Close Grievance</span>
+                  </button>
+                </div>
+              )}
+
+>>>>>>> Stashed changes
               {/* Timeline & Dates Card */}
               <div className="rounded-lg border border-[#E2DED5] bg-white p-4 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
@@ -1929,12 +2351,21 @@ export default function AdminCommandWorkspace({
                     />
                     <button
                       type="button"
+                      disabled={
+                        (inspected.status !== "Resolved" && inspectedBlockedByTasks) ||
+                        Boolean(busyTicketKey)
+                      }
+                      title={
+                        inspected.status !== "Resolved" && inspectedBlockedByTasks
+                          ? inspectedCloseBlockReason
+                          : undefined
+                      }
                       onClick={() => handleStatusChange(
                         inspected.id,
                         inspected.status === "Resolved" ? "In Progress" : "Resolved",
                         resolutionNoteDraft.trim() || undefined
                       )}
-                      className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold cursor-pointer ${
+                      className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                         inspected.status === "Resolved"
                           ? "border border-[#D1CCC0] bg-white text-[#0B2545] hover:bg-[#EFECE6]"
                           : "bg-[#047857] hover:bg-[#065F46] text-white"
@@ -1944,6 +2375,8 @@ export default function AdminCommandWorkspace({
                       <span>
                         {inspected.status === "Resolved"
                           ? "Reopen as Not Solved"
+                          : inspectedBlockedByTasks
+                          ? `Close Grievance (${inspectedRequiredCompleted}/${inspectedRequiredTotal} tasks)`
                           : "Confirm Problem Solved"}
                       </span>
                     </button>

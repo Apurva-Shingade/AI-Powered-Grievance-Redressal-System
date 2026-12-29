@@ -21,15 +21,30 @@ import SplitText from "@/components/SplitText";
 import RotatingText from "@/components/RotatingText";
 import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
+import LinkedTasksPanel from "@/components/LinkedTasksPanel";
+import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
+<<<<<<< Updated upstream
 import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance, supplementMissingGrievanceFields } from "@/lib/grievance-api";
+=======
+import {
+  disputeGrievanceApi,
+  fetchMyGrievances,
+  replaceCachedGrievance,
+} from "@/lib/grievance-api";
+>>>>>>> Stashed changes
 import {
   useGrievancesStore,
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
 type StatusTab = "PENDING" | "ALL" | "ESCALATED" | "RESOLVED";
+
+const isResolvedTicket = (status: string) =>
+  status === "Resolved" || status === "RESOLVED";
+
+const isPendingTicket = (g: SimulatedGrievance) => !isResolvedTicket(g.status);
 
 const STATUS_TABS: { key: StatusTab; label: string }[] = [
   { key: "PENDING", label: "Pending & Active" },
@@ -47,7 +62,10 @@ export default function CitizenDashboardWorkspace() {
   const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dashboardError, setDashboardError] = useState("");
+  const [disputeReason, setDisputeReason] = useState("");
+  const [disputeNotice, setDisputeNotice] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+<<<<<<< Updated upstream
   const [supplementDrafts, setSupplementDrafts] = useState<Record<string, string>>({});
   const [supplementSubmitting, setSupplementSubmitting] = useState(false);
   const [supplementFeedback, setSupplementFeedback] = useState<{
@@ -55,6 +73,9 @@ export default function CitizenDashboardWorkspace() {
     kind: "ok" | "err";
     text: string;
   } | null>(null);
+=======
+  const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
+>>>>>>> Stashed changes
   const pageSize = 10;
 
   useEffect(() => {
@@ -64,9 +85,12 @@ export default function CitizenDashboardWorkspace() {
     });
   }, [sessionToken, sessionRole]);
 
+<<<<<<< Updated upstream
   const isPendingTicket = (g: SimulatedGrievance) =>
     g.status !== "Resolved" && g.status !== "RESOLVED" && g.status !== "CLOSED";
 
+=======
+>>>>>>> Stashed changes
   const counts = useMemo(
     () => ({
       pending: grievances.filter(isPendingTicket).length,
@@ -75,7 +99,12 @@ export default function CitizenDashboardWorkspace() {
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
           g.status === "HUMAN_REVIEW" ||
+<<<<<<< Updated upstream
           g.status === "HUMAN_VERIFICATION_REQUIRED"
+=======
+          g.status === "REOPENED_ESCALATED" ||
+          g.status === "HUMAN_INTERVENTION_REQUIRED"
+>>>>>>> Stashed changes
       ).length,
       automated: grievances.filter(
         (g) =>
@@ -99,7 +128,12 @@ export default function CitizenDashboardWorkspace() {
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
           g.status === "HUMAN_REVIEW" ||
+<<<<<<< Updated upstream
           g.status === "HUMAN_VERIFICATION_REQUIRED"
+=======
+          g.status === "REOPENED_ESCALATED" ||
+          g.status === "HUMAN_INTERVENTION_REQUIRED"
+>>>>>>> Stashed changes
       );
     }
     if (statusTab === "RESOLVED") {
@@ -140,6 +174,12 @@ export default function CitizenDashboardWorkspace() {
     if (g.status === "Resolved" || g.status === "RESOLVED") {
       return "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]";
     }
+    if (g.status === "HUMAN_INTERVENTION_REQUIRED" || g.humanInterventionRequired) {
+      return "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]";
+    }
+    if (g.status === "REOPENED_ESCALATED") {
+      return "bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]";
+    }
     if (g.tier === "TYPE_1_SENSITIVE") {
       return "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]";
     }
@@ -153,13 +193,39 @@ export default function CitizenDashboardWorkspace() {
     if (reopeningId) return;
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
+    const trimmedReason = disputeReason.trim();
+    if (trimmedReason.length < 3) {
+      setDashboardError("Please enter a short dispute reason (at least 3 characters) explaining why resolution is incomplete.");
+      return;
+    }
     setDashboardError("");
+    setDisputeNotice("");
     setReopeningId(grievanceId);
     try {
-      const updated = await reopenGrievance(grievance.numericId);
-      replaceCachedGrievance(updated);
+      const result = await disputeGrievanceApi(grievance.numericId, {
+        reason: trimmedReason,
+      });
+      replaceCachedGrievance({
+        ...grievance,
+        status: result.status as SimulatedGrievance["status"],
+        escalationLevel: result.escalationLevel,
+        ownerRole: result.ownerRole,
+        currentOwnerName: result.currentOwnerName,
+        currentOwnerEmail: result.currentOwnerEmail,
+        originalCreatedAt: result.originalCreatedAt,
+        currentSlaDeadline: result.currentSlaDeadline,
+        slaDueAt: result.currentSlaDeadline,
+        humanInterventionRequired: result.humanInterventionRequired,
+        reopenCount: result.reopenCount,
+        resolvedAt: undefined,
+      });
+      await fetchMyGrievances().catch(() => null);
+      setDisputeReason("");
+      setDisputeNotice(result.message);
+      setStatusTab("ALL");
+      setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
-      setDashboardError(extractApiError(requestError, "Could not reopen this grievance. Please try again."));
+      setDashboardError(extractApiError(requestError, "Could not dispute this grievance. Please try again."));
     } finally {
       setReopeningId(null);
     }
@@ -484,18 +550,70 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
+<<<<<<< Updated upstream
                         <span className="text-[#4B5563]">Location Pin</span>
                         <span className="font-mono caption-3 text-[#133B6B]">
+=======
+                        <span className="text-[#52525B]">Escalation Owner</span>
+                        <span
+                          className={`font-mono caption-3 px-2 py-0.5 rounded border ${
+                            getEscalationBadgeMeta({
+                              escalationLevel: selectedGrievance.escalationLevel,
+                              ownerRole: selectedGrievance.ownerRole,
+                              humanInterventionRequired:
+                                selectedGrievance.humanInterventionRequired,
+                            }).className
+                          }`}
+                        >
+                          {
+                            getEscalationBadgeMeta({
+                              escalationLevel: selectedGrievance.escalationLevel,
+                              ownerRole: selectedGrievance.ownerRole,
+                              humanInterventionRequired:
+                                selectedGrievance.humanInterventionRequired,
+                            }).label
+                          }
+                          {selectedGrievance.currentOwnerName
+                            ? ` · ${selectedGrievance.currentOwnerName}`
+                            : ""}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#52525B]">Location Pin</span>
+                        <span className="font-mono caption-3 text-[#1D4ED8]">
+>>>>>>> Stashed changes
                           {selectedGrievance.latitude.toFixed(4)}° N,{" "}
                           {selectedGrievance.longitude.toFixed(4)}° E
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
+<<<<<<< Updated upstream
                         <span className="text-[#4B5563]">Target SLA</span>
                         <span className="font-semibold text-[#138808]">
                           {selectedGrievance.slaEta}
                           {selectedGrievance.policyVersionApplied
                             ? ` · Policy V${selectedGrievance.policyVersionApplied}`
+=======
+                        <span className="text-[#52525B]">Target SLA</span>
+                        <span className="font-semibold text-[#047857]">
+                          {selectedGrievance.currentSlaDeadline
+                            ? `${new Date(
+                                /(?:Z|[+-]\d{2}:\d{2})$/.test(selectedGrievance.currentSlaDeadline)
+                                  ? selectedGrievance.currentSlaDeadline
+                                  : `${selectedGrievance.currentSlaDeadline}Z`
+                              ).toLocaleString()} (${selectedGrievance.slaEta})`
+                            : selectedGrievance.slaEta}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#52525B]">Original Submission</span>
+                        <span className="font-mono caption-4 text-[#18181B]">
+                          {new Date(
+                            selectedGrievance.originalCreatedAt || selectedGrievance.createdAt
+                          ).toLocaleString()}
+                          {(selectedGrievance.reopenCount ?? 0) > 0
+                            ? ` · Reopened ×${selectedGrievance.reopenCount}`
+>>>>>>> Stashed changes
                             : ""}
                         </span>
                       </div>
@@ -763,17 +881,55 @@ export default function CitizenDashboardWorkspace() {
                       </div>
                     )}
 
-                    {selectedGrievance.status === "Resolved" && (
-                      <button
-                        type="button"
-                        disabled={reopeningId === selectedGrievance.id}
-                        onClick={() => handleDisputeReopen(selectedGrievance.id)}
-                        className="w-full min-h-11 px-3 py-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] disabled:opacity-60 text-[#B91C1C] button-sm cursor-pointer transition-colors"
+                    <LinkedTasksPanel
+                      key={selectedGrievance.numericId}
+                      grievanceId={selectedGrievance.numericId}
+                      mode="citizen"
+                    />
+
+                    <UnifiedCaseTimeline
+                      key={`timeline-${selectedGrievance.numericId}`}
+                      grievanceId={selectedGrievance.numericId}
+                      refreshSignal={timelineRefreshSignal}
+                    />
+
+                    {disputeNotice && (
+                      <div
+                        role="status"
+                        className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-xs font-semibold text-[#B45309]"
                       >
-                        {reopeningId === selectedGrievance.id
-                          ? "Reopening grievance…"
-                          : "Not resolved properly? Dispute & Reopen to Rank 1"}
-                      </button>
+                        {disputeNotice}
+                      </div>
+                    )}
+
+                    {isResolvedTicket(selectedGrievance.status) && (
+                      <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-4 space-y-3">
+                        <div className="space-y-0.5">
+                          <div className="title-4 text-[#B91C1C]">
+                            Issue Not Resolved Properly? Dispute Resolution
+                          </div>
+                          <p className="caption-5 text-[#991B1B]">
+                            Reopens the exact same {selectedGrievance.id} ticket, preserves original age and evidence, and escalates one level up.
+                          </p>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={disputeReason}
+                          onChange={(e) => setDisputeReason(e.target.value)}
+                          placeholder="Reason for dispute (e.g., Pipe started leaking again after surface patch)"
+                          className="w-full rounded-md border border-[#FECACA] bg-white px-3 py-2 text-xs text-[#18181B] placeholder:text-[#71717A] focus:border-[#B91C1C] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={reopeningId === selectedGrievance.id}
+                          onClick={() => void handleDisputeReopen(selectedGrievance.id)}
+                          className="w-full min-h-10 px-3 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white button-sm cursor-pointer transition-colors"
+                        >
+                          {reopeningId === selectedGrievance.id
+                            ? "Reopening & Escalating..."
+                            : "Dispute Resolution"}
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}

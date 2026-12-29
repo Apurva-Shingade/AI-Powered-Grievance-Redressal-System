@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { MapPin } from "lucide-react";
 import "leaflet/dist/leaflet.css";
 
@@ -44,6 +44,12 @@ export interface HotspotPoint {
   complaint_count: number;
   categories: string[];
   severity: string;
+  patternType?: "RECURRING_HOTSPOT" | "SINGLE_INCIDENT_CLUSTER" | "GENERIC";
+  distinctIncidentsCount?: number;
+  totalReportsCount?: number;
+  comparisonSummary?: string;
+  possibleRootCause?: string;
+  reviewStatus?: string;
 }
 
 const getMarkerIcon = () => {
@@ -104,28 +110,90 @@ export default function AdminGrievanceMap({
             attribution="&copy; OpenStreetMap contributors"
           />
 
-          {hotspots.map((h, i) => (
-            <CircleMarker
-              key={`hs-${i}`}
-              center={[h.lat, h.lng]}
-              radius={Math.min(28, 10 + h.complaint_count * 3)}
-              pathOptions={{
-                color: h.severity === "High" ? "#9F1239" : "#B45309",
-                fillColor: h.severity === "High" ? "#E11D48" : "#D97706",
-                fillOpacity: 0.25,
-              }}
-            >
-              <Popup>
-                <div className="text-xs space-y-1">
-                  <strong className="text-[#9F1239] block">
-                    Hotspot: {h.location} ({h.severity})
-                  </strong>
-                  <p>{h.complaint_count} complaints clustered</p>
-                  <p className="text-slate-500">{h.categories.join(", ")}</p>
-                </div>
-              </Popup>
-            </CircleMarker>
-          ))}
+          {hotspots.map((h, i) => {
+            const isRecurring = h.patternType === "RECURRING_HOTSPOT";
+            const isSingleCluster = h.patternType === "SINGLE_INCIDENT_CLUSTER";
+            const baseRadius = Math.min(28, 10 + h.complaint_count * 3);
+
+            return (
+              <Fragment key={`hs-${i}`}>
+                {isRecurring && (
+                  <CircleMarker
+                    center={[h.lat, h.lng]}
+                    radius={Math.min(38, baseRadius + 9)}
+                    pathOptions={{
+                      color: "#DC2626",
+                      weight: 2,
+                      dashArray: "5 5",
+                      fillColor: "#F59E0B",
+                      fillOpacity: 0.14,
+                      className: "animate-pulse",
+                    }}
+                  />
+                )}
+                <CircleMarker
+                  center={[h.lat, h.lng]}
+                  radius={baseRadius}
+                  pathOptions={
+                    isRecurring
+                      ? {
+                          color: "#B91C1C",
+                          weight: 2.5,
+                          fillColor: "#DC2626",
+                          fillOpacity: 0.34,
+                        }
+                      : isSingleCluster
+                      ? {
+                          color: "#1D4ED8",
+                          weight: 2,
+                          dashArray: "3 4",
+                          fillColor: "#3B82F6",
+                          fillOpacity: 0.22,
+                        }
+                      : {
+                          color: h.severity === "High" ? "#9F1239" : "#B45309",
+                          fillColor: h.severity === "High" ? "#E11D48" : "#D97706",
+                          fillOpacity: 0.25,
+                        }
+                  }
+                >
+                  <Popup>
+                    <div className="text-xs space-y-1 max-w-[240px]">
+                      <strong
+                        className={`block ${
+                          isRecurring
+                            ? "text-[#B91C1C]"
+                            : isSingleCluster
+                            ? "text-[#1D4ED8]"
+                            : "text-[#9F1239]"
+                        }`}
+                      >
+                        {isRecurring
+                          ? `Recurring Hotspot: ${h.location}`
+                          : isSingleCluster
+                          ? `Single Incident Burst: ${h.location}`
+                          : `Hotspot: ${h.location} (${h.severity})`}
+                      </strong>
+                      <p className="font-semibold text-[#18181B]">
+                        {h.comparisonSummary || `${h.complaint_count} complaints clustered`}
+                      </p>
+                      <p className="text-slate-500">{h.categories.join(", ")}</p>
+                      {h.possibleRootCause && (
+                        <p className="text-[11px] text-[#52525B] border-t border-slate-200 pt-1">
+                          {h.possibleRootCause}
+                        </p>
+                      )}
+                      {h.reviewStatus && (
+                        <span className="inline-block font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                          {h.reviewStatus}
+                        </span>
+                      )}
+                    </div>
+                  </Popup>
+                </CircleMarker>
+              </Fragment>
+            );
+          })}
 
           {geoGrievances.map((g) => (
             <Marker key={g.id} position={[g.latitude!, g.longitude!]} icon={getMarkerIcon()}>

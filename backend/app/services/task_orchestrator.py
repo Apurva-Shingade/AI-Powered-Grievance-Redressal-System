@@ -1,0 +1,1145 @@
+"""Multi-department task decomposition, dependency enforcement, and hand-off loop detection."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import logging
+import re
+from typing import Any, Optional, TypedDict
+
+from sqlalchemy.orm import Session, joinedload
+
+from app.db import models
+from app.services.authority_service import seed_department_directory_if_empty
+from app.services.incident_service import format_ticket_code
+
+
+_logger = logging.getLogger("lokvani.task_orchestrator")
+
+SENIOR_ESCALATION_OFFICER = "District Collector / Senior Nodal Officer"
+VALID_TASK_STATUSES = {"READY", "BLOCKED", "IN_PROGRESS", "COMPLETED", "ESCALATED"}
+
+_DEPT_TO_AUTHORITY: dict[str, str] = {
+    "D001": "auth-pwd",
+    "D002": "auth-water",
+    "D003": "auth-sanitation",
+    "D004": "auth-health",
+    "D005": "auth-msedcl",
+    "D006": "auth-tahsil-nanded",
+    "D007": "auth-tahsil-nanded",
+    "D008": "auth-tahsil-nanded",
+    "D009": "auth-district-collector",
+    "D010": "auth-tahsil-nanded",
+    "D011": "auth-tahsil-nanded",
+    "D012": "auth-tahsil-nanded",
+    "D013": "auth-tahsil-nanded",
+    "D014": "auth-tahsil-nanded",
+    "D015": "auth-tahsil-nanded",
+    "D016": "auth-district-collector",
+    "D017": "auth-district-collector",
+    "D018": "auth-district-collector",
+    "D019": "auth-fire",
+    "D020": "auth-district-collector",
+}
+
+
+class TaskNotFoundError(ValueError):
+    """Raised when a grievance, task, or department cannot be located."""
+
+
+class TaskValidationError(ValueError):
+    """Raised when dependency rules, transfer inputs, or status transitions are invalid."""
+
+
+class TaskDependencyBlockedError(TaskValidationError):
+    """Raised when attempting to start or complete a task with unfinished prerequisites."""
+
+
+class TaskConflictError(ValueError):
+    """Raised when a state conflict prevents task mutation (e.g., already escalated/completed)."""
+
+
+class ParentClosureBlockedError(ValueError):
+    """Raised when attempting to close a parent grievance with incomplete required child tasks."""
+
+
+class TaskOrchestrationState(TypedDict, total=False):
+    action: str
+    tasks_snapshot: list[dict[str, Any]]
+    readiness_map: dict[str, str]
+    blocking_map: dict[str, list[dict[str, str]]]
+    has_cycle: bool
+    cycle_detail: Optional[str]
+    target_department_id: Optional[str]
+    progress_version: int
+    history_records: list[dict[str, Any]]
+    loop_detected: bool
+    decision: str
+    escalated_to: Optional[str]
+
+
+def _detect_dependency_cycle(edges: dict[str, list[str]]) -> Optional[str]:
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _dfs(node: str, trail: list[str]) -> Optional[str]:
+        if node in visiting:
+            cycle_start = trail.index(node) if node in trail else 0
+            return " -> ".join([*trail[cycle_start:], node])
+        if node in visited:
+            return None
+        visiting.add(node)
+        for dep in edges.get(node, []):
+            found = _dfs(dep, [*trail, node])
+            if found:
+                return found
+        visiting.remove(node)
+        visited.add(node)
+        return None
+
+    for task_id in edges:
+        cycle = _dfs(task_id, [])
+        if cycle:
+            return cycle
+    return None
+
+
+def _langgraph_dependency_node(state: TaskOrchestrationState) -> TaskOrchestrationState:
+    tasks_snapshot = state.get("tasks_snapshot") or []
+    by_id = {item["task_id"]: item for item in tasks_snapshot}
+    edges = {item["task_id"]: list(item.get("depends_on_task_ids") or []) for item in tasks_snapshot}
+    cycle = _detect_dependency_cycle(edges)
+    readiness_map: dict[str, str] = {}
+    blocking_map: dict[str, list[dict[str, str]]] = {}
+
+    for item in tasks_snapshot:
+        tid = item["task_id"]
+        status = item.get("status", "READY")
+        prereq_ids = list(item.get("depends_on_task_ids") or [])
+        unfinished = [
+            {
+                "task_id": pid,
+                "title": by_id[pid]["title"] if pid in by_id else pid,
+                "status": by_id[pid]["status"] if pid in by_id else "MISSING",
+            }
+            for pid in prereq_ids
+            if pid not in by_id or by_id[pid].get("status") != "COMPLETED"
+        ]
+        blocking_map[tid] = unfinished
+        if status in {"COMPLETED", "ESCALATED"}:
+            readiness_map[tid] = status
+        elif unfinished:
+            readiness_map[tid] = "BLOCKED"
+        elif status == "IN_PROGRESS":
+            readiness_map[tid] = "IN_PROGRESS"
+        else:
+            readiness_map[tid] = "READY"
+
+    return {
+        "has_cycle": bool(cycle),
+        "cycle_detail": cycle,
+        "readiness_map": readiness_map,
+        "blocking_map": blocking_map,
+        "decision": "CYCLE_REJECTED" if cycle else "DEPENDENCIES_VALIDATED",
+    }
+
+
+def _langgraph_handoff_node(state: TaskOrchestrationState) -> TaskOrchestrationState:
+    target_dept = (state.get("target_department_id") or "").strip()
+    version = int(state.get("progress_version") or 0)
+    history = state.get("history_records") or []
+
+    loop_detected = any(
+        (
+            row.get("from_department_id") == target_dept
+            or row.get("to_department_id") == target_dept
+        )
+        and int(row.get("progress_version_snapshot") or 0) == version
+        for row in history
+    )
+    if loop_detected:
+        return {
+            "loop_detected": True,
+            "decision": "ESCALATE_LOOP",
+            "escalated_to": SENIOR_ESCALATION_OFFICER,
+        }
+    return {
+        "loop_detected": False,
+        "decision": "TRANSFER_ALLOWED",
+        "escalated_to": None,
+    }
+
+
+def _route_orchestration(state: TaskOrchestrationState) -> str:
+    return "handoff" if state.get("action") == "handoff" else "dependency"
+
+
+def _build_orchestration_graph():
+    try:
+        from langgraph.graph import END, START, StateGraph
+
+        builder = StateGraph(TaskOrchestrationState)
+        builder.add_node("dependency", _langgraph_dependency_node)
+        builder.add_node("handoff", _langgraph_handoff_node)
+        builder.add_conditional_edges(
+            START,
+            _route_orchestration,
+            {"dependency": "dependency", "handoff": "handoff"},
+        )
+        builder.add_edge("dependency", END)
+        builder.add_edge("handoff", END)
+        return builder.compile()
+    except Exception as exc:
+        _logger.warning("LangGraph task orchestration fallback (%s)", type(exc).__name__)
+        return None
+
+
+_ORCHESTRATION_GRAPH = _build_orchestration_graph()
+
+
+def _run_orchestration_graph(initial_state: TaskOrchestrationState) -> TaskOrchestrationState:
+    if _ORCHESTRATION_GRAPH is not None:
+        return _ORCHESTRATION_GRAPH.invoke(initial_state)
+    if initial_state.get("action") == "handoff":
+        return {**initial_state, **_langgraph_handoff_node(initial_state)}
+    return {**initial_state, **_langgraph_dependency_node(initial_state)}
+
+
+def department_to_authority_id(department_id: Optional[str]) -> Optional[str]:
+    if not department_id:
+        return None
+    return _DEPT_TO_AUTHORITY.get(department_id.strip().upper())
+
+
+def authority_to_department_ids(authority_id: Optional[str]) -> set[str]:
+    if not authority_id:
+        return set()
+    return {dept for dept, auth in _DEPT_TO_AUTHORITY.items() if auth == authority_id}
+
+
+def _normalize_task_id(raw_task_id: str) -> str:
+    cleaned = (raw_task_id or "").strip().upper()
+    if cleaned.isdigit():
+        return f"TSK-{int(cleaned):04d}"
+    return cleaned
+
+
+def _next_task_ids(db: Session, count: int) -> list[str]:
+    existing = [row[0] for row in db.query(models.GrievanceTask.task_id).all()]
+    max_num = 0
+    for tid in existing:
+        match = re.fullmatch(r"TSK-(\d+)", str(tid or "").strip().upper())
+        if match:
+            max_num = max(max_num, int(match.group(1)))
+    return [f"TSK-{max_num + idx:04d}" for idx in range(1, count + 1)]
+
+
+def _department_map(db: Session) -> dict[str, models.DepartmentDirectory]:
+    seed_department_directory_if_empty(db)
+    rows = (
+        db.query(models.DepartmentDirectory)
+        .order_by(models.DepartmentDirectory.department_id.asc())
+        .all()
+    )
+    return {row.department_id: row for row in rows}
+
+
+def _append_grievance_audit(
+    db: Session,
+    *,
+    grievance: models.Grievance,
+    event_type: str,
+    action_name: str,
+    actor: str,
+    actor_user_id: Optional[int],
+    message: str,
+    metadata: dict[str, Any],
+) -> None:
+    root_inc_id = grievance.root_incident_id
+    if root_inc_id is None and grievance.incident_membership:
+        root_inc_id = grievance.incident_membership.root_incident_id
+
+    db.add(
+        models.GrievanceEvent(
+            grievance_id=grievance.id,
+            root_incident_id=root_inc_id,
+            event_type=event_type,
+            actor=actor[:180],
+            previous_status=grievance.status,
+            new_status=grievance.status,
+            message=message,
+            event_metadata=metadata,
+        )
+    )
+    db.add(
+        models.GrievanceAction(
+            grievance_id=grievance.id,
+            actor=actor[:180],
+            actor_user_id=actor_user_id,
+            action=action_name,
+            details=metadata,
+        )
+    )
+
+
+def _auto_specs_for_grievance(grievance: models.Grievance, preset: str) -> list[dict[str, Any]]:
+    text = f"{grievance.description or ''} {grievance.category or ''}".casefold()
+    ward = (
+        (grievance.triage.ward if grievance.triage else None)
+        or grievance.region
+        or "Nanded"
+    )
+    if preset == "burst_pipe_demo" or (
+        any(w in text for w in ("pipe", "water", "leak", "drain", "पाणी", "पानी"))
+        and any(w in text for w in ("road", "pothole", "trench", "street", "light", "pole", "electric", "सड़क", "रस्ता"))
+    ):
+        return [
+            {
+                "ref_id": "task_1",
+                "title": "Repair burst water pipeline",
+                "description": f"Isolate main valve, repair ruptured supply line, and pressure-test feed in {ward}.",
+                "owner_department_id": "D002",
+                "depends_on": [],
+                "deadline_hours": 18,
+                "is_required": True,
+            },
+            {
+                "ref_id": "task_2",
+                "title": "Inspect damaged streetlight & electrical pole",
+                "description": f"Verify feeder insulation, pole grounding, and restore safe streetlight operation in {ward}.",
+                "owner_department_id": "D005",
+                "depends_on": [],
+                "deadline_hours": 24,
+                "is_required": True,
+            },
+            {
+                "ref_id": "task_3",
+                "title": "Repair road surface & trench damage",
+                "description": f"Backfill excavated trench and resurface damaged carriageway in {ward} once pipeline repair completes.",
+                "owner_department_id": "D001",
+                "depends_on": ["task_1"],
+                "deadline_hours": 36,
+                "is_required": True,
+            },
+        ]
+
+    specs: list[dict[str, Any]] = []
+    has_water = any(w in text for w in ("water", "pipe", "leak", "drain", "sewer", "पाणी", "पानी"))
+    has_sanitation = any(w in text for w in ("garbage", "waste", "sanitation", "clean", "toilet", "कचरा", "सफाई"))
+    has_electric = any(w in text for w in ("electric", "streetlight", "light", "power", "wire", "transformer", "बिजली", "बत्ती"))
+    has_road = any(w in text for w in ("road", "pothole", "bridge", "culvert", "footpath", "सड़क", "रस्ता"))
+    has_health = any(w in text for w in ("hospital", "health", "patient", "clinic", "contamination", "अस्पताल"))
+    has_disaster = any(w in text for w in ("flood", "fire", "collapse", "storm", "gas", "आग", "बाढ़"))
+
+    if has_water:
+        specs.append(
+            {
+                "ref_id": "water",
+                "title": "Stabilize water supply & pipeline repair",
+                "description": f"Inspect water network and execute field repair in {ward}.",
+                "owner_department_id": "D002",
+                "depends_on": [],
+                "deadline_hours": 18,
+                "is_required": True,
+            }
+        )
+    if has_electric:
+        specs.append(
+            {
+                "ref_id": "electric",
+                "title": "Inspect electrical pole & restore lighting",
+                "description": f"Check feeder safety and repair streetlight infrastructure in {ward}.",
+                "owner_department_id": "D005",
+                "depends_on": [],
+                "deadline_hours": 24,
+                "is_required": True,
+            }
+        )
+    if has_sanitation:
+        specs.append(
+            {
+                "ref_id": "sanitation",
+                "title": "Clear blocked drain & sanitize zone",
+                "description": f"Desilt drainage line and clear solid waste buildup in {ward}.",
+                "owner_department_id": "D003",
+                "depends_on": [],
+                "deadline_hours": 18,
+                "is_required": True,
+            }
+        )
+    if has_health:
+        specs.append(
+            {
+                "ref_id": "health",
+                "title": "Conduct public health & safety inspection",
+                "description": f"Verify clinical/water quality safety and publish medical report for {ward}.",
+                "owner_department_id": "D004",
+                "depends_on": [],
+                "deadline_hours": 12,
+                "is_required": True,
+            }
+        )
+    if has_disaster:
+        specs.append(
+            {
+                "ref_id": "disaster",
+                "title": "Emergency hazard containment & site clearance",
+                "description": f"Deploy emergency response team and secure hazard perimeter in {ward}.",
+                "owner_department_id": "D019",
+                "depends_on": [],
+                "deadline_hours": 6,
+                "is_required": True,
+            }
+        )
+
+    if not specs:
+        primary_dept = "D001" if has_road else "D020"
+        specs.append(
+            {
+                "ref_id": "primary",
+                "title": f"Execute primary field inspection ({grievance.category or 'Civic Issue'})",
+                "description": f"Assess site conditions and execute primary remediation in {ward}.",
+                "owner_department_id": primary_dept,
+                "depends_on": [],
+                "deadline_hours": 24,
+                "is_required": True,
+            }
+        )
+
+    if has_road and not any(s["owner_department_id"] == "D001" for s in specs):
+        prereqs = [s["ref_id"] for s in specs[:1]]
+        specs.append(
+            {
+                "ref_id": "road_restore",
+                "title": "Repair road surface & civil restoration",
+                "description": f"Restore damaged carriageway and verify structural safety in {ward}.",
+                "owner_department_id": "D001",
+                "depends_on": prereqs,
+                "deadline_hours": 36,
+                "is_required": True,
+            }
+        )
+    elif len(specs) == 1:
+        specs.append(
+            {
+                "ref_id": "coord_audit",
+                "title": "Cross-department post-repair quality verification",
+                "description": f"Verify field resolution and citizen closure readiness in {ward}.",
+                "owner_department_id": "D020",
+                "depends_on": [specs[0]["ref_id"]],
+                "deadline_hours": 36,
+                "is_required": True,
+            }
+        )
+
+    return specs
+
+
+def _serialize_task(
+    task: models.GrievanceTask,
+    *,
+    dept_map: dict[str, models.DepartmentDirectory],
+    readiness_map: dict[str, str],
+    blocking_map: dict[str, list[dict[str, str]]],
+) -> dict[str, Any]:
+    dept = dept_map.get(task.owner_department_id)
+    return {
+        "task_id": task.task_id,
+        "grievance_db_id": task.grievance_id,
+        "grievance_id": format_ticket_code(task.grievance_id),
+        "title": task.title,
+        "description": task.description or "",
+        "owner_department_id": task.owner_department_id,
+        "owner_department_name": dept.department_name if dept else task.owner_department_id,
+        "deadline": task.deadline,
+        "status": task.status,
+        "computed_readiness": readiness_map.get(task.task_id, task.status),
+        "depends_on_task_ids": list(task.depends_on_task_ids or []),
+        "blocking_tasks": blocking_map.get(task.task_id, []),
+        "is_required": bool(task.is_required),
+        "progress_version": int(task.progress_version or 0),
+        "assigned_senior_officer": task.assigned_senior_officer,
+        "latest_progress_note": task.latest_progress_note,
+        "evidence_note": task.evidence_note,
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+        "completed_at": task.completed_at,
+    }
+
+
+def _serialize_transfer(
+    row: models.TaskTransferHistory,
+    *,
+    dept_map: dict[str, models.DepartmentDirectory],
+) -> dict[str, Any]:
+    from_dept = dept_map.get(row.from_department_id)
+    to_dept = dept_map.get(row.to_department_id)
+    return {
+        "id": row.id,
+        "task_id": row.task_id,
+        "grievance_db_id": row.grievance_id,
+        "grievance_id": format_ticket_code(row.grievance_id),
+        "from_department_id": row.from_department_id,
+        "from_department_name": from_dept.department_name if from_dept else row.from_department_id,
+        "to_department_id": row.to_department_id,
+        "to_department_name": to_dept.department_name if to_dept else row.to_department_id,
+        "reason": row.reason,
+        "progress_version_snapshot": int(row.progress_version_snapshot or 0),
+        "loop_detected": bool(row.loop_detected),
+        "escalated_to": row.escalated_to,
+        "transferred_at": row.transferred_at,
+    }
+
+
+def get_grievance_tasks_bundle(db: Session, grievance_id: int) -> dict[str, Any]:
+    grievance = (
+        db.query(models.Grievance)
+        .options(joinedload(models.Grievance.triage))
+        .filter(models.Grievance.id == grievance_id)
+        .first()
+    )
+    if not grievance:
+        raise TaskNotFoundError(f"Grievance {grievance_id} not found")
+
+    dept_map = _department_map(db)
+    tasks = (
+        db.query(models.GrievanceTask)
+        .filter(models.GrievanceTask.grievance_id == grievance.id)
+        .order_by(models.GrievanceTask.created_at.asc(), models.GrievanceTask.task_id.asc())
+        .all()
+    )
+    transfers = (
+        db.query(models.TaskTransferHistory)
+        .filter(models.TaskTransferHistory.grievance_id == grievance.id)
+        .order_by(models.TaskTransferHistory.transferred_at.asc(), models.TaskTransferHistory.id.asc())
+        .all()
+    )
+
+    graph_state = _run_orchestration_graph(
+        {
+            "action": "dependency",
+            "tasks_snapshot": [
+                {
+                    "task_id": t.task_id,
+                    "title": t.title,
+                    "status": t.status,
+                    "depends_on_task_ids": list(t.depends_on_task_ids or []),
+                }
+                for t in tasks
+            ],
+        }
+    )
+    readiness_map = graph_state.get("readiness_map") or {}
+    blocking_map = graph_state.get("blocking_map") or {}
+
+    serialized_tasks = [
+        _serialize_task(
+            t,
+            dept_map=dept_map,
+            readiness_map=readiness_map,
+            blocking_map=blocking_map,
+        )
+        for t in tasks
+    ]
+    serialized_transfers = [
+        _serialize_transfer(row, dept_map=dept_map) for row in transfers
+    ]
+
+    required_tasks = [t for t in tasks if t.is_required]
+    incomplete_required = [t for t in required_tasks if t.status != "COMPLETED"]
+    can_close_parent = len(incomplete_required) == 0
+    blocking_close_reason = None
+    if incomplete_required:
+        names = ", ".join(f"{t.task_id} ({t.title}) [{t.status}]" for t in incomplete_required)
+        blocking_close_reason = (
+            f"Cannot close {format_ticket_code(grievance.id)} until {len(incomplete_required)} "
+            f"required child task(s) reach COMPLETED: {names}."
+        )
+
+    latest_loop = next(
+        (tr for tr in reversed(serialized_transfers) if tr["loop_detected"]),
+        None,
+    )
+    loop_escalation_alert = None
+    if latest_loop:
+        escalated_to = latest_loop["escalated_to"] or SENIOR_ESCALATION_OFFICER
+        loop_escalation_alert = {
+            "detected": True,
+            "task_id": latest_loop["task_id"],
+            "escalated_to": escalated_to,
+            "message": (
+                f"Transfer Loop Detected (A -> B -> A without progress) on {latest_loop['task_id']}. "
+                f"Transfers halted and escalated to {escalated_to}."
+            ),
+            "transferred_at": latest_loop["transferred_at"],
+        }
+
+    return {
+        "grievance_db_id": grievance.id,
+        "grievance_id": format_ticket_code(grievance.id),
+        "parent_status": grievance.status,
+        "can_close_parent": can_close_parent,
+        "blocking_close_reason": blocking_close_reason,
+        "summary": {
+            "total_tasks": len(tasks),
+            "completed_tasks": sum(1 for t in tasks if t.status == "COMPLETED"),
+            "required_tasks": len(required_tasks),
+            "required_completed_tasks": sum(1 for t in required_tasks if t.status == "COMPLETED"),
+            "blocked_tasks": sum(1 for t in tasks if t.status == "BLOCKED"),
+            "ready_tasks": sum(1 for t in tasks if t.status == "READY"),
+            "in_progress_tasks": sum(1 for t in tasks if t.status == "IN_PROGRESS"),
+            "escalated_tasks": sum(1 for t in tasks if t.status == "ESCALATED"),
+        },
+        "tasks": serialized_tasks,
+        "transfer_history": serialized_transfers,
+        "departments": [
+            {
+                "department_id": d.department_id,
+                "department_name": d.department_name,
+                "service_scope": d.service_scope,
+            }
+            for d in dept_map.values()
+        ],
+        "loop_escalation_alert": loop_escalation_alert,
+    }
+
+
+def create_linked_tasks(
+    db: Session,
+    grievance_id: int,
+    *,
+    preset: Optional[str] = "auto",
+    tasks: Optional[list[dict[str, Any]]] = None,
+    actor: str = "AI_SYSTEM",
+    actor_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Decompose a grievance into linked multi-department child tasks with dependency rules."""
+    grievance = (
+        db.query(models.Grievance)
+        .options(
+            joinedload(models.Grievance.triage),
+            joinedload(models.Grievance.incident_membership),
+        )
+        .filter(models.Grievance.id == grievance_id)
+        .first()
+    )
+    if not grievance:
+        raise TaskNotFoundError(f"Grievance {grievance_id} not found")
+
+    dept_map = _department_map(db)
+    existing_tasks = (
+        db.query(models.GrievanceTask)
+        .filter(models.GrievanceTask.grievance_id == grievance.id)
+        .all()
+    )
+    existing_by_id = {t.task_id: t for t in existing_tasks}
+
+    raw_specs = list(tasks) if tasks else _auto_specs_for_grievance(grievance, preset or "auto")
+    if not raw_specs:
+        raise TaskValidationError("At least one child task is required for decomposition")
+
+    allocated_ids = _next_task_ids(db, len(raw_specs))
+    ref_to_task_id: dict[str, str] = {}
+    for idx, (spec, new_task_id) in enumerate(zip(raw_specs, allocated_ids)):
+        ref_to_task_id[str(idx)] = new_task_id
+        ref_to_task_id[new_task_id] = new_task_id
+        ref_id = str(spec.get("ref_id") or "").strip()
+        if ref_id:
+            if ref_id in ref_to_task_id and ref_to_task_id[ref_id] != new_task_id:
+                raise TaskValidationError(f"Duplicate task ref_id '{ref_id}'")
+            ref_to_task_id[ref_id] = new_task_id
+        title_key = str(spec.get("title") or "").strip().casefold()
+        if title_key and title_key not in ref_to_task_id:
+            ref_to_task_id[title_key] = new_task_id
+
+    now = datetime.utcnow()
+    pending_snapshots: list[dict[str, Any]] = [
+        {
+            "task_id": t.task_id,
+            "title": t.title,
+            "status": t.status,
+            "depends_on_task_ids": list(t.depends_on_task_ids or []),
+        }
+        for t in existing_tasks
+    ]
+    to_create: list[models.GrievanceTask] = []
+
+    for spec, new_task_id in zip(raw_specs, allocated_ids):
+        dept_id = str(spec.get("owner_department_id") or "").strip().upper()
+        if dept_id not in dept_map:
+            raise TaskValidationError(f"Unknown owner_department_id '{dept_id}'")
+
+        resolved_deps: list[str] = []
+        for raw_dep in spec.get("depends_on") or []:
+            dep_key = str(raw_dep or "").strip()
+            mapped = (
+                ref_to_task_id.get(dep_key)
+                or ref_to_task_id.get(dep_key.upper())
+                or ref_to_task_id.get(dep_key.casefold())
+                or (_normalize_task_id(dep_key) if _normalize_task_id(dep_key) in existing_by_id else None)
+            )
+            if not mapped:
+                raise TaskValidationError(
+                    f"Task '{spec.get('title')}' references unknown prerequisite '{dep_key}'"
+                )
+            if mapped == new_task_id:
+                raise TaskValidationError(f"Task {new_task_id} cannot depend on itself")
+            if mapped not in resolved_deps:
+                resolved_deps.append(mapped)
+
+        deadline_hours = int(spec.get("deadline_hours") or 24)
+        title = str(spec.get("title") or "").strip()[:220]
+        if not title:
+            raise TaskValidationError("Each task must have a non-empty title")
+
+        pending_snapshots.append(
+            {
+                "task_id": new_task_id,
+                "title": title,
+                "status": "READY",
+                "depends_on_task_ids": resolved_deps,
+            }
+        )
+        to_create.append(
+            models.GrievanceTask(
+                task_id=new_task_id,
+                grievance_id=grievance.id,
+                title=title,
+                description=str(spec.get("description") or "").strip(),
+                owner_department_id=dept_id,
+                deadline=now + timedelta(hours=max(1, deadline_hours)),
+                status="READY",
+                depends_on_task_ids=resolved_deps,
+                is_required=bool(spec.get("is_required", True)),
+                progress_version=0,
+                assigned_senior_officer=None,
+            )
+        )
+
+    graph_state = _run_orchestration_graph(
+        {"action": "dependency", "tasks_snapshot": pending_snapshots}
+    )
+    if graph_state.get("has_cycle"):
+        raise TaskValidationError(
+            f"Cyclic task dependency detected ({graph_state.get('cycle_detail')})"
+        )
+    readiness_map = graph_state.get("readiness_map") or {}
+    for item in to_create:
+        item.status = readiness_map.get(item.task_id, "READY")
+        db.add(item)
+
+    _append_grievance_audit(
+        db,
+        grievance=grievance,
+        event_type="TASKS_DECOMPOSED",
+        action_name="TASKS_DECOMPOSED",
+        actor=actor,
+        actor_user_id=actor_user_id,
+        message=(
+            f"Decomposed {format_ticket_code(grievance.id)} into {len(to_create)} linked department task(s): "
+            + ", ".join(f"{t.task_id} [{t.status}]" for t in to_create)
+            + "."
+        ),
+        metadata={
+            "task_ids": [t.task_id for t in to_create],
+            "preset": preset or "auto",
+            "ready_count": sum(1 for t in to_create if t.status == "READY"),
+            "blocked_count": sum(1 for t in to_create if t.status == "BLOCKED"),
+        },
+    )
+    db.commit()
+    return get_grievance_tasks_bundle(db, grievance.id)
+
+
+def update_task_status(
+    db: Session,
+    raw_task_id: str,
+    *,
+    status: Optional[str] = None,
+    progress_note: Optional[str] = None,
+    evidence_note: Optional[str] = None,
+    actor: str = "AI_SYSTEM",
+    actor_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Update a child task's status/progress with prerequisite enforcement and downstream auto-unblocking."""
+    task_id = _normalize_task_id(raw_task_id)
+    task = (
+        db.query(models.GrievanceTask)
+        .filter(models.GrievanceTask.task_id == task_id)
+        .first()
+    )
+    if not task:
+        raise TaskNotFoundError(f"Task {task_id} not found")
+
+    grievance = (
+        db.query(models.Grievance)
+        .options(joinedload(models.Grievance.incident_membership))
+        .filter(models.Grievance.id == task.grievance_id)
+        .first()
+    )
+    if not grievance:
+        raise TaskNotFoundError(f"Parent grievance {task.grievance_id} not found")
+
+    clean_progress = progress_note.strip() if progress_note and progress_note.strip() else None
+    clean_evidence = evidence_note.strip() if evidence_note and evidence_note.strip() else None
+    if status is None and not clean_progress and not clean_evidence:
+        raise TaskValidationError("Provide a status update, progress_note, or evidence_note")
+
+    old_status = task.status
+    next_status = status.strip().upper() if status else old_status
+    if next_status not in VALID_TASK_STATUSES:
+        raise TaskValidationError(f"Unsupported task status '{next_status}'")
+
+    all_tasks = (
+        db.query(models.GrievanceTask)
+        .filter(models.GrievanceTask.grievance_id == task.grievance_id)
+        .order_by(models.GrievanceTask.task_id.asc())
+        .all()
+    )
+    tasks_by_id = {t.task_id: t for t in all_tasks}
+
+    incomplete_prereqs = [
+        tasks_by_id[pid]
+        for pid in (task.depends_on_task_ids or [])
+        if pid in tasks_by_id and tasks_by_id[pid].status != "COMPLETED"
+    ]
+    missing_prereq_ids = [
+        pid for pid in (task.depends_on_task_ids or []) if pid not in tasks_by_id
+    ]
+
+    if next_status in {"IN_PROGRESS", "COMPLETED"} and (
+        task.status == "BLOCKED" or incomplete_prereqs or missing_prereq_ids
+    ):
+        parts = [f"{p.task_id} ({p.title}) [{p.status}]" for p in incomplete_prereqs]
+        parts.extend(f"{pid} [MISSING]" for pid in missing_prereq_ids)
+        prereq_summary = ", ".join(parts) if parts else "unfinished prerequisite task(s)"
+        raise TaskDependencyBlockedError(
+            f"Cannot move {task.task_id} ({task.title}) to {next_status}: "
+            f"task is BLOCKED waiting on unfinished prerequisite(s): {prereq_summary}."
+        )
+
+    if next_status == "BLOCKED" and not incomplete_prereqs and not missing_prereq_ids:
+        raise TaskValidationError(
+            f"{task.task_id} has no unfinished prerequisites and cannot be set to BLOCKED"
+        )
+    if next_status == "ESCALATED" and old_status != "ESCALATED":
+        raise TaskValidationError(
+            "ESCALATED status is triggered automatically when a hand-off loop is detected"
+        )
+
+    now = datetime.utcnow()
+    meaningful_note_recorded = bool(
+        (clean_progress and len(clean_progress) >= 3)
+        or (clean_evidence and len(clean_evidence) >= 3)
+    )
+    progress_incremented = False
+    if meaningful_note_recorded or (next_status == "COMPLETED" and old_status != "COMPLETED"):
+        task.progress_version = int(task.progress_version or 0) + 1
+        progress_incremented = True
+
+    if clean_progress:
+        task.latest_progress_note = clean_progress[:1200]
+    if clean_evidence:
+        task.evidence_note = clean_evidence[:1200]
+
+    task.status = next_status
+    task.updated_at = now
+    if next_status == "COMPLETED":
+        task.completed_at = task.completed_at or now
+    elif old_status == "COMPLETED" and next_status != "COMPLETED":
+        task.completed_at = None
+
+    unblocked_task_ids: list[str] = []
+    reblocked_task_ids: list[str] = []
+    if next_status == "COMPLETED":
+        for candidate in all_tasks:
+            if candidate.task_id == task.task_id or candidate.status != "BLOCKED":
+                continue
+            deps = list(candidate.depends_on_task_ids or [])
+            if task.task_id not in deps:
+                continue
+            all_done = all(
+                pid in tasks_by_id and tasks_by_id[pid].status == "COMPLETED"
+                for pid in deps
+            )
+            if all_done:
+                candidate.status = "READY"
+                candidate.updated_at = now
+                unblocked_task_ids.append(candidate.task_id)
+                _append_grievance_audit(
+                    db,
+                    grievance=grievance,
+                    event_type="TASK_UNBLOCKED",
+                    action_name="TASK_UNBLOCKED",
+                    actor="AI_SYSTEM",
+                    actor_user_id=actor_user_id,
+                    message=(
+                        f"Task {candidate.task_id} ({candidate.title}) automatically unblocked "
+                        f"from BLOCKED -> READY after prerequisite {task.task_id} reached COMPLETED."
+                    ),
+                    metadata={
+                        "task_id": candidate.task_id,
+                        "unblocked_by_task_id": task.task_id,
+                        "previous_status": "BLOCKED",
+                        "new_status": "READY",
+                    },
+                )
+    elif old_status == "COMPLETED" and next_status != "COMPLETED":
+        for candidate in all_tasks:
+            if candidate.task_id == task.task_id or candidate.status != "READY":
+                continue
+            if task.task_id in (candidate.depends_on_task_ids or []):
+                candidate.status = "BLOCKED"
+                candidate.updated_at = now
+                reblocked_task_ids.append(candidate.task_id)
+
+    _append_grievance_audit(
+        db,
+        grievance=grievance,
+        event_type="TASK_STATUS_UPDATED",
+        action_name="TASK_STATUS_UPDATED",
+        actor=actor,
+        actor_user_id=actor_user_id,
+        message=(
+            f"Task {task.task_id} ({task.title}) updated {old_status} -> {next_status}"
+            + (f" (progress v{task.progress_version})" if progress_incremented else "")
+            + (f"; unblocked {', '.join(unblocked_task_ids)}" if unblocked_task_ids else "")
+            + "."
+        ),
+        metadata={
+            "task_id": task.task_id,
+            "previous_status": old_status,
+            "new_status": next_status,
+            "progress_version": task.progress_version,
+            "progress_note": clean_progress,
+            "evidence_note": clean_evidence,
+            "unblocked_task_ids": unblocked_task_ids,
+            "reblocked_task_ids": reblocked_task_ids,
+        },
+    )
+    db.commit()
+
+    bundle = get_grievance_tasks_bundle(db, grievance.id)
+    updated_task = next(item for item in bundle["tasks"] if item["task_id"] == task.task_id)
+    return {
+        "task": updated_task,
+        "unblocked_task_ids": unblocked_task_ids,
+        "bundle": bundle,
+    }
+
+
+def transfer_task(
+    db: Session,
+    raw_task_id: str,
+    *,
+    to_department_id: str,
+    reason: str,
+    from_department_id: Optional[str] = None,
+    actor: str = "AI_SYSTEM",
+    actor_user_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Transfer a task between departments with automatic A -> B -> A loop detection & senior escalation."""
+    task_id = _normalize_task_id(raw_task_id)
+    task = (
+        db.query(models.GrievanceTask)
+        .filter(models.GrievanceTask.task_id == task_id)
+        .first()
+    )
+    if not task:
+        raise TaskNotFoundError(f"Task {task_id} not found")
+
+    grievance = (
+        db.query(models.Grievance)
+        .options(joinedload(models.Grievance.incident_membership))
+        .filter(models.Grievance.id == task.grievance_id)
+        .first()
+    )
+    if not grievance:
+        raise TaskNotFoundError(f"Parent grievance {task.grievance_id} not found")
+
+    dept_map = _department_map(db)
+    target_dept_id = to_department_id.strip().upper()
+    if target_dept_id not in dept_map:
+        raise TaskNotFoundError(f"Target department '{target_dept_id}' not found")
+
+    if task.status == "COMPLETED":
+        raise TaskConflictError(f"Task {task.task_id} is already COMPLETED and cannot be transferred")
+    if task.status == "ESCALATED":
+        raise TaskConflictError(
+            f"Task {task.task_id} is ESCALATED to {task.assigned_senior_officer or SENIOR_ESCALATION_OFFICER}; "
+            "inter-department transfers are halted."
+        )
+
+    current_dept_id = task.owner_department_id
+    if from_department_id and from_department_id.strip().upper() != current_dept_id:
+        raise TaskConflictError(
+            f"Task {task.task_id} is currently owned by {current_dept_id}, not {from_department_id.strip().upper()}"
+        )
+    if target_dept_id == current_dept_id:
+        raise TaskValidationError(
+            f"Task {task.task_id} is already assigned to {dept_map[target_dept_id].department_name} ({target_dept_id})"
+        )
+
+    clean_reason = " ".join((reason or "").split())
+    if len(clean_reason) < 3:
+        raise TaskValidationError("A transfer reason is required")
+
+    history_rows = (
+        db.query(models.TaskTransferHistory)
+        .filter(models.TaskTransferHistory.task_id == task.task_id)
+        .order_by(models.TaskTransferHistory.transferred_at.asc(), models.TaskTransferHistory.id.asc())
+        .all()
+    )
+    graph_state = _run_orchestration_graph(
+        {
+            "action": "handoff",
+            "target_department_id": target_dept_id,
+            "progress_version": int(task.progress_version or 0),
+            "history_records": [
+                {
+                    "from_department_id": row.from_department_id,
+                    "to_department_id": row.to_department_id,
+                    "progress_version_snapshot": int(row.progress_version_snapshot or 0),
+                }
+                for row in history_rows
+            ],
+        }
+    )
+    loop_detected = bool(graph_state.get("loop_detected"))
+    now = datetime.utcnow()
+    from_name = dept_map[current_dept_id].department_name if current_dept_id in dept_map else current_dept_id
+    to_name = dept_map[target_dept_id].department_name
+
+    if loop_detected:
+        # Stop the transfer (do not bounce back to A) and escalate to senior authority.
+        task.status = "ESCALATED"
+        task.assigned_senior_officer = SENIOR_ESCALATION_OFFICER
+        task.updated_at = now
+
+        transfer_row = models.TaskTransferHistory(
+            task_id=task.task_id,
+            grievance_id=grievance.id,
+            from_department_id=current_dept_id,
+            to_department_id=target_dept_id,
+            reason=clean_reason,
+            progress_version_snapshot=int(task.progress_version or 0),
+            loop_detected=True,
+            escalated_to=SENIOR_ESCALATION_OFFICER,
+            transferred_at=now,
+        )
+        db.add(transfer_row)
+        db.flush()
+
+        escalation_message = (
+            f"Transfer Loop Detected ({current_dept_id} -> {target_dept_id} without progress at "
+            f"progress_version={task.progress_version}) on {task.task_id} ({task.title}). "
+            f"Transfer stopped and escalated to {SENIOR_ESCALATION_OFFICER}."
+        )
+        _append_grievance_audit(
+            db,
+            grievance=grievance,
+            event_type="TRANSFER_LOOP_ESCALATED",
+            action_name="TRANSFER_LOOP_ESCALATED",
+            actor=actor,
+            actor_user_id=actor_user_id,
+            message=escalation_message,
+            metadata={
+                "task_id": task.task_id,
+                "from_department_id": current_dept_id,
+                "from_department_name": from_name,
+                "attempted_to_department_id": target_dept_id,
+                "attempted_to_department_name": to_name,
+                "progress_version_snapshot": int(task.progress_version or 0),
+                "loop_detected": True,
+                "escalated_to": SENIOR_ESCALATION_OFFICER,
+                "reason": clean_reason,
+            },
+        )
+        db.commit()
+        bundle = get_grievance_tasks_bundle(db, grievance.id)
+        updated_task = next(item for item in bundle["tasks"] if item["task_id"] == task.task_id)
+        transfer_payload = next(
+            item for item in bundle["transfer_history"] if item["id"] == transfer_row.id
+        )
+        return {
+            "loop_detected": True,
+            "transfer_stopped": True,
+            "escalated_to": SENIOR_ESCALATION_OFFICER,
+            "message": escalation_message,
+            "task": updated_task,
+            "transfer_record": transfer_payload,
+            "bundle": bundle,
+        }
+
+    task.owner_department_id = target_dept_id
+    task.updated_at = now
+    transfer_row = models.TaskTransferHistory(
+        task_id=task.task_id,
+        grievance_id=grievance.id,
+        from_department_id=current_dept_id,
+        to_department_id=target_dept_id,
+        reason=clean_reason,
+        progress_version_snapshot=int(task.progress_version or 0),
+        loop_detected=False,
+        escalated_to=None,
+        transferred_at=now,
+    )
+    db.add(transfer_row)
+    db.flush()
+
+    transfer_message = (
+        f"Task {task.task_id} ({task.title}) transferred from {from_name} ({current_dept_id}) "
+        f"to {to_name} ({target_dept_id}) at progress_version={task.progress_version}. Reason: {clean_reason}"
+    )
+    _append_grievance_audit(
+        db,
+        grievance=grievance,
+        event_type="TASK_TRANSFERRED",
+        action_name="TASK_TRANSFERRED",
+        actor=actor,
+        actor_user_id=actor_user_id,
+        message=transfer_message,
+        metadata={
+            "task_id": task.task_id,
+            "from_department_id": current_dept_id,
+            "to_department_id": target_dept_id,
+            "progress_version_snapshot": int(task.progress_version or 0),
+            "loop_detected": False,
+            "reason": clean_reason,
+        },
+    )
+    db.commit()
+    bundle = get_grievance_tasks_bundle(db, grievance.id)
+    updated_task = next(item for item in bundle["tasks"] if item["task_id"] == task.task_id)
+    transfer_payload = next(
+        item for item in bundle["transfer_history"] if item["id"] == transfer_row.id
+    )
+    return {
+        "loop_detected": False,
+        "transfer_stopped": False,
+        "escalated_to": None,
+        "message": transfer_message,
+        "task": updated_task,
+        "transfer_record": transfer_payload,
+        "bundle": bundle,
+    }
+
+
+def assert_parent_can_close(db: Session, grievance_id: int) -> None:
+    """Reject closing/resolving a parent grievance if any required child task is not COMPLETED."""
+    incomplete = (
+        db.query(models.GrievanceTask)
+        .filter(
+            models.GrievanceTask.grievance_id == grievance_id,
+            models.GrievanceTask.is_required.is_(True),
+            models.GrievanceTask.status != "COMPLETED",
+        )
+        .order_by(models.GrievanceTask.task_id.asc())
+        .all()
+    )
+    if incomplete:
+        names = ", ".join(f"{t.task_id} ({t.title}) [{t.status}]" for t in incomplete)
+        raise ParentClosureBlockedError(
+            f"Cannot close {format_ticket_code(grievance_id)}: "
+            f"{len(incomplete)} required child task(s) are not COMPLETED: {names}."
+        )

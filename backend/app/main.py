@@ -27,13 +27,18 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
+<<<<<<< Updated upstream
 from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, observability, policy, sla, verification
+=======
+from app.routes import actions, ai_router, analytics, authorities, escalations, grievance, hotspots, incidents, intake, observability, policy, sla, tasks
+>>>>>>> Stashed changes
 from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
     seed_configured_admins,
     seed_default_authorities,
     seed_demo_grievances_if_empty,
+    seed_department_directory_if_empty,
 )
 from app.services.case_memory_service import case_memory_status, rebuild_case_index
 from app.services.incident_service import sync_missing_root_incidents
@@ -44,6 +49,7 @@ from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+<<<<<<< Updated upstream
 _NO_STORE_PREFIXES = (
     "/auth/",
     "/grievance",
@@ -56,6 +62,9 @@ _NO_STORE_PREFIXES = (
     "/api/actions",
     "/api/observability",
 )
+=======
+_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions", "/api/observability", "/api/tasks", "/api/grievances", "/api/hotspots", "/api/escalations")
+>>>>>>> Stashed changes
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
 
 
@@ -75,6 +84,7 @@ async def lifespan(app: FastAPI):
     initialize_database()
     with SessionLocal() as db:
         seed_default_authorities(db)
+        seed_department_directory_if_empty(db)
         seed_configured_admins(db)
         seed_demo_grievances_if_empty(db)
         seed_mock_grievance_history_if_empty(db)
@@ -275,7 +285,13 @@ app.include_router(policy.api_router)
 app.include_router(sla.router)
 app.include_router(actions.router)
 app.include_router(observability.router)
+<<<<<<< Updated upstream
 app.include_router(verification.router)
+=======
+app.include_router(tasks.router)
+app.include_router(hotspots.router)
+app.include_router(escalations.router)
+>>>>>>> Stashed changes
 
 
 @app.get("/")

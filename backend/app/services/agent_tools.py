@@ -49,12 +49,16 @@ TOOL_STATES = {
     "AI Auto-Dispatched",
     "In Progress",
     "Resolved",
+    "REOPENED_ESCALATED",
+    "HUMAN_INTERVENTION_REQUIRED",
 }
 
 _STATE_ALIAS_TO_INCIDENT = {
     "OPEN": "OPEN",
     "PENDING": "OPEN",
     "HUMAN_REVIEW": "ESCALATED",
+    "HUMAN_INTERVENTION_REQUIRED": "ESCALATED",
+    "REOPENED_ESCALATED": "ESCALATED",
     "ESCALATED TO RANK #1": "ESCALATED",
     "ESCALATED_TO_RANK_#1": "ESCALATED",
     "CLARIFICATION_NEEDED": "OPEN",
@@ -622,6 +626,27 @@ def update_grievance_state(
             raise ValueError(f"Grievance {validated.grievance_id} not found")
 
         now = datetime.utcnow()
+        if validated.new_status in {"RESOLVED", "Resolved"}:
+            from app.services.task_orchestrator import assert_parent_can_close
+
+            try:
+                assert_parent_can_close(session, grievance.id)
+            except ValueError as exc:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                _record_action_log(
+                    session,
+                    grievance_id=grievance.id,
+                    tool_name="update_grievance_state",
+                    arguments=validated.model_dump(),
+                    result_status="FAILED",
+                    result_summary=str(exc),
+                    execution_ms=elapsed_ms,
+                    actor=validated.actor,
+                    trace_id=trace_id,
+                )
+                if owns_session or auto_commit:
+                    session.commit()
+                raise
         previous_status = grievance.status
         grievance.status = validated.new_status
         triage = grievance.triage

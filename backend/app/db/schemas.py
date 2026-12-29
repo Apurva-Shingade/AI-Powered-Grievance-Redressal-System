@@ -157,6 +157,7 @@ class GrievanceResponse(BaseModel):
     autonomous_actions_count: int = 0
     audit_url: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
+<<<<<<< Updated upstream
     category_id: Optional[str] = None
     department_id: Optional[str] = None
     policy_version_applied: Optional[int] = None
@@ -172,6 +173,21 @@ class GrievanceResponse(BaseModel):
     escalation_level: int = 0
     escalation_timer_due_at: Optional[datetime] = None
     overdue_flagged: bool = False
+=======
+    tasks_total: int = 0
+    tasks_completed: int = 0
+    required_tasks_total: int = 0
+    required_tasks_completed: int = 0
+    has_escalated_task: bool = False
+    escalation_level: int = 1
+    owner_role: str = "DUTY_OFFICER"
+    current_owner_name: Optional[str] = None
+    current_owner_email: Optional[str] = None
+    original_created_at: Optional[datetime] = None
+    current_sla_deadline: Optional[datetime] = None
+    human_intervention_required: bool = False
+    reopen_count: int = 0
+>>>>>>> Stashed changes
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -596,6 +612,7 @@ class BatchCsvUploadResponse(BaseModel):
     results: list[BatchCsvRowResult] = Field(default_factory=list)
 
 
+<<<<<<< Updated upstream
 class PolicyFieldDefinition(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     label: str = Field(min_length=1, max_length=220)
@@ -753,5 +770,385 @@ class EscalationSweepResponse(BaseModel):
     overdue_flagged_count: int = 0
 
 
+=======
+TaskStatusLiteral = Literal["READY", "BLOCKED", "IN_PROGRESS", "COMPLETED", "ESCALATED"]
+
+
+class DepartmentDirectoryOptionResponse(BaseModel):
+    department_id: str
+    department_name: str
+    service_scope: Optional[str] = None
+
+
+class BlockingTaskSummary(BaseModel):
+    task_id: str
+    title: str
+    status: str
+
+
+class GrievanceTaskResponse(BaseModel):
+    task_id: str
+    grievance_db_id: int
+    grievance_id: str
+    title: str
+    description: str
+    owner_department_id: str
+    owner_department_name: str
+    deadline: datetime
+    status: TaskStatusLiteral
+    computed_readiness: TaskStatusLiteral
+    depends_on_task_ids: list[str] = Field(default_factory=list)
+    blocking_tasks: list[BlockingTaskSummary] = Field(default_factory=list)
+    is_required: bool = True
+    progress_version: int = 0
+    assigned_senior_officer: Optional[str] = None
+    latest_progress_note: Optional[str] = None
+    evidence_note: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: Optional[datetime] = None
+
+
+class TaskTransferHistoryResponse(BaseModel):
+    id: int
+    task_id: str
+    grievance_db_id: int
+    grievance_id: str
+    from_department_id: str
+    from_department_name: str
+    to_department_id: str
+    to_department_name: str
+    reason: str
+    progress_version_snapshot: int
+    loop_detected: bool = False
+    escalated_to: Optional[str] = None
+    transferred_at: datetime
+
+
+class GrievanceTasksSummaryResponse(BaseModel):
+    total_tasks: int = 0
+    completed_tasks: int = 0
+    required_tasks: int = 0
+    required_completed_tasks: int = 0
+    blocked_tasks: int = 0
+    ready_tasks: int = 0
+    in_progress_tasks: int = 0
+    escalated_tasks: int = 0
+
+
+class LoopEscalationAlertResponse(BaseModel):
+    detected: bool = True
+    task_id: str
+    escalated_to: str
+    message: str
+    transferred_at: datetime
+
+
+class GrievanceTasksBundleResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    parent_status: str
+    can_close_parent: bool = True
+    blocking_close_reason: Optional[str] = None
+    summary: GrievanceTasksSummaryResponse
+    tasks: list[GrievanceTaskResponse] = Field(default_factory=list)
+    transfer_history: list[TaskTransferHistoryResponse] = Field(default_factory=list)
+    departments: list[DepartmentDirectoryOptionResponse] = Field(default_factory=list)
+    loop_escalation_alert: Optional[LoopEscalationAlertResponse] = None
+
+
+class TaskDecomposeItem(BaseModel):
+    ref_id: Optional[str] = Field(default=None, max_length=40)
+    title: str = Field(min_length=2, max_length=220)
+    description: str = Field(default="", max_length=2000)
+    owner_department_id: str = Field(min_length=2, max_length=32)
+    depends_on: list[str] = Field(default_factory=list, max_length=20)
+    deadline_hours: int = Field(default=24, ge=1, le=720)
+    is_required: bool = True
+
+
+class TaskDecomposeRequest(BaseModel):
+    preset: Optional[Literal["auto", "burst_pipe_demo"]] = "auto"
+    tasks: Optional[list[TaskDecomposeItem]] = Field(default=None, max_length=25)
+
+
+class TaskStatusUpdateRequest(BaseModel):
+    status: Optional[TaskStatusLiteral] = None
+    progress_note: Optional[str] = Field(default=None, max_length=1200)
+    evidence_note: Optional[str] = Field(default=None, max_length=1200)
+
+
+class TaskStatusUpdateResponse(BaseModel):
+    task: GrievanceTaskResponse
+    unblocked_task_ids: list[str] = Field(default_factory=list)
+    bundle: GrievanceTasksBundleResponse
+
+
+class TaskTransferRequest(BaseModel):
+    to_department_id: str = Field(min_length=2, max_length=32)
+    from_department_id: Optional[str] = Field(default=None, max_length=32)
+    reason: str = Field(min_length=3, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 3:
+            raise ValueError("Transfer reason must be at least 3 characters")
+        return cleaned
+
+
+class TaskTransferResponse(BaseModel):
+    loop_detected: bool = False
+    transfer_stopped: bool = False
+    escalated_to: Optional[str] = None
+    message: str
+    task: GrievanceTaskResponse
+    transfer_record: TaskTransferHistoryResponse
+    bundle: GrievanceTasksBundleResponse
+
+
+HotspotPatternType = Literal["RECURRING_HOTSPOT", "SINGLE_INCIDENT_CLUSTER"]
+HotspotReviewStatus = Literal["PENDING_OFFICER_REVIEW", "INSPECTION_APPROVED"]
+
+
+class CitedHotspotCaseResponse(BaseModel):
+    grievance_id: str
+    grievance_db_id: Optional[int] = None
+    root_incident_id: Optional[str] = None
+    category: str
+    submitted_at: datetime
+    resolved_at: Optional[datetime] = None
+    locality: str
+    status: str
+    source_origin: Literal["live_grievance", "mock_history"] = "live_grievance"
+
+
+class HotspotInspectionApprovalResponse(BaseModel):
+    hotspot_id: str
+    status: Literal["INSPECTION_APPROVED"] = "INSPECTION_APPROVED"
+    actor: str = "HUMAN_OFFICER"
+    approved_by_email: str
+    inspection_plan: str
+    notes: Optional[str] = None
+    audit_event_id: Optional[int] = None
+    primary_grievance_id: Optional[int] = None
+    approved_at: datetime
+
+
+class HotspotAnalysisItemResponse(BaseModel):
+    hotspot_id: str
+    locality: str
+    taluka: Optional[str] = None
+    latitude: float
+    longitude: float
+    categories_involved: list[str] = Field(default_factory=list)
+    category_group: str
+    pattern_type: HotspotPatternType
+    distinct_incidents_count: int
+    total_reports_count: int
+    comparison_summary: str
+    recurrence_span_days: int
+    post_repair_recurrences: int
+    min_post_repair_gap_days: Optional[int] = None
+    max_post_repair_gap_days: Optional[int] = None
+    cited_cases: list[CitedHotspotCaseResponse] = Field(default_factory=list)
+    possible_root_cause: str
+    uncertainty_note: str
+    recommended_preventive_inspection: str
+    review_status: HotspotReviewStatus = "PENDING_OFFICER_REVIEW"
+    inspection_approval: Optional[HotspotInspectionApprovalResponse] = None
+
+
+class HotspotAnalysisSummaryResponse(BaseModel):
+    recurring_hotspots_count: int
+    single_incident_clusters_count: int
+    total_cited_cases: int
+    inspections_approved_count: int
+    min_gap_days: int = 14
+    cluster_window_hours: float = 72.0
+    cluster_radius_km: float = 1.0
+
+
+class HotspotAnalysisResponse(BaseModel):
+    generated_at: datetime
+    summary: HotspotAnalysisSummaryResponse
+    recurring_hotspots: list[HotspotAnalysisItemResponse] = Field(default_factory=list)
+    single_incident_clusters: list[HotspotAnalysisItemResponse] = Field(default_factory=list)
+
+
+class ScheduleInspectionRequest(BaseModel):
+    notes: Optional[str] = Field(default=None, max_length=1200)
+    inspection_plan: Optional[str] = Field(default=None, max_length=1200)
+
+
+class ScheduleInspectionResponse(BaseModel):
+    hotspot_id: str
+    already_approved: bool = False
+    event_type: Literal["INSPECTION_APPROVED"] = "INSPECTION_APPROVED"
+    actor: str = "HUMAN_OFFICER"
+    message: str
+    approval: HotspotInspectionApprovalResponse
+    hotspot: HotspotAnalysisItemResponse
+
+
+class SeedHotspotDemoResponse(BaseModel):
+    seeded_pattern_a: bool
+    seeded_pattern_b: bool
+    created_grievance_ids: list[str] = Field(default_factory=list)
+    message: str
+    analysis: HotspotAnalysisResponse
+
+
+EscalationOwnerRole = Literal["DUTY_OFFICER", "SUPERVISOR", "SENIOR_OFFICER"]
+EscalationTriggerType = Literal["CITIZEN_DISPUTE", "SLA_MISSED", "SENIOR_SLA_MISSED"]
+
+
+class EscalationHistoryItemResponse(BaseModel):
+    id: int
+    grievance_db_id: int
+    grievance_id: str
+    trigger_key: str
+    trigger_type: EscalationTriggerType
+    from_level: int
+    to_level: int
+    from_owner: str
+    to_owner: str
+    previous_deadline: Optional[datetime] = None
+    new_deadline: Optional[datetime] = None
+    reason: str
+    notification_status: str = "SENT_LOGGED"
+    triggered_at: datetime
+
+
+class EscalationNotificationItemResponse(BaseModel):
+    id: int
+    recipient: str
+    recipient_role: Optional[str] = None
+    channel: str
+    delivery_status: str
+    subject: Optional[str] = None
+    message_preview: str
+    created_at: datetime
+
+
+class DisputeGrievanceRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=1500)
+    simulated_now: Optional[datetime] = None
+    client_trigger_id: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 3:
+            raise ValueError("Dispute reason must be at least 3 characters")
+        return cleaned
+
+
+class DisputeGrievanceResponse(BaseModel):
+    already_processed: bool = False
+    trigger_key: str
+    message: str
+    grievance_db_id: int
+    grievance_id: str
+    status: str
+    escalation_level: int
+    owner_role: EscalationOwnerRole
+    current_owner_name: Optional[str] = None
+    current_owner_email: Optional[str] = None
+    original_created_at: datetime
+    current_sla_deadline: Optional[datetime] = None
+    human_intervention_required: bool = False
+    reopen_count: int
+    escalation_event: EscalationHistoryItemResponse
+    langfuse_trace_url: Optional[str] = None
+
+
+class EvaluateSlaEscalationsRequest(BaseModel):
+    simulated_now: Optional[datetime] = None
+    grievance_id: Optional[str] = Field(default=None, max_length=40)
+
+
+class SlaEscalationTriggeredItemResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    trigger_key: str
+    trigger_type: EscalationTriggerType
+    from_level: int
+    to_level: int
+    from_owner: str
+    to_owner: str
+    previous_deadline: Optional[datetime] = None
+    new_deadline: Optional[datetime] = None
+    new_status: str
+    human_intervention_required: bool = False
+    notification_status: str = "SENT_LOGGED"
+    reason: str
+    triggered_at: datetime
+
+
+class EvaluateSlaEscalationsResponse(BaseModel):
+    evaluated_at: datetime
+    simulated_now: datetime
+    scanned_count: int
+    escalated_count: int
+    skipped_duplicate_count: int
+    human_intervention_count: int
+    escalations: list[SlaEscalationTriggeredItemResponse] = Field(default_factory=list)
+    langfuse_trace_url: Optional[str] = None
+
+
+class UnifiedTimelineNodeResponse(BaseModel):
+    node_id: str
+    node_type: Literal[
+        "SUBMISSION",
+        "EVIDENCE",
+        "ESCALATION",
+        "NOTIFICATION",
+        "HUMAN_INTERVENTION",
+        "AUDIT_EVENT",
+    ]
+    title: str
+    subtitle: Optional[str] = None
+    description: str
+    actor: str
+    timestamp: datetime
+    level: Optional[int] = None
+    owner_label: Optional[str] = None
+    previous_deadline: Optional[datetime] = None
+    new_deadline: Optional[datetime] = None
+    notification_status: Optional[str] = None
+    trigger_key: Optional[str] = None
+    badge_tone: Literal["neutral", "info", "warning", "danger", "success"] = "neutral"
+
+
+class UnifiedCaseTimelineResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    title: str
+    description: str
+    category: Optional[str] = None
+    ward: Optional[str] = None
+    status: str
+    escalation_level: int
+    owner_role: EscalationOwnerRole
+    current_owner_name: Optional[str] = None
+    current_owner_email: Optional[str] = None
+    original_created_at: datetime
+    original_age_hours: float
+    current_sla_deadline: Optional[datetime] = None
+    human_intervention_required: bool = False
+    reopen_count: int
+    work_order_id: Optional[str] = None
+    resolution_note: Optional[str] = None
+    solution: Optional[str] = None
+    action_plan: Optional[str] = None
+    checklist: list[dict[str, Any]] = Field(default_factory=list)
+    escalation_history: list[EscalationHistoryItemResponse] = Field(default_factory=list)
+    notifications: list[EscalationNotificationItemResponse] = Field(default_factory=list)
+    timeline_items: list[UnifiedTimelineNodeResponse] = Field(default_factory=list)
+
+>>>>>>> Stashed changes
 
 

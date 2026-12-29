@@ -87,6 +87,7 @@ def _ensure_schema_columns() -> None:
     table_columns: dict[str, tuple[tuple[str, str], ...]] = {
         "grievances": (
             ("root_incident_id", "INTEGER"),
+<<<<<<< Updated upstream
             ("category_id", "VARCHAR(32)"),
             ("department_id", "VARCHAR(32)"),
             ("policy_version_applied", "INTEGER"),
@@ -113,6 +114,16 @@ def _ensure_schema_columns() -> None:
             ("evidence_mode", "VARCHAR(40) NOT NULL DEFAULT 'default'"),
             ("supervisor_escalation_hours", "INTEGER NOT NULL DEFAULT 24"),
             ("senior_escalation_hours", "INTEGER NOT NULL DEFAULT 12"),
+=======
+            ("escalation_level", "INTEGER NOT NULL DEFAULT 1"),
+            ("owner_role", "VARCHAR(40) NOT NULL DEFAULT 'DUTY_OFFICER'"),
+            ("current_owner_name", "VARCHAR(160)"),
+            ("current_owner_email", "VARCHAR(180)"),
+            ("original_created_at", "TIMESTAMP"),
+            ("current_sla_deadline", "TIMESTAMP"),
+            ("human_intervention_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
+>>>>>>> Stashed changes
         ),
         "root_incidents": (
             ("incident_code", "VARCHAR(32)"),
@@ -217,6 +228,7 @@ def _ensure_schema_columns() -> None:
                 "ON webhook_deliveries (event_type, status, created_at)"
             )
         )
+<<<<<<< Updated upstream
         for table_name, index_name, cols, unique in (
             ("grievances", "ix_grievances_status_created", ("status", "created_at"), False),
             ("root_incidents", "ix_root_incidents_status_updated", ("status", "updated_at"), False),
@@ -243,6 +255,77 @@ def _ensure_schema_columns() -> None:
             if all(col in refreshed_cols for col in cols):
                 kw = "UNIQUE INDEX" if unique else "INDEX"
                 conn.execute(text(f"CREATE {kw} IF NOT EXISTS {index_name} ON {table_name} ({', '.join(cols)})"))
+=======
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_mock_grievance_history_grievance_id "
+                "ON mock_grievance_history (grievance_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_grievance_created "
+                "ON ai_audit_logs (grievance_id, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_tier_created "
+                "ON ai_audit_logs (policy_tier, created_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_grievance_tasks_grievance_status "
+                "ON grievance_tasks (grievance_id, status)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_transfer_history_task_time "
+                "ON task_transfer_history (task_id, transferred_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_task_transfer_history_grievance_time "
+                "ON task_transfer_history (grievance_id, transferred_at)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_hotspot_inspections_locality "
+                "ON hotspot_inspections (locality, status)"
+            )
+        )
+        if inspector.has_table("grievances"):
+            g_cols = {col["name"] for col in inspect(conn).get_columns("grievances")}
+            if "created_at" in g_cols and "original_created_at" in g_cols:
+                conn.execute(
+                    text(
+                        "UPDATE grievances SET original_created_at = created_at "
+                        "WHERE original_created_at IS NULL"
+                    )
+                )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_grievances_escalation_level "
+                "ON grievances (escalation_level, human_intervention_required)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_escalation_history_trigger_key "
+                "ON escalation_history (trigger_key)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_escalation_history_grievance "
+                "ON escalation_history (grievance_id, triggered_at)"
+            )
+        )
+>>>>>>> Stashed changes
 
 
 def initialize_database():

@@ -5,6 +5,11 @@ import secrets
 import threading
 from typing import Annotated, Any, TypedDict
 
+try:
+    from langchain_core.runnables import RunnableConfig
+except ImportError:  # pragma: no cover - fallback when LangGraph is optional
+    RunnableConfig = dict[str, Any]  # type: ignore[misc,assignment]
+
 from app.config import BACKEND_DIR, DATABASE_URL
 from app.services.ground_truth_service import match_master_case
 from app.services.incident_service import format_incident_code, format_ticket_code
@@ -96,7 +101,7 @@ def _incident_gate(state: PolicyState) -> PolicyState:
     }
 
 
-def _execute_autonomous_actions(state: PolicyState, config: dict[str, Any] | None = None) -> PolicyState:
+def _execute_autonomous_actions(state: PolicyState, config: RunnableConfig | None = None) -> PolicyState:
     """Post-gate LangGraph execution node dispatching real backend DB, notification, and webhook tools."""
     configurable = (config or {}).get("configurable") or {}
     token = configurable.get("execution_token")

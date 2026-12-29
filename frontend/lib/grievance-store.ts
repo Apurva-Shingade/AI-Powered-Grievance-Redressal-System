@@ -20,8 +20,14 @@ export type GrievanceStatus =
   | "HUMAN_VERIFICATION_REQUIRED"
   | "IN_PROGRESS"
   | "RESOLVED"
+<<<<<<< Updated upstream
   | "CLOSED"
   | "CLARIFICATION_NEEDED";
+=======
+  | "CLARIFICATION_NEEDED"
+  | "REOPENED_ESCALATED"
+  | "HUMAN_INTERVENTION_REQUIRED";
+>>>>>>> Stashed changes
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
@@ -357,6 +363,7 @@ export interface SimulatedGrievance {
   autonomousActionsCount?: number;
   auditUrl?: string;
   langfuseTraceUrl?: string;
+<<<<<<< Updated upstream
   categoryId?: string;
   departmentId?: string;
   policyVersionApplied?: number;
@@ -372,6 +379,21 @@ export interface SimulatedGrievance {
   escalationLevel?: number;
   escalationTimerDueAt?: string;
   overdueFlagged?: boolean;
+=======
+  tasksTotal?: number;
+  tasksCompleted?: number;
+  requiredTasksTotal?: number;
+  requiredTasksCompleted?: number;
+  hasEscalatedTask?: boolean;
+  escalationLevel?: number;
+  ownerRole?: EscalationOwnerRole;
+  currentOwnerName?: string;
+  currentOwnerEmail?: string;
+  originalCreatedAt?: string;
+  currentSlaDeadline?: string;
+  humanInterventionRequired?: boolean;
+  reopenCount?: number;
+>>>>>>> Stashed changes
 }
 
 export interface TriageEvaluationResult {
@@ -796,6 +818,7 @@ export interface BatchCsvUploadResponse {
   results: BatchCsvRowResult[];
 }
 
+<<<<<<< Updated upstream
 export interface PolicyFieldSchema {
   name: string;
   label: string;
@@ -949,3 +972,339 @@ export interface EscalationSweepResponse {
   overdueFlaggedCount: number;
 }
 
+=======
+export type TaskStatus =
+  | "READY"
+  | "BLOCKED"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "ESCALATED";
+
+export interface BlockingTaskSummary {
+  taskId: string;
+  title: string;
+  status: string;
+}
+
+export interface GrievanceTaskItem {
+  taskId: string;
+  grievanceDbId: number;
+  grievanceId: string;
+  title: string;
+  description: string;
+  ownerDepartmentId: string;
+  ownerDepartmentName: string;
+  deadline: string;
+  status: TaskStatus;
+  computedReadiness: TaskStatus;
+  dependsOnTaskIds: string[];
+  blockingTasks: BlockingTaskSummary[];
+  isRequired: boolean;
+  progressVersion: number;
+  assignedSeniorOfficer?: string;
+  latestProgressNote?: string;
+  evidenceNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface TaskTransferHistoryItem {
+  id: number;
+  taskId: string;
+  grievanceDbId: number;
+  grievanceId: string;
+  fromDepartmentId: string;
+  fromDepartmentName: string;
+  toDepartmentId: string;
+  toDepartmentName: string;
+  reason: string;
+  progressVersionSnapshot: number;
+  loopDetected: boolean;
+  escalatedTo?: string;
+  transferredAt: string;
+}
+
+export interface GrievanceTasksSummary {
+  totalTasks: number;
+  completedTasks: number;
+  requiredTasks: number;
+  requiredCompletedTasks: number;
+  blockedTasks: number;
+  readyTasks: number;
+  inProgressTasks: number;
+  escalatedTasks: number;
+}
+
+export interface DepartmentDirectoryOption {
+  departmentId: string;
+  departmentName: string;
+  serviceScope?: string;
+}
+
+export interface LoopEscalationAlert {
+  detected: boolean;
+  taskId: string;
+  escalatedTo: string;
+  message: string;
+  transferredAt: string;
+}
+
+export interface GrievanceTasksBundle {
+  grievanceDbId: number;
+  grievanceId: string;
+  parentStatus: string;
+  canCloseParent: boolean;
+  blockingCloseReason?: string;
+  summary: GrievanceTasksSummary;
+  tasks: GrievanceTaskItem[];
+  transferHistory: TaskTransferHistoryItem[];
+  departments: DepartmentDirectoryOption[];
+  loopEscalationAlert?: LoopEscalationAlert | null;
+}
+
+export interface TaskStatusUpdateResult {
+  task: GrievanceTaskItem;
+  unblockedTaskIds: string[];
+  bundle: GrievanceTasksBundle;
+}
+
+export interface TaskTransferResult {
+  loopDetected: boolean;
+  transferStopped: boolean;
+  escalatedTo?: string;
+  message: string;
+  task: GrievanceTaskItem;
+  transferRecord: TaskTransferHistoryItem;
+  bundle: GrievanceTasksBundle;
+}
+
+export type HotspotPatternType =
+  | "RECURRING_HOTSPOT"
+  | "SINGLE_INCIDENT_CLUSTER";
+
+export type HotspotReviewStatus =
+  | "PENDING_OFFICER_REVIEW"
+  | "INSPECTION_APPROVED";
+
+export interface CitedHotspotCase {
+  grievanceId: string;
+  grievanceDbId?: number;
+  rootIncidentId?: string;
+  category: string;
+  submittedAt: string;
+  resolvedAt?: string;
+  locality: string;
+  status: string;
+  sourceOrigin: "live_grievance" | "mock_history";
+}
+
+export interface HotspotInspectionApproval {
+  hotspotId: string;
+  status: "INSPECTION_APPROVED";
+  actor: string;
+  approvedByEmail: string;
+  inspectionPlan: string;
+  notes?: string;
+  auditEventId?: number;
+  primaryGrievanceId?: number;
+  approvedAt: string;
+}
+
+export interface HotspotAnalysisItem {
+  hotspotId: string;
+  locality: string;
+  taluka?: string;
+  latitude: number;
+  longitude: number;
+  categoriesInvolved: string[];
+  categoryGroup: string;
+  patternType: HotspotPatternType;
+  distinctIncidentsCount: number;
+  totalReportsCount: number;
+  comparisonSummary: string;
+  recurrenceSpanDays: number;
+  postRepairRecurrences: number;
+  minPostRepairGapDays?: number;
+  maxPostRepairGapDays?: number;
+  citedCases: CitedHotspotCase[];
+  possibleRootCause: string;
+  uncertaintyNote: string;
+  recommendedPreventiveInspection: string;
+  reviewStatus: HotspotReviewStatus;
+  inspectionApproval?: HotspotInspectionApproval | null;
+}
+
+export interface HotspotAnalysisSummary {
+  recurringHotspotsCount: number;
+  singleIncidentClustersCount: number;
+  totalCitedCases: number;
+  inspectionsApprovedCount: number;
+  minGapDays: number;
+  clusterWindowHours: number;
+  clusterRadiusKm: number;
+}
+
+export interface HotspotAnalysisBundle {
+  generatedAt: string;
+  summary: HotspotAnalysisSummary;
+  recurringHotspots: HotspotAnalysisItem[];
+  singleIncidentClusters: HotspotAnalysisItem[];
+}
+
+export interface ScheduleInspectionResult {
+  hotspotId: string;
+  alreadyApproved: boolean;
+  eventType: "INSPECTION_APPROVED";
+  actor: string;
+  message: string;
+  approval: HotspotInspectionApproval;
+  hotspot: HotspotAnalysisItem;
+}
+
+export interface SeedHotspotDemoResult {
+  seededPatternA: boolean;
+  seededPatternB: boolean;
+  createdGrievanceIds: string[];
+  message: string;
+  analysis: HotspotAnalysisBundle;
+}
+
+export type EscalationOwnerRole =
+  | "DUTY_OFFICER"
+  | "SUPERVISOR"
+  | "SENIOR_OFFICER";
+
+export type EscalationTriggerType =
+  | "CITIZEN_DISPUTE"
+  | "SLA_MISSED"
+  | "SENIOR_SLA_MISSED";
+
+export interface EscalationHistoryItem {
+  id: number;
+  grievanceDbId: number;
+  grievanceId: string;
+  triggerKey: string;
+  triggerType: EscalationTriggerType;
+  fromLevel: number;
+  toLevel: number;
+  fromOwner: string;
+  toOwner: string;
+  previousDeadline?: string;
+  newDeadline?: string;
+  reason: string;
+  notificationStatus: string;
+  triggeredAt: string;
+}
+
+export interface EscalationNotificationItem {
+  id: number;
+  recipient: string;
+  recipientRole?: string;
+  channel: string;
+  deliveryStatus: string;
+  subject?: string;
+  messagePreview: string;
+  createdAt: string;
+}
+
+export interface DisputeResolutionResult {
+  alreadyProcessed: boolean;
+  triggerKey: string;
+  message: string;
+  grievanceDbId: number;
+  grievanceId: string;
+  status: string;
+  escalationLevel: number;
+  ownerRole: EscalationOwnerRole;
+  currentOwnerName?: string;
+  currentOwnerEmail?: string;
+  originalCreatedAt: string;
+  currentSlaDeadline?: string;
+  humanInterventionRequired: boolean;
+  reopenCount: number;
+  escalationEvent: EscalationHistoryItem;
+  langfuseTraceUrl?: string | null;
+}
+
+export interface SlaEscalationTriggeredItem {
+  grievanceDbId: number;
+  grievanceId: string;
+  triggerKey: string;
+  triggerType: EscalationTriggerType;
+  fromLevel: number;
+  toLevel: number;
+  fromOwner: string;
+  toOwner: string;
+  previousDeadline?: string;
+  newDeadline?: string;
+  newStatus: string;
+  humanInterventionRequired: boolean;
+  notificationStatus: string;
+  reason: string;
+  triggeredAt: string;
+}
+
+export interface EvaluateSlaEscalationsResult {
+  evaluatedAt: string;
+  simulatedNow: string;
+  scannedCount: number;
+  escalatedCount: number;
+  skippedDuplicateCount: number;
+  humanInterventionCount: number;
+  escalations: SlaEscalationTriggeredItem[];
+  langfuseTraceUrl?: string | null;
+}
+
+export interface UnifiedTimelineNode {
+  nodeId: string;
+  nodeType:
+    | "SUBMISSION"
+    | "EVIDENCE"
+    | "ESCALATION"
+    | "NOTIFICATION"
+    | "HUMAN_INTERVENTION"
+    | "AUDIT_EVENT";
+  title: string;
+  subtitle?: string;
+  description: string;
+  actor: string;
+  timestamp: string;
+  level?: number;
+  ownerLabel?: string;
+  previousDeadline?: string;
+  newDeadline?: string;
+  notificationStatus?: string;
+  triggerKey?: string;
+  badgeTone: "neutral" | "info" | "warning" | "danger" | "success";
+}
+
+export interface UnifiedGrievanceTimeline {
+  grievanceDbId: number;
+  grievanceId: string;
+  title: string;
+  description: string;
+  category?: string;
+  ward?: string;
+  status: string;
+  escalationLevel: number;
+  ownerRole: EscalationOwnerRole;
+  currentOwnerName?: string;
+  currentOwnerEmail?: string;
+  originalCreatedAt: string;
+  originalAgeHours: number;
+  currentSlaDeadline?: string;
+  humanInterventionRequired: boolean;
+  reopenCount: number;
+  workOrderId?: string;
+  resolutionNote?: string;
+  solution?: string;
+  actionPlan?: string;
+  checklist: ChecklistItem[];
+  escalationHistory: EscalationHistoryItem[];
+  notifications: EscalationNotificationItem[];
+  timelineItems: UnifiedTimelineNode[];
+}
+
+
+>>>>>>> Stashed changes

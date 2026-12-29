@@ -233,7 +233,11 @@ def _apply_incident_fanout(
         )
     except ValueError as exc:
         detail = str(exc)
-        status_code = 400 if "resolution note" in detail.lower() else 422
+        status_code = (
+            400
+            if ("resolution note" in detail.lower() or "required child task" in detail.lower())
+            else 422
+        )
         raise HTTPException(status_code=status_code, detail=detail)
 
     db.commit()
