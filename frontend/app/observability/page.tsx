@@ -205,8 +205,9 @@ export default function PublicObservabilityPage() {
   const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [decisionFilter, setDecisionFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const debouncedSearch = useDebounce(searchQuery, 250);
-  const [traceLimit, setTraceLimit] = useState<number>(200);
+  const debouncedSearch = useDebounce(searchQuery, 300);
+  const [tracePage, setTracePage] = useState<number>(0);
+  const tracePageSize = 25;
   const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -214,6 +215,7 @@ export default function PublicObservabilityPage() {
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [copiedId, setCopiedId] = useState<boolean>(false);
   const [showCsvRunner, setShowCsvRunner] = useState<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const targetSelectionRef = useRef<{ grievanceId: string | null; traceId: string | null }>({
     grievanceId: null,
     traceId: null,
@@ -264,6 +266,10 @@ export default function PublicObservabilityPage() {
 
   const loadData = useCallback(
     async (silent = false) => {
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       if (silent) {
         setRefreshing(true);
       } else {
@@ -276,50 +282,59 @@ export default function PublicObservabilityPage() {
             policyTier: tierFilter,
             decision: decisionFilter,
             q: debouncedSearch,
-            limit: traceLimit,
+            limit: tracePageSize,
+            offset: tracePage * tracePageSize,
+            signal: controller.signal,
           }),
-          fetchPublicObservabilityStats(),
+          fetchPublicObservabilityStats({ signal: controller.signal }),
         ]);
-        applyBundle(tracesRes, statsRes);
+        if (!controller.signal.aborted) {
+          applyBundle(tracesRes, statsRes);
+        }
       } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
         setError(extractApiError(err, "Unable to reach public observability trace service."));
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [tierFilter, decisionFilter, debouncedSearch, traceLimit, applyBundle]
+    [tierFilter, decisionFilter, debouncedSearch, tracePage, applyBundle]
   );
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     Promise.all([
       fetchPublicObservabilityTraces({
         policyTier: tierFilter,
         decision: decisionFilter,
         q: debouncedSearch,
-        limit: traceLimit,
+        limit: tracePageSize,
+        offset: tracePage * tracePageSize,
+        signal: controller.signal,
       }),
-      fetchPublicObservabilityStats(),
+      fetchPublicObservabilityStats({ signal: controller.signal }),
     ])
       .then(([tracesRes, statsRes]) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setError("");
         applyBundle(tracesRes, statsRes);
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (controller.signal.aborted || (err as { name?: string })?.name === "AbortError") return;
         setError(extractApiError(err, "Unable to reach public observability trace service."));
       })
       .finally(() => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setLoading(false);
         setRefreshing(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [tierFilter, decisionFilter, debouncedSearch, traceLimit, applyBundle]);
+  }, [tierFilter, decisionFilter, debouncedSearch, tracePage, applyBundle]);
 
   const selectedTrace = useMemo(() => {
     if (!traces.length) return null;
@@ -671,7 +686,10 @@ export default function PublicObservabilityPage() {
                   aria-label="Search traces by grievance ID, category, or ward"
                   placeholder="Search GRV-ID, category, or ward…"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setTracePage(0);
+                  }}
                   className="h-9 w-full rounded-md border border-input bg-card pl-8 pr-2.5 text-xs font-medium text-foreground placeholder:text-muted-foreground focus:border-accent-foreground focus:outline-none"
                 />
               </div>
@@ -680,7 +698,10 @@ export default function PublicObservabilityPage() {
                 <select
                   aria-label="Filter by policy tier"
                   value={tierFilter}
-                  onChange={(e) => setTierFilter(e.target.value)}
+                  onChange={(e) => {
+                    setTierFilter(e.target.value);
+                    setTracePage(0);
+                  }}
                   className="h-9 rounded-md border border-input bg-card px-2.5 text-xs font-medium text-foreground focus:border-accent-foreground focus:outline-none"
                 >
                   {TIER_FILTERS.map((opt) => (
@@ -693,7 +714,10 @@ export default function PublicObservabilityPage() {
                 <select
                   aria-label="Filter by decision"
                   value={decisionFilter}
-                  onChange={(e) => setDecisionFilter(e.target.value)}
+                  onChange={(e) => {
+                    setDecisionFilter(e.target.value);
+                    setTracePage(0);
+                  }}
                   className="h-9 rounded-md border border-input bg-card px-2.5 text-xs font-medium text-foreground focus:border-accent-foreground focus:outline-none"
                 >
                   {DECISION_FILTERS.map((opt) => (
@@ -726,7 +750,7 @@ export default function PublicObservabilityPage() {
                       ? "Try clearing the search box, policy tier, or decision filter to inspect all traces."
                       : "Submit a civic grievance via the citizen portal to generate live LangGraph traces."}
                   </p>
-                  {(tierFilter !== "ALL" || decisionFilter !== "ALL" || searchQuery.trim()) && (
+                  {(tierFilter !== "ALL" || decisionFilter !== "ALL" || searchQuery.trim()) ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -735,11 +759,19 @@ export default function PublicObservabilityPage() {
                         setTierFilter("ALL");
                         setDecisionFilter("ALL");
                         setSearchQuery("");
+                        setTracePage(0);
                       }}
                       className="mt-3 border-input bg-card text-foreground hover:bg-muted cursor-pointer"
                     >
                       Clear Filters
                     </Button>
+                  ) : (
+                    <Link
+                      href="/user/complaint"
+                      className="mt-3 inline-flex h-8 items-center rounded-md bg-[#0B2545] px-3 text-xs font-semibold text-white hover:bg-[#133B6B]"
+                    >
+                      File New Complaint
+                    </Link>
                   )}
                 </div>
               ) : (
@@ -803,18 +835,33 @@ export default function PublicObservabilityPage() {
                   );
                 })
               )}
-              {traces.length < totalMatchingTraces && traceLimit < 1000 && (
-                <div className="p-3 text-center bg-secondary/40">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={refreshing}
-                    onClick={() => setTraceLimit((prev) => Math.min(1000, prev + 200))}
-                    className="border-input bg-card text-foreground hover:bg-muted font-mono text-xs font-semibold cursor-pointer"
-                  >
-                    Load More Traces ({totalMatchingTraces - traces.length} remaining)
-                  </Button>
+              {totalMatchingTraces > tracePageSize && (
+                <div className="p-3 flex flex-wrap items-center justify-between gap-2 bg-secondary/40 text-xs font-mono text-muted-foreground">
+                  <span>
+                    Page {tracePage + 1} of {Math.max(1, Math.ceil(totalMatchingTraces / tracePageSize))} ({totalMatchingTraces} total)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={refreshing || tracePage === 0}
+                      onClick={() => setTracePage((p) => Math.max(0, p - 1))}
+                      className="h-7 px-2.5 border-input bg-card text-foreground hover:bg-muted font-mono text-xs cursor-pointer"
+                    >
+                      Prev
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={refreshing || (tracePage + 1) * tracePageSize >= totalMatchingTraces}
+                      onClick={() => setTracePage((p) => p + 1)}
+                      className="h-7 px-2.5 border-input bg-card text-foreground hover:bg-muted font-mono text-xs cursor-pointer"
+                    >
+                      Next
+                    </Button>
+                  </div>
                 </div>
               )}
             </CardContent>

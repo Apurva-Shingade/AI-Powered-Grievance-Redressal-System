@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
 import re
-from typing import Any, Optional
+import threading
+from typing import Any, Literal, Optional
 
 from sqlalchemy.orm import Session, joinedload
 
@@ -22,10 +23,14 @@ from app.services.incident_service import (
     format_ticket_code,
     haversine_distance,
 )
+from app.services.observability_service import observe_policy
 
 
 RESOLVED_STATUSES = frozenset({"RESOLVED", "CLOSED"})
-DEFAULT_MIN_RECURRENCE_GAP_DAYS = 14
+DEFAULT_MIN_RECURRENCE_GAP_DAYS = int(getattr(config, "HOTSPOT_MIN_RECURRENCE_GAP_DAYS", 14))
+DEFAULT_MIN_INCIDENTS = 2
+_SEED_REQUEST_LOCK = threading.Lock()
+_SEEN_DEMO_REQUEST_IDS: set[str] = set()
 _DEFAULT_LAT = 19.1692
 _DEFAULT_LNG = 77.3197
 
@@ -548,26 +553,150 @@ def _deduplicate_reports(
     return [*by_root.values(), *ungrouped_clusters]
 
 
-def _make_hotspot_id(pattern_type: str, locality_key: str, category_group: str) -> str:
+def _make_hotspot_id(
+    pattern_type: str,
+    locality_key: str,
+    category_group: str,
+    incident_ids: list[str] | None = None,
+) -> str:
     prefix = "HS-REC" if pattern_type == "RECURRING_HOTSPOT" else "HS-INC"
     loc_part = _slug_token(locality_key, 22)
     cat_part = _slug_token(category_group.replace("cat:", ""), 16)
-    digest = hashlib.sha256(f"{pattern_type}|{locality_key}|{category_group}".encode("utf-8")).hexdigest()[:6].upper()
+    sorted_ids = ",".join(sorted(incident_ids or []))
+    digest = (
+        hashlib.sha256(
+            f"{pattern_type}|{locality_key}|{category_group}|{sorted_ids}".encode("utf-8")
+        )
+        .hexdigest()[:6]
+        .upper()
+    )
     return f"{prefix}-{loc_part}-{cat_part}-{digest}"
 
 
-def _serialize_approval(row: models.HotspotInspection) -> dict[str, Any]:
-    return {
-        "hotspot_id": row.hotspot_id,
-        "status": row.status,
-        "actor": row.actor,
-        "approved_by_email": row.approved_by_email,
-        "inspection_plan": row.inspection_plan,
-        "notes": row.notes,
-        "audit_event_id": row.audit_event_id,
-        "primary_grievance_id": row.primary_grievance_id,
-        "approved_at": row.approved_at,
-    }
+def _serialize_review(
+    review_row: Optional[models.HotspotReview],
+    inspection_row: Optional[models.HotspotInspection],
+) -> Optional[dict[str, Any]]:
+    if review_row is not None:
+        return {
+            "hotspot_id": review_row.hotspot_id,
+            "status": review_row.decision,
+            "decision": review_row.decision,
+            "actor": "HUMAN_OFFICER",
+            "approved_by_email": review_row.reviewed_by,
+            "reviewed_by": review_row.reviewed_by,
+            "inspection_plan": (
+                inspection_row.inspection_plan
+                if inspection_row is not None
+                else (review_row.officer_note or "Recorded officer hotspot decision.")
+            ),
+            "notes": review_row.officer_note,
+            "officer_note": review_row.officer_note,
+            "audit_event_id": review_row.audit_event_id,
+            "primary_grievance_id": review_row.primary_grievance_id,
+            "langfuse_trace_url": review_row.langfuse_trace_url,
+            "approved_at": review_row.reviewed_at,
+            "reviewed_at": review_row.reviewed_at,
+        }
+    if inspection_row is not None:
+        return {
+            "hotspot_id": inspection_row.hotspot_id,
+            "status": inspection_row.status,
+            "decision": inspection_row.status,
+            "actor": inspection_row.actor,
+            "approved_by_email": inspection_row.approved_by_email,
+            "reviewed_by": inspection_row.approved_by_email,
+            "inspection_plan": inspection_row.inspection_plan,
+            "notes": inspection_row.notes,
+            "officer_note": inspection_row.notes,
+            "audit_event_id": inspection_row.audit_event_id,
+            "primary_grievance_id": inspection_row.primary_grievance_id,
+            "langfuse_trace_url": None,
+            "approved_at": inspection_row.approved_at,
+            "reviewed_at": inspection_row.approved_at,
+        }
+    return None
+
+
+_GENERIC_LOCALITY_KEYS = frozenset({"", "nanded", "unknown", "general"})
+
+
+def _group_clusters_by_locality_or_radius(
+    clusters: list[_IncidentCluster],
+    *,
+    radius_km: float,
+) -> list[tuple[str, str, list[_IncidentCluster]]]:
+    """Group canonical Stage A incidents by category_group + exact locality or <= radius_km centroid."""
+    grouped: list[dict[str, Any]] = []
+    for cl in sorted(clusters, key=lambda c: (c.earliest_submitted, c.cluster_id)):
+        matched_bucket: Optional[dict[str, Any]] = None
+        for bucket in grouped:
+            if bucket["category_group"] != cl.category_group:
+                continue
+            if bucket["locality_key"] == cl.locality_key:
+                matched_bucket = bucket
+                break
+            if (
+                cl.latitude is not None
+                and cl.longitude is not None
+                and bucket["lat"] is not None
+                and bucket["lng"] is not None
+            ):
+                dist_km = haversine_distance(
+                    cl.latitude,
+                    cl.longitude,
+                    bucket["lat"],
+                    bucket["lng"],
+                )
+                same_site_thresh = min(radius_km, 0.25)
+                has_generic_locality = (
+                    cl.locality_key in _GENERIC_LOCALITY_KEYS
+                    or bucket["locality_key"] in _GENERIC_LOCALITY_KEYS
+                    or cl.locality_key in bucket["locality_key"]
+                    or bucket["locality_key"] in cl.locality_key
+                )
+                if dist_km <= radius_km and (has_generic_locality or dist_km <= same_site_thresh):
+                    matched_bucket = bucket
+                    break
+        if matched_bucket is None:
+            grouped.append(
+                {
+                    "locality_key": cl.locality_key,
+                    "category_group": cl.category_group,
+                    "lat": cl.latitude,
+                    "lng": cl.longitude,
+                    "clusters": [cl],
+                }
+            )
+        else:
+            matched_bucket["clusters"].append(cl)
+            if matched_bucket["lat"] is None and cl.latitude is not None:
+                matched_bucket["lat"] = cl.latitude
+                matched_bucket["lng"] = cl.longitude
+
+    return [
+        (b["locality_key"], b["category_group"], b["clusters"])
+        for b in grouped
+    ]
+
+
+def _derive_confidence_level(
+    *,
+    pattern_type: str,
+    distinct_incidents_count: int,
+    categories_count: int,
+    post_repair_recurrences: int,
+    span_days: int,
+) -> Literal["LOW", "MODERATE", "HIGH"]:
+    if pattern_type == "SINGLE_INCIDENT_CLUSTER":
+        return "LOW"
+    if distinct_incidents_count >= 3 and (
+        categories_count >= 2 or post_repair_recurrences >= 2 or span_days >= 60
+    ):
+        return "HIGH"
+    if distinct_incidents_count >= 2 and post_repair_recurrences >= 1:
+        return "MODERATE"
+    return "LOW"
 
 
 def get_hotspots_analysis(
@@ -575,13 +704,16 @@ def get_hotspots_analysis(
     *,
     include_history: bool = True,
     min_gap_days: int = DEFAULT_MIN_RECURRENCE_GAP_DAYS,
+    min_incidents: int = DEFAULT_MIN_INCIDENTS,
     window_hours: Optional[float] = None,
     radius_km: Optional[float] = None,
+    include_dismissed: bool = False,
 ) -> dict[str, Any]:
-    """Run Steps 1-3: deduplicate bursts first, detect >=14d post-repair hotspots, attach hypotheses."""
+    """Run Steps 1-3: deduplicate bursts first, detect >=min_gap_days post-repair hotspots, attach hypotheses."""
     effective_window = float(window_hours if window_hours is not None else config.TIME_WINDOW_HOURS)
     effective_radius = float(radius_km if radius_km is not None else config.GEO_RADIUS_KM)
     effective_gap_days = max(1, int(min_gap_days))
+    effective_min_incidents = max(2, int(min_incidents))
 
     reports = _collect_reports(db, include_history=include_history)
     incident_clusters = _deduplicate_reports(
@@ -594,15 +726,21 @@ def get_hotspots_analysis(
         row.hotspot_id: row
         for row in db.query(models.HotspotInspection).all()
     }
+    reviews_by_id = {
+        row.hotspot_id: row
+        for row in db.query(models.HotspotReview).all()
+    }
 
-    buckets: dict[tuple[str, str], list[_IncidentCluster]] = defaultdict(list)
-    for cl in incident_clusters:
-        buckets[(cl.locality_key, cl.category_group)].append(cl)
+    buckets = _group_clusters_by_locality_or_radius(
+        incident_clusters,
+        radius_km=effective_radius,
+    )
 
     recurring_hotspots: list[dict[str, Any]] = []
     single_incident_clusters: list[dict[str, Any]] = []
+    dismissed_count = 0
 
-    for (loc_key, cat_group), group_clusters in buckets.items():
+    for loc_key, cat_group, group_clusters in buckets:
         ordered_clusters = sorted(
             group_clusters,
             key=lambda c: (c.earliest_submitted, c.cluster_id),
@@ -618,19 +756,30 @@ def get_hotspots_analysis(
         last_resolved_at: Optional[datetime] = None
         post_repair_recurrences = 0
         gap_days_list: list[int] = []
+        cluster_gap_by_id: dict[str, Optional[int]] = {}
+        consecutive_incident_gaps: list[float] = []
 
-        for cl in ordered_clusters:
+        for idx, cl in enumerate(ordered_clusters):
+            if idx > 0:
+                prev_cl = ordered_clusters[idx - 1]
+                consecutive_incident_gaps.append(
+                    max(0.0, (cl.earliest_submitted - prev_cl.earliest_submitted).total_seconds() / 86400.0)
+                )
+            gap_since_fix: Optional[int] = None
             if last_resolved_at is not None:
                 gap_days = (cl.earliest_submitted - last_resolved_at).total_seconds() / 86400.0
+                if gap_days >= 0:
+                    gap_since_fix = int(round(gap_days))
                 if gap_days >= float(effective_gap_days):
                     post_repair_recurrences += 1
                     gap_days_list.append(int(round(gap_days)))
+            cluster_gap_by_id[cl.cluster_id] = gap_since_fix
             if cl.is_resolved and cl.resolved_at is not None:
                 if last_resolved_at is None or cl.resolved_at > last_resolved_at:
                     last_resolved_at = cl.resolved_at
 
         pattern_type: Optional[str] = None
-        if distinct_count >= 2 and post_repair_recurrences >= 1:
+        if distinct_count >= effective_min_incidents and post_repair_recurrences >= 1:
             pattern_type = "RECURRING_HOTSPOT"
         elif distinct_count == 1 and total_reports >= 2:
             pattern_type = "SINGLE_INCIDENT_CLUSTER"
@@ -644,18 +793,34 @@ def get_hotspots_analysis(
             all_reports[0].locality,
         )
         display_taluka = next((r.taluka for r in all_reports if r.taluka), None)
-        first_geo = next(
-            ((r.latitude, r.longitude) for r in all_reports if r.latitude is not None and r.longitude is not None),
-            (None, None),
-        )
-        lat, lng = _resolve_coordinates(display_locality, first_geo[0], first_geo[1])
+        geo_points = [
+            (r.latitude, r.longitude)
+            for r in all_reports
+            if r.latitude is not None and r.longitude is not None
+        ]
+        if geo_points:
+            avg_lat = sum(pt[0] for pt in geo_points) / len(geo_points)
+            avg_lng = sum(pt[1] for pt in geo_points) / len(geo_points)
+            lat, lng = _resolve_coordinates(display_locality, avg_lat, avg_lng)
+        else:
+            lat, lng = _resolve_coordinates(display_locality, None, None)
 
         categories_involved = sorted({r.category for r in all_reports})
         span_days = max(
             0,
             int(round((all_reports[-1].submitted_at - all_reports[0].submitted_at).total_seconds() / 86400.0)),
         )
-        hotspot_id = _make_hotspot_id(pattern_type, loc_key, cat_group)
+        avg_between = (
+            round(sum(consecutive_incident_gaps) / len(consecutive_incident_gaps), 1)
+            if consecutive_incident_gaps
+            else None
+        )
+        hotspot_id = _make_hotspot_id(
+            pattern_type,
+            loc_key,
+            cat_group,
+            [cl.cluster_id for cl in ordered_clusters],
+        )
 
         comparison_summary = (
             f"{distinct_count} separate incidents ({total_reports} total reports)"
@@ -672,31 +837,63 @@ def get_hotspots_analysis(
             total_reports_count=total_reports,
             post_repair_recurrences=post_repair_recurrences,
         )
+        confidence_level = _derive_confidence_level(
+            pattern_type=pattern_type,
+            distinct_incidents_count=distinct_count,
+            categories_count=len(categories_involved),
+            post_repair_recurrences=post_repair_recurrences,
+            span_days=span_days,
+        )
 
+        review_row = reviews_by_id.get(hotspot_id)
         approval_row = approvals_by_id.get(hotspot_id)
-        review_status = "INSPECTION_APPROVED" if approval_row else "PENDING_OFFICER_REVIEW"
+        review_status: str = "PENDING_OFFICER_REVIEW"
+        if review_row is not None:
+            review_status = review_row.decision
+        elif approval_row is not None:
+            review_status = "INSPECTION_APPROVED"
 
-        cited_cases = [
-            {
-                "grievance_id": r.grievance_id,
-                "grievance_db_id": r.grievance_db_id,
-                "root_incident_id": r.root_incident_code,
-                "category": r.category,
-                "submitted_at": r.submitted_at,
-                "resolved_at": r.resolved_at,
-                "locality": r.locality,
-                "status": r.status,
-                "source_origin": r.source_origin,
-            }
-            for r in all_reports
-        ]
+        if review_status == "DISMISSED_FALSE_POSITIVE":
+            dismissed_count += 1
+            if not include_dismissed:
+                continue
 
+        incident_lookup: dict[str, _IncidentCluster] = {}
+        for cl in ordered_clusters:
+            for r in cl.reports:
+                incident_lookup[r.grievance_id] = cl
+
+        cited_cases = []
+        for r in all_reports:
+            parent_cl = incident_lookup.get(r.grievance_id)
+            cl_id = parent_cl.cluster_id if parent_cl else r.root_incident_code
+            cited_cases.append(
+                {
+                    "grievance_id": r.grievance_id,
+                    "grievance_db_id": r.grievance_db_id,
+                    "incident_id": cl_id,
+                    "root_incident_id": r.root_incident_code or cl_id,
+                    "category": r.category,
+                    "submitted_at": r.submitted_at,
+                    "resolved_at": r.resolved_at,
+                    "gap_since_last_fix_days": (
+                        cluster_gap_by_id.get(cl_id) if cl_id else None
+                    ),
+                    "locality": r.locality,
+                    "status": r.status,
+                    "source_origin": r.source_origin,
+                }
+            )
+
+        serialized_review = _serialize_review(review_row, approval_row)
         item = {
             "hotspot_id": hotspot_id,
             "locality": display_locality,
             "taluka": display_taluka,
             "latitude": lat,
             "longitude": lng,
+            "centroid_lat": lat,
+            "centroid_lng": lng,
             "categories_involved": categories_involved,
             "category_group": cat_group,
             "pattern_type": pattern_type,
@@ -704,15 +901,17 @@ def get_hotspots_analysis(
             "total_reports_count": total_reports,
             "comparison_summary": comparison_summary,
             "recurrence_span_days": span_days,
+            "avg_days_between_incidents": avg_between,
             "post_repair_recurrences": post_repair_recurrences,
             "min_post_repair_gap_days": min(gap_days_list) if gap_days_list else None,
             "max_post_repair_gap_days": max(gap_days_list) if gap_days_list else None,
+            "confidence_level": confidence_level,
             "cited_cases": cited_cases,
             "possible_root_cause": possible_root_cause,
             "uncertainty_note": uncertainty_note,
             "recommended_preventive_inspection": recommended_inspection,
             "review_status": review_status,
-            "inspection_approval": _serialize_approval(approval_row) if approval_row else None,
+            "inspection_approval": serialized_review,
         }
 
         if pattern_type == "RECURRING_HOTSPOT":
@@ -720,12 +919,13 @@ def get_hotspots_analysis(
         else:
             single_incident_clusters.append(item)
 
-    # Sort recurring hotspots by highest post-repair recurrences, then distinct incidents, then live priority
+    # Sort recurring hotspots by distinct incidents DESC, then recurrence_span_days DESC, prioritizing live cases
     recurring_hotspots.sort(
         key=lambda x: (
             -int(any(c["source_origin"] == "live_grievance" for c in x["cited_cases"])),
-            -x["post_repair_recurrences"],
             -x["distinct_incidents_count"],
+            -x["recurrence_span_days"],
+            -x["post_repair_recurrences"],
             -x["total_reports_count"],
             x["locality"],
         )
@@ -744,20 +944,253 @@ def get_hotspots_analysis(
     inspections_approved_count = sum(
         1 for x in [*recurring_hotspots, *single_incident_clusters] if x["review_status"] == "INSPECTION_APPROVED"
     )
+    pending_officer_review_count = sum(
+        1 for x in recurring_hotspots if x["review_status"] == "PENDING_OFFICER_REVIEW"
+    )
 
     return {
         "generated_at": datetime.utcnow(),
+        "methodology_note": (
+            f"Two-stage spatiotemporal guard: duplicate citizen reports within <= {int(effective_window)}h "
+            f"and <= {effective_radius:.1f} km around one active incident are first collapsed into 1 canonical incident "
+            f"(Single Incident Cluster) before checking whether distinct post-repair incidents returned >= {effective_gap_days} days later."
+        ),
         "summary": {
             "recurring_hotspots_count": len(recurring_hotspots),
             "single_incident_clusters_count": len(single_incident_clusters),
+            "recurring_hotspot_count": len(recurring_hotspots),
+            "single_incident_cluster_count": len(single_incident_clusters),
             "total_cited_cases": total_cited_cases,
+            "total_analyzed_cases": len(reports),
             "inspections_approved_count": inspections_approved_count,
+            "pending_officer_review_count": pending_officer_review_count,
+            "dismissed_count": dismissed_count,
             "min_gap_days": effective_gap_days,
+            "min_incidents": effective_min_incidents,
             "cluster_window_hours": effective_window,
             "cluster_radius_km": effective_radius,
         },
         "recurring_hotspots": recurring_hotspots,
         "single_incident_clusters": single_incident_clusters,
+    }
+
+
+def review_hotspot(
+    db: Session,
+    hotspot_id: str,
+    *,
+    decision: str,
+    admin: models.User,
+    officer_note: Optional[str] = None,
+    inspection_plan: Optional[str] = None,
+    include_history: bool = True,
+    min_gap_days: int = DEFAULT_MIN_RECURRENCE_GAP_DAYS,
+    min_incidents: int = DEFAULT_MIN_INCIDENTS,
+    radius_km: float = 1.0,
+) -> dict[str, Any]:
+    """Persist an officer decision (`INSPECTION_APPROVED` | `DISMISSED_FALSE_POSITIVE`) + HUMAN_OFFICER audit log."""
+    analysis = get_hotspots_analysis(
+        db,
+        include_history=include_history,
+        min_gap_days=min_gap_days,
+        min_incidents=min_incidents,
+        radius_km=radius_km,
+        include_dismissed=True,
+    )
+    candidates = [*analysis["recurring_hotspots"], *analysis["single_incident_clusters"]]
+    target = next((item for item in candidates if item["hotspot_id"] == hotspot_id), None)
+    if target is None:
+        raise HotspotNotFoundError(f"Hotspot {hotspot_id} was not found in active analysis")
+
+    existing_review = (
+        db.query(models.HotspotReview)
+        .filter(models.HotspotReview.hotspot_id == hotspot_id)
+        .first()
+    )
+    existing_insp = (
+        db.query(models.HotspotInspection)
+        .filter(models.HotspotInspection.hotspot_id == hotspot_id)
+        .first()
+    )
+    event_type = (
+        "INSPECTION_APPROVED"
+        if decision == "INSPECTION_APPROVED"
+        else "HOTSPOT_DISMISSED"
+    )
+
+    if (
+        existing_review is not None and existing_review.decision == decision
+    ) or (
+        decision == "INSPECTION_APPROVED" and existing_insp is not None and existing_review is None
+    ):
+        serialized = _serialize_review(existing_review, existing_insp)
+        actor_email = (serialized or {}).get("reviewed_by") or admin.email
+        return {
+            "hotspot_id": hotspot_id,
+            "already_approved": True,
+            "decision": decision,
+            "event_type": event_type,
+            "actor": "HUMAN_OFFICER",
+            "message": f"Hotspot decision ({decision}) for {target['locality']} ({hotspot_id}) was already recorded by {actor_email}.",
+            "langfuse_trace_url": (serialized or {}).get("langfuse_trace_url"),
+            "approval": serialized,
+            "hotspot": target,
+        }
+
+    cleaned_notes = " ".join((officer_note or "").split()) or None
+    plan_text = " ".join((inspection_plan or "").split()) or target["recommended_preventive_inspection"]
+    cited_ids = [c["grievance_id"] for c in target["cited_cases"]]
+    live_cases = [c for c in target["cited_cases"] if c.get("grievance_db_id") is not None]
+    primary_case = live_cases[-1] if live_cases else None
+    primary_grievance_id: Optional[int] = primary_case["grievance_db_id"] if primary_case else None
+
+    audit_event_id: Optional[int] = None
+    trace_url: Optional[str] = None
+    with observe_policy(
+        operation="hotspots.officer_review",
+        seed=f"hotspot-{hotspot_id}-{decision.lower()}-{admin.id}",
+        category=", ".join(target["categories_involved"][:2]) or "Civic Infrastructure",
+        tier=target["pattern_type"],
+    ) as telemetry:
+        trace_url = telemetry.get("trace_url")
+
+    if primary_grievance_id is not None:
+        grievance_obj = (
+            db.query(models.Grievance)
+            .options(joinedload(models.Grievance.incident_membership))
+            .filter(models.Grievance.id == primary_grievance_id)
+            .first()
+        )
+        root_inc_id = (
+            grievance_obj.incident_membership.root_incident_id
+            if grievance_obj and grievance_obj.incident_membership
+            else (grievance_obj.root_incident_id if grievance_obj else None)
+        )
+        msg = (
+            f"Preventive inspection approved for {target['locality']} ({hotspot_id}) by {admin.email}: {plan_text}"
+            if decision == "INSPECTION_APPROVED"
+            else f"Hotspot pattern {target['locality']} ({hotspot_id}) dismissed as unrelated by {admin.email}."
+            + (f" Note: {cleaned_notes}" if cleaned_notes else "")
+        )
+        ev = models.GrievanceEvent(
+            grievance_id=primary_grievance_id,
+            root_incident_id=root_inc_id,
+            event_type=event_type,
+            actor="HUMAN_OFFICER",
+            message=msg,
+            event_metadata={
+                "hotspot_id": hotspot_id,
+                "decision": decision,
+                "locality": target["locality"],
+                "pattern_type": target["pattern_type"],
+                "categories_involved": target["categories_involved"],
+                "cited_grievance_ids": cited_ids,
+                "reviewed_by": admin.email,
+                "notes": cleaned_notes,
+                "langfuse_trace_url": trace_url,
+            },
+        )
+        db.add(ev)
+        db.flush()
+        audit_event_id = ev.id
+
+        db.add(
+            models.GrievanceAction(
+                grievance_id=primary_grievance_id,
+                actor="HUMAN_OFFICER",
+                actor_user_id=admin.id,
+                action=event_type,
+                details={
+                    "hotspot_id": hotspot_id,
+                    "decision": decision,
+                    "locality": target["locality"],
+                    "inspection_plan": plan_text if decision == "INSPECTION_APPROVED" else None,
+                    "notes": cleaned_notes,
+                    "reviewed_by": admin.email,
+                    "cited_grievance_ids": cited_ids,
+                    "langfuse_trace_url": trace_url,
+                },
+            )
+        )
+
+    now = datetime.utcnow()
+    if existing_review is None:
+        existing_review = models.HotspotReview(
+            hotspot_id=hotspot_id,
+            decision=decision,
+            officer_note=cleaned_notes,
+            reviewed_by=admin.email,
+            reviewed_at=now,
+            audit_event_id=audit_event_id,
+            primary_grievance_id=primary_grievance_id,
+            langfuse_trace_url=trace_url,
+        )
+        db.add(existing_review)
+    else:
+        existing_review.decision = decision
+        existing_review.officer_note = cleaned_notes
+        existing_review.reviewed_by = admin.email
+        existing_review.reviewed_at = now
+        existing_review.audit_event_id = audit_event_id
+        existing_review.primary_grievance_id = primary_grievance_id
+        existing_review.langfuse_trace_url = trace_url
+
+    if decision == "INSPECTION_APPROVED" and existing_insp is None:
+        existing_insp = models.HotspotInspection(
+            hotspot_id=hotspot_id,
+            locality=target["locality"],
+            category_group=target["category_group"],
+            pattern_type=target["pattern_type"],
+            status="INSPECTION_APPROVED",
+            actor="HUMAN_OFFICER",
+            approved_by_user_id=admin.id,
+            approved_by_email=admin.email,
+            inspection_plan=plan_text,
+            notes=cleaned_notes,
+            cited_grievance_ids=cited_ids,
+            primary_grievance_id=primary_grievance_id,
+            audit_event_id=audit_event_id,
+            approved_at=now,
+        )
+        db.add(existing_insp)
+
+    db.commit()
+    db.refresh(existing_review)
+    if existing_insp is not None:
+        db.refresh(existing_insp)
+
+    refreshed = get_hotspots_analysis(
+        db,
+        include_history=include_history,
+        min_gap_days=min_gap_days,
+        min_incidents=min_incidents,
+        radius_km=radius_km,
+        include_dismissed=True,
+    )
+    updated_item = next(
+        (
+            item
+            for item in [*refreshed["recurring_hotspots"], *refreshed["single_incident_clusters"]]
+            if item["hotspot_id"] == hotspot_id
+        ),
+        target,
+    )
+
+    return {
+        "hotspot_id": hotspot_id,
+        "already_approved": False,
+        "decision": decision,
+        "event_type": event_type,
+        "actor": "HUMAN_OFFICER",
+        "message": (
+            f"Inspection approved and logged as INSPECTION_APPROVED (actor: HUMAN_OFFICER) "
+            f"for {updated_item['locality']} ({hotspot_id})."
+            if decision == "INSPECTION_APPROVED"
+            else f"Pattern marked DISMISSED_FALSE_POSITIVE and logged as HOTSPOT_DISMISSED (actor: HUMAN_OFFICER) for {updated_item['locality']}."
+        ),
+        "langfuse_trace_url": trace_url,
+        "approval": _serialize_review(existing_review, existing_insp),
+        "hotspot": updated_item,
     }
 
 
@@ -772,149 +1205,36 @@ def schedule_hotspot_inspection(
     min_gap_days: int = DEFAULT_MIN_RECURRENCE_GAP_DAYS,
 ) -> dict[str, Any]:
     """Approve an AI-proposed preventive inspection and record an immutable HUMAN_OFFICER audit event."""
-    analysis = get_hotspots_analysis(
+    return review_hotspot(
         db,
+        hotspot_id,
+        decision="INSPECTION_APPROVED",
+        admin=admin,
+        officer_note=notes,
+        inspection_plan=inspection_plan,
         include_history=include_history,
         min_gap_days=min_gap_days,
     )
-    candidates = [*analysis["recurring_hotspots"], *analysis["single_incident_clusters"]]
-    target = next((item for item in candidates if item["hotspot_id"] == hotspot_id), None)
-    if target is None:
-        raise HotspotNotFoundError(f"Hotspot {hotspot_id} was not found in active analysis")
-
-    existing = (
-        db.query(models.HotspotInspection)
-        .filter(models.HotspotInspection.hotspot_id == hotspot_id)
-        .first()
-    )
-    if existing is not None:
-        return {
-            "hotspot_id": hotspot_id,
-            "already_approved": True,
-            "event_type": "INSPECTION_APPROVED",
-            "actor": existing.actor,
-            "message": f"Preventive inspection for {target['locality']} ({hotspot_id}) was already approved by {existing.approved_by_email}.",
-            "approval": _serialize_approval(existing),
-            "hotspot": target,
-        }
-
-    cleaned_notes = " ".join((notes or "").split()) or None
-    plan_text = " ".join((inspection_plan or "").split()) or target["recommended_preventive_inspection"]
-    cited_ids = [c["grievance_id"] for c in target["cited_cases"]]
-
-    live_cases = [c for c in target["cited_cases"] if c.get("grievance_db_id") is not None]
-    primary_case = live_cases[-1] if live_cases else None
-    primary_grievance_id: Optional[int] = primary_case["grievance_db_id"] if primary_case else None
-
-    audit_event_id: Optional[int] = None
-    if primary_grievance_id is not None:
-        grievance_obj = (
-            db.query(models.Grievance)
-            .options(joinedload(models.Grievance.incident_membership))
-            .filter(models.Grievance.id == primary_grievance_id)
-            .first()
-        )
-        root_inc_id = (
-            grievance_obj.incident_membership.root_incident_id
-            if grievance_obj and grievance_obj.incident_membership
-            else (grievance_obj.root_incident_id if grievance_obj else None)
-        )
-        ev = models.GrievanceEvent(
-            grievance_id=primary_grievance_id,
-            root_incident_id=root_inc_id,
-            event_type="INSPECTION_APPROVED",
-            actor="HUMAN_OFFICER",
-            message=(
-                f"Preventive inspection approved for {target['locality']} ({hotspot_id}) by {admin.email}: "
-                f"{plan_text}"
-            ),
-            event_metadata={
-                "hotspot_id": hotspot_id,
-                "locality": target["locality"],
-                "pattern_type": target["pattern_type"],
-                "categories_involved": target["categories_involved"],
-                "cited_grievance_ids": cited_ids,
-                "approved_by_email": admin.email,
-                "approved_by_user_id": admin.id,
-                "notes": cleaned_notes,
-            },
-        )
-        db.add(ev)
-        db.flush()
-        audit_event_id = ev.id
-
-        db.add(
-            models.GrievanceAction(
-                grievance_id=primary_grievance_id,
-                actor="HUMAN_OFFICER",
-                actor_user_id=admin.id,
-                action="INSPECTION_APPROVED",
-                details={
-                    "hotspot_id": hotspot_id,
-                    "locality": target["locality"],
-                    "inspection_plan": plan_text,
-                    "notes": cleaned_notes,
-                    "approved_by_email": admin.email,
-                    "cited_grievance_ids": cited_ids,
-                },
-            )
-        )
-
-    now = datetime.utcnow()
-    inspection_row = models.HotspotInspection(
-        hotspot_id=hotspot_id,
-        locality=target["locality"],
-        category_group=target["category_group"],
-        pattern_type=target["pattern_type"],
-        status="INSPECTION_APPROVED",
-        actor="HUMAN_OFFICER",
-        approved_by_user_id=admin.id,
-        approved_by_email=admin.email,
-        inspection_plan=plan_text,
-        notes=cleaned_notes,
-        cited_grievance_ids=cited_ids,
-        primary_grievance_id=primary_grievance_id,
-        audit_event_id=audit_event_id,
-        approved_at=now,
-    )
-    db.add(inspection_row)
-    db.commit()
-    db.refresh(inspection_row)
-
-    refreshed = get_hotspots_analysis(
-        db,
-        include_history=include_history,
-        min_gap_days=min_gap_days,
-    )
-    updated_item = next(
-        (
-            item
-            for item in [*refreshed["recurring_hotspots"], *refreshed["single_incident_clusters"]]
-            if item["hotspot_id"] == hotspot_id
-        ),
-        target,
-    )
-
-    return {
-        "hotspot_id": hotspot_id,
-        "already_approved": False,
-        "event_type": "INSPECTION_APPROVED",
-        "actor": "HUMAN_OFFICER",
-        "message": (
-            f"Inspection approved and logged as INSPECTION_APPROVED (actor: HUMAN_OFFICER) "
-            f"for {updated_item['locality']} ({hotspot_id})."
-        ),
-        "approval": _serialize_approval(inspection_row),
-        "hotspot": updated_item,
-    }
 
 
 def seed_hotspot_demo_pair(
     db: Session,
     *,
     actor_user: Optional[models.User] = None,
+    client_request_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Idempotently seed Pattern A (single active leak burst) and Pattern B (3 separated resolved incidents)."""
+    cleaned_req_id = (client_request_id or "").strip()
+    if cleaned_req_id:
+        with _SEED_REQUEST_LOCK:
+            if cleaned_req_id in _SEEN_DEMO_REQUEST_IDS:
+                return {
+                    "seeded_pattern_a": False,
+                    "seeded_pattern_b": False,
+                    "created_grievance_ids": [],
+                    "message": "Demo comparison pair already processed for this client_request_id.",
+                    "analysis": get_hotspots_analysis(db, include_history=True),
+                }
     seed_default_authorities(db)
     now = datetime.utcnow()
     created_ids: list[str] = []
@@ -1163,6 +1483,10 @@ def seed_hotspot_demo_pair(
 
     if seeded_a or seeded_b:
         db.commit()
+
+    if cleaned_req_id:
+        with _SEED_REQUEST_LOCK:
+            _SEEN_DEMO_REQUEST_IDS.add(cleaned_req_id)
 
     refreshed = get_hotspots_analysis(db, include_history=True)
     return {

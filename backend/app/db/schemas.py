@@ -1,7 +1,65 @@
 from datetime import datetime
+import json
+from pathlib import Path
+import re
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CUSTOM_FIELD_KEY_RE = re.compile(r"^[A-Za-z0-9_.\- ]{1,64}$")
+_FORBIDDEN_CUSTOM_KEYS = {"__proto__", "constructor", "prototype"}
+
+
+def _clean_text(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = _CONTROL_CHAR_RE.sub("", value).strip()
+    return cleaned or None
+
+
+def _sanitize_custom_fields_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("custom_fields must be a JSON object")
+    if len(value) > 25:
+        raise ValueError("custom_fields supports at most 25 entries")
+
+    sanitized: dict[str, Any] = {}
+    for raw_key, raw_val in value.items():
+        key = _CONTROL_CHAR_RE.sub("", str(raw_key)).strip()
+        if not key or not _CUSTOM_FIELD_KEY_RE.fullmatch(key):
+            raise ValueError("custom_fields contains an invalid field key")
+        if key.lower() in _FORBIDDEN_CUSTOM_KEYS:
+            raise ValueError("Forbidden field key in custom_fields")
+
+        if isinstance(raw_val, dict):
+            raise ValueError(f"Nested objects are not allowed inside custom_fields['{key}']")
+        if isinstance(raw_val, list):
+            if len(raw_val) > 20:
+                raise ValueError(f"custom_fields['{key}'] list exceeds 20 items")
+            cleaned_list = []
+            for item in raw_val:
+                if isinstance(item, (dict, list)):
+                    raise ValueError(f"Nested containers are not allowed in custom_fields['{key}']")
+                cleaned_list.append(
+                    _CONTROL_CHAR_RE.sub("", item)[:500] if isinstance(item, str) else item
+                )
+            sanitized[key] = cleaned_list
+        elif isinstance(raw_val, str):
+            cleaned_str = _CONTROL_CHAR_RE.sub("", raw_val)
+            if len(cleaned_str) > 500:
+                raise ValueError(f"custom_fields['{key}'] exceeds 500 characters")
+            sanitized[key] = cleaned_str
+        elif raw_val is None or isinstance(raw_val, (bool, int, float)):
+            sanitized[key] = raw_val
+        else:
+            raise ValueError(f"Unsupported value type for custom_fields['{key}']")
+
+    encoded_size = len(json.dumps(sanitized, ensure_ascii=False).encode("utf-8"))
+    if encoded_size > 8192:
+        raise ValueError("custom_fields payload exceeds maximum 8 KB size limit")
+    return sanitized
 
 
 class GrievanceCreate(BaseModel):
@@ -19,11 +77,42 @@ class GrievanceCreate(BaseModel):
     category_id: Optional[str] = Field(default=None, max_length=32)
     taluka: Optional[str] = Field(default=None, max_length=120)
     custom_fields: dict[str, Any] = Field(default_factory=dict)
+    before_photo_base64: Optional[str] = Field(default=None, max_length=7_500_000)
+    before_photo_filename: Optional[str] = Field(default=None, max_length=220)
+    before_photo_mime: Optional[str] = Field(default=None, max_length=64)
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
+    turnstile_token: Optional[str] = Field(default=None, max_length=4096)
+
+    @field_validator("client_request_id")
+    @classmethod
+    def trim_client_request_id(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = _clean_text(value)
+        return cleaned[:80] if cleaned else None
+
+    @field_validator("ward", "landmark", "pin_code", "region", "taluka", "category_id")
+    @classmethod
+    def clean_short_fields(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_text(value)
+
+    @field_validator("before_photo_filename")
+    @classmethod
+    def sanitize_filename(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = _clean_text(value)
+        if not cleaned:
+            return None
+        safe_name = Path(cleaned.replace("\\", "/")).name
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", safe_name).strip(" .")
+        return (safe_name or "upload.bin")[:180]
+
+    @field_validator("custom_fields")
+    @classmethod
+    def validate_custom_fields(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _sanitize_custom_fields_dict(value)
 
     @field_validator("description")
     @classmethod
     def require_nonblank_description(cls, value: str) -> str:
-        cleaned = value.strip()
+        cleaned = _CONTROL_CHAR_RE.sub("", value).strip()
         if not cleaned:
             raise ValueError("Description cannot be blank")
         return cleaned
@@ -31,10 +120,7 @@ class GrievanceCreate(BaseModel):
     @field_validator("normalized_description")
     @classmethod
     def trim_normalized_description(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
+        return _clean_text(value)
 
 
 class IntakeTurn(BaseModel):
@@ -185,6 +271,19 @@ class GrievanceResponse(BaseModel):
     current_sla_deadline: Optional[datetime] = None
     human_intervention_required: bool = False
     reopen_count: int = 0
+    client_request_id: Optional[str] = None
+    already_received: bool = False
+    citizen_reply_status: str = "NONE"
+    awaiting_reply_since: Optional[datetime] = None
+    reminder_count: int = 0
+    before_photo_url: Optional[str] = None
+    before_photo_filename: Optional[str] = None
+    before_photo_sha256: Optional[str] = None
+    before_photo_phash: Optional[str] = None
+    before_photo_lat: Optional[float] = None
+    before_photo_lng: Optional[float] = None
+    before_photo_timestamp: Optional[datetime] = None
+    tasks: list[dict[str, Any]] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -349,7 +448,13 @@ class MasterPolicyRowCreate(BaseModel):
 
 
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH", "BREACHED"]
-EscalationAlertType = Literal["SLA_PRE_BREACH", "PREDICTED_OVERRUN", "CHRONIC_RECURRENCE"]
+EscalationAlertType = Literal[
+    "SLA_PRE_BREACH",
+    "PREDICTED_OVERRUN",
+    "CHRONIC_RECURRENCE",
+    "SENIOR_DEADLINE_MISSED",
+    "SENIOR_SLA_MISSED",
+]
 EscalationSeverity = Literal["CRITICAL", "HIGH", "MEDIUM"]
 
 
@@ -677,6 +782,14 @@ class LivePolicyApplyResponse(BaseModel):
 class SupplementFieldsRequest(BaseModel):
     custom_fields: dict[str, Any] = Field(min_length=1)
 
+    @field_validator("custom_fields")
+    @classmethod
+    def validate_supplement_custom_fields(cls, value: dict[str, Any]) -> dict[str, Any]:
+        cleaned = _sanitize_custom_fields_dict(value)
+        if not cleaned:
+            raise ValueError("custom_fields cannot be empty")
+        return cleaned
+
 
 VerificationVerdict = Literal["PLAUSIBLE_FOR_REVIEW", "NEEDS_MORE_EVIDENCE", "SUSPICIOUS_HOLD"]
 HumanVerificationDecision = Literal["PENDING", "APPROVED", "REJECTED_REQUEST_REUPLOAD"]
@@ -706,6 +819,7 @@ class RepairVerificationResponse(BaseModel):
     scene_consistent: Optional[bool] = None
     human_decision: HumanVerificationDecision = "PENDING"
     advisory_only: bool = True
+    advisory_note: str = "Advisory Only — AI assessment alone cannot prove a repair happened"
     reviewer_note: Optional[str] = None
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[datetime] = None
@@ -904,16 +1018,24 @@ class TaskTransferResponse(BaseModel):
 
 
 HotspotPatternType = Literal["RECURRING_HOTSPOT", "SINGLE_INCIDENT_CLUSTER"]
-HotspotReviewStatus = Literal["PENDING_OFFICER_REVIEW", "INSPECTION_APPROVED"]
+HotspotReviewStatus = Literal[
+    "PENDING_OFFICER_REVIEW",
+    "INSPECTION_APPROVED",
+    "DISMISSED_FALSE_POSITIVE",
+]
+HotspotReviewDecision = Literal["INSPECTION_APPROVED", "DISMISSED_FALSE_POSITIVE"]
+HotspotConfidenceLevel = Literal["LOW", "MODERATE", "HIGH"]
 
 
 class CitedHotspotCaseResponse(BaseModel):
     grievance_id: str
     grievance_db_id: Optional[int] = None
+    incident_id: Optional[str] = None
     root_incident_id: Optional[str] = None
     category: str
     submitted_at: datetime
     resolved_at: Optional[datetime] = None
+    gap_since_last_fix_days: Optional[int] = None
     locality: str
     status: str
     source_origin: Literal["live_grievance", "mock_history"] = "live_grievance"
@@ -921,14 +1043,19 @@ class CitedHotspotCaseResponse(BaseModel):
 
 class HotspotInspectionApprovalResponse(BaseModel):
     hotspot_id: str
-    status: Literal["INSPECTION_APPROVED"] = "INSPECTION_APPROVED"
+    status: HotspotReviewDecision = "INSPECTION_APPROVED"
+    decision: HotspotReviewDecision = "INSPECTION_APPROVED"
     actor: str = "HUMAN_OFFICER"
     approved_by_email: str
+    reviewed_by: str
     inspection_plan: str
     notes: Optional[str] = None
+    officer_note: Optional[str] = None
     audit_event_id: Optional[int] = None
     primary_grievance_id: Optional[int] = None
+    langfuse_trace_url: Optional[str] = None
     approved_at: datetime
+    reviewed_at: datetime
 
 
 class HotspotAnalysisItemResponse(BaseModel):
@@ -937,6 +1064,8 @@ class HotspotAnalysisItemResponse(BaseModel):
     taluka: Optional[str] = None
     latitude: float
     longitude: float
+    centroid_lat: float
+    centroid_lng: float
     categories_involved: list[str] = Field(default_factory=list)
     category_group: str
     pattern_type: HotspotPatternType
@@ -944,9 +1073,11 @@ class HotspotAnalysisItemResponse(BaseModel):
     total_reports_count: int
     comparison_summary: str
     recurrence_span_days: int
+    avg_days_between_incidents: Optional[float] = None
     post_repair_recurrences: int
     min_post_repair_gap_days: Optional[int] = None
     max_post_repair_gap_days: Optional[int] = None
+    confidence_level: HotspotConfidenceLevel = "LOW"
     cited_cases: list[CitedHotspotCaseResponse] = Field(default_factory=list)
     possible_root_cause: str
     uncertainty_note: str
@@ -958,15 +1089,22 @@ class HotspotAnalysisItemResponse(BaseModel):
 class HotspotAnalysisSummaryResponse(BaseModel):
     recurring_hotspots_count: int
     single_incident_clusters_count: int
+    recurring_hotspot_count: int
+    single_incident_cluster_count: int
     total_cited_cases: int
+    total_analyzed_cases: int
     inspections_approved_count: int
+    pending_officer_review_count: int
+    dismissed_count: int = 0
     min_gap_days: int = 14
+    min_incidents: int = 2
     cluster_window_hours: float = 72.0
     cluster_radius_km: float = 1.0
 
 
 class HotspotAnalysisResponse(BaseModel):
     generated_at: datetime
+    methodology_note: str
     summary: HotspotAnalysisSummaryResponse
     recurring_hotspots: list[HotspotAnalysisItemResponse] = Field(default_factory=list)
     single_incident_clusters: list[HotspotAnalysisItemResponse] = Field(default_factory=list)
@@ -977,14 +1115,26 @@ class ScheduleInspectionRequest(BaseModel):
     inspection_plan: Optional[str] = Field(default=None, max_length=1200)
 
 
+class HotspotReviewRequest(BaseModel):
+    decision: HotspotReviewDecision
+    officer_note: Optional[str] = Field(default=None, max_length=1200)
+    inspection_plan: Optional[str] = Field(default=None, max_length=1200)
+
+
 class ScheduleInspectionResponse(BaseModel):
     hotspot_id: str
     already_approved: bool = False
-    event_type: Literal["INSPECTION_APPROVED"] = "INSPECTION_APPROVED"
+    decision: HotspotReviewDecision = "INSPECTION_APPROVED"
+    event_type: Literal["INSPECTION_APPROVED", "HOTSPOT_DISMISSED"] = "INSPECTION_APPROVED"
     actor: str = "HUMAN_OFFICER"
     message: str
+    langfuse_trace_url: Optional[str] = None
     approval: HotspotInspectionApprovalResponse
     hotspot: HotspotAnalysisItemResponse
+
+
+class SeedHotspotDemoRequest(BaseModel):
+    client_request_id: Optional[str] = Field(default=None, max_length=120)
 
 
 class SeedHotspotDemoResponse(BaseModel):
@@ -996,7 +1146,64 @@ class SeedHotspotDemoResponse(BaseModel):
 
 
 EscalationOwnerRole = Literal["DUTY_OFFICER", "SUPERVISOR", "SENIOR_OFFICER"]
-EscalationTriggerType = Literal["CITIZEN_DISPUTE", "SLA_MISSED", "SENIOR_SLA_MISSED"]
+EscalationTriggerType = Literal[
+    "CITIZEN_DISPUTE",
+    "MISSED_DEADLINE",
+    "SENIOR_DEADLINE_MISSED",
+    "SLA_MISSED",
+    "SENIOR_SLA_MISSED",
+]
+CitizenReplyStatusLiteral = Literal[
+    "NONE",
+    "AWAITING_REPLY",
+    "REMINDER_SENT",
+    "REPLIED",
+    "NEEDS_HUMAN_ATTENTION",
+]
+
+
+class MarkAwaitingReplyRequest(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=1000)
+    awaiting_since: Optional[datetime] = None
+
+
+class MarkAwaitingReplyResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    status: str
+    citizen_reply_status: CitizenReplyStatusLiteral
+    awaiting_reply_since: datetime
+    reminder_count: int
+    message: str
+
+
+class CitizenReplyRequest(BaseModel):
+    message: str = Field(min_length=2, max_length=1500)
+
+
+class SilentFollowupItemResponse(BaseModel):
+    grievance_db_id: int
+    grievance_id: str
+    priority: Optional[str] = None
+    status: str
+    previous_reply_status: str
+    citizen_reply_status: CitizenReplyStatusLiteral
+    reminder_count: int
+    reminder_logged: bool = False
+    needs_human_attention: bool = False
+    message: str
+
+
+class CheckSilentFollowupsResponse(BaseModel):
+    checked_at: datetime
+    simulate_timeout: bool = False
+    scanned_count: int = 0
+    reminders_sent_count: int = 0
+    needs_attention_count: int = 0
+    auto_closed_count: int = 0
+    note: str
+    items: list[SilentFollowupItemResponse] = Field(default_factory=list)
+    langfuse_trace_url: Optional[str] = None
 
 
 class EscalationHistoryItemResponse(BaseModel):
@@ -1013,6 +1220,7 @@ class EscalationHistoryItemResponse(BaseModel):
     new_deadline: Optional[datetime] = None
     reason: str
     notification_status: str = "SENT_LOGGED"
+    notification_logged: bool = True
     triggered_at: datetime
 
 
@@ -1139,6 +1347,8 @@ class UnifiedCaseTimelineResponse(BaseModel):
     resolution_note: Optional[str] = None
     solution: Optional[str] = None
     action_plan: Optional[str] = None
+    before_photo_url: Optional[str] = None
+    before_photo_filename: Optional[str] = None
     checklist: list[dict[str, Any]] = Field(default_factory=list)
     escalation_history: list[EscalationHistoryItemResponse] = Field(default_factory=list)
     notifications: list[EscalationNotificationItemResponse] = Field(default_factory=list)

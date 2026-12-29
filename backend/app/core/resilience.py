@@ -25,6 +25,8 @@ from app import config
 T = TypeVar("T")
 
 _RATE_LIMITERS: WeakSet["SlidingWindowRateLimiter"] = WeakSet()
+_NAMED_RATE_LIMITERS: dict[tuple[str, int, int], "SlidingWindowRateLimiter"] = {}
+_NAMED_RATE_LOCK = threading.Lock()
 _CIRCUIT_BREAKERS: WeakSet["CircuitBreaker"] = WeakSet()
 
 
@@ -114,7 +116,7 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Calla
         if not allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded for {scope}. Retry after {retry_after}s.",
+                detail=f"Too many requests — please try again later. (Retry after {retry_after}s)",
                 headers={
                     "Retry-After": str(retry_after),
                     "X-RateLimit-Limit": str(scaled_limit),
@@ -123,6 +125,38 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60) -> Calla
             )
 
     return _dependency
+
+
+def enforce_rate_limit_key(
+    scope: str,
+    key: str,
+    max_requests: int,
+    window_seconds: int = 60,
+) -> None:
+    """Enforce a sliding-window rate limit keyed by an arbitrary composite identifier (e.g., IP+email)."""
+    if not config.RATE_LIMIT_ENABLED:
+        return
+    bucket_spec = (scope, max_requests, window_seconds)
+    with _NAMED_RATE_LOCK:
+        limiter = _NAMED_RATE_LIMITERS.get(bucket_spec)
+        if limiter is None:
+            limiter = SlidingWindowRateLimiter(max_requests=max_requests, window_seconds=window_seconds)
+            _NAMED_RATE_LIMITERS[bucket_spec] = limiter
+    scaled_limit = max(1, math.ceil(max_requests * config.RATE_LIMIT_SCALE))
+    allowed, _remaining, retry_after = limiter.check(
+        f"{scope}:{key}",
+        max_requests_override=scaled_limit,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many requests — please try again later. (Retry after {retry_after}s)",
+            headers={
+                "Retry-After": str(retry_after),
+                "X-RateLimit-Limit": str(scaled_limit),
+                "X-RateLimit-Remaining": "0",
+            },
+        )
 
 
 @dataclass

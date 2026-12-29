@@ -6,12 +6,14 @@ import {
   ArrowRight,
   CheckCircle,
   Clock,
+  MagnifyingGlass,
   MapPin,
   NotePencil,
   Robot,
   ShieldWarning,
   Warning,
 } from "@phosphor-icons/react";
+import { useDebounce } from "@/hooks/use-debounce";
 
 import Navbar from "@/components/Navbar";
 import GovFooter from "@/components/GovFooter";
@@ -23,15 +25,21 @@ import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
+import ChangePasswordCard from "@/components/ChangePasswordCard";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import {
   disputeGrievanceApi,
   fetchMyGrievances,
   replaceCachedGrievance,
+  submitCitizenReplyApi,
   supplementMissingGrievanceFields,
 } from "@/lib/grievance-api";
 import {
+  formatCaseAgePlain,
+  formatCivicDate,
+  formatPlainStatusLabel,
+  parseUtcTimestamp,
   useGrievancesStore,
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
@@ -46,7 +54,7 @@ const isPendingTicket = (g: SimulatedGrievance) => !isResolvedTicket(g.status);
 const STATUS_TABS: { key: StatusTab; label: string }[] = [
   { key: "PENDING", label: "Pending & Active" },
   { key: "ALL", label: "All Grievances" },
-  { key: "ESCALATED", label: "Escalated (Rank 1)" },
+  { key: "ESCALATED", label: "Escalated Cases" },
   { key: "RESOLVED", label: "Resolved" },
 ];
 
@@ -62,6 +70,9 @@ export default function CitizenDashboardWorkspace() {
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeNotice, setDisputeNotice] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [citizenReplyText, setCitizenReplyText] = useState("");
+  const [citizenReplyBusy, setCitizenReplyBusy] = useState(false);
+  const [citizenReplyNotice, setCitizenReplyNotice] = useState("");
   const [supplementDrafts, setSupplementDrafts] = useState<Record<string, string>>({});
   const [supplementSubmitting, setSupplementSubmitting] = useState(false);
   const [supplementFeedback, setSupplementFeedback] = useState<{
@@ -70,13 +81,49 @@ export default function CitizenDashboardWorkspace() {
     text: string;
   } | null>(null);
   const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
-  const pageSize = 10;
+  const [clockNowMs, setClockNowMs] = useState<number>(0);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const debouncedSearch = useDebounce(searchQuery, 300);
+  const [loadingList, setLoadingList] = useState<boolean>(false);
+  const pageSize = 20;
 
   useEffect(() => {
-    if (!sessionToken || sessionRole !== "user") return;
-    fetchMyGrievances().catch((requestError) => {
-      setDashboardError(extractApiError(requestError, "Could not load your grievances from the server."));
+    const initTimer = window.setTimeout(() => setClockNowMs(Date.now()), 0);
+    const intervalTimer = window.setInterval(() => setClockNowMs(Date.now()), 60_000);
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(intervalTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sessionToken || sessionRole !== "user") {
+      return;
+    }
+    const controller = new AbortController();
+    Promise.resolve().then(() => {
+      if (!controller.signal.aborted) {
+        setLoadingList(true);
+      }
     });
+    fetchMyGrievances(25, 0, { signal: controller.signal })
+      .catch((requestError) => {
+        if (
+          (requestError as { name?: string })?.name === "AbortError" ||
+          (requestError as { code?: string })?.code === "ERR_CANCELED"
+        ) {
+          return;
+        }
+        setDashboardError(extractApiError(requestError, "Could not load your grievances from the server."));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingList(false);
+        }
+      });
+    return () => {
+      controller.abort();
+    };
   }, [sessionToken, sessionRole]);
 
   const counts = useMemo(
@@ -89,7 +136,8 @@ export default function CitizenDashboardWorkspace() {
           g.status === "HUMAN_REVIEW" ||
           g.status === "HUMAN_VERIFICATION_REQUIRED" ||
           g.status === "REOPENED_ESCALATED" ||
-          g.status === "HUMAN_INTERVENTION_REQUIRED"
+          g.status === "HUMAN_INTERVENTION_REQUIRED" ||
+          g.status === "NEEDS_SENIOR_INTERVENTION"
       ).length,
       automated: grievances.filter(
         (g) =>
@@ -106,25 +154,36 @@ export default function CitizenDashboardWorkspace() {
   );
 
   const filteredGrievances = useMemo(() => {
-    if (statusTab === "PENDING") return grievances.filter(isPendingTicket);
-    if (statusTab === "ESCALATED") {
-      return grievances.filter(
-        (g) =>
-          g.status === "Escalated to Rank #1" ||
-          g.status === "Transferred" ||
-          g.status === "HUMAN_REVIEW" ||
-          g.status === "HUMAN_VERIFICATION_REQUIRED" ||
-          g.status === "REOPENED_ESCALATED" ||
-          g.status === "HUMAN_INTERVENTION_REQUIRED"
-      );
-    }
-    if (statusTab === "RESOLVED") {
-      return grievances.filter(
-        (g) => g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED"
-      );
-    }
-    return grievances;
-  }, [grievances, statusTab]);
+    const statusFiltered =
+      statusTab === "PENDING"
+        ? grievances.filter(isPendingTicket)
+        : statusTab === "ESCALATED"
+        ? grievances.filter(
+            (g) =>
+              g.status === "Escalated to Rank #1" ||
+              g.status === "Transferred" ||
+              g.status === "HUMAN_REVIEW" ||
+              g.status === "HUMAN_VERIFICATION_REQUIRED" ||
+              g.status === "REOPENED_ESCALATED" ||
+              g.status === "HUMAN_INTERVENTION_REQUIRED" ||
+              g.status === "NEEDS_SENIOR_INTERVENTION"
+          )
+        : statusTab === "RESOLVED"
+        ? grievances.filter(
+            (g) => g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED"
+          )
+        : grievances;
+
+    const q = debouncedSearch.trim().toLowerCase();
+    if (!q) return statusFiltered;
+    return statusFiltered.filter(
+      (g) =>
+        g.id.toLowerCase().includes(q) ||
+        g.title.toLowerCase().includes(q) ||
+        g.category.toLowerCase().includes(q) ||
+        (g.ward || "").toLowerCase().includes(q)
+    );
+  }, [grievances, statusTab, debouncedSearch]);
 
   const pageCount = Math.max(1, Math.ceil(filteredGrievances.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
@@ -147,16 +206,20 @@ export default function CitizenDashboardWorkspace() {
         id: g.id,
         title: `${g.id} · ${g.title}`,
         description: `${g.ward} • ${g.assignedAuthorityName}`,
-        meta: g.status,
+        meta: formatPlainStatusLabel(g.status),
       })),
     [pagedGrievances]
   );
 
   const getBadgeStyle = (g: SimulatedGrievance) => {
-    if (g.status === "Resolved" || g.status === "RESOLVED") {
+    if (g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED") {
       return "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]";
     }
-    if (g.status === "HUMAN_INTERVENTION_REQUIRED" || g.humanInterventionRequired) {
+    if (
+      g.status === "NEEDS_SENIOR_INTERVENTION" ||
+      g.status === "HUMAN_INTERVENTION_REQUIRED" ||
+      g.humanInterventionRequired
+    ) {
       return "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]";
     }
     if (g.status === "REOPENED_ESCALATED") {
@@ -203,13 +266,41 @@ export default function CitizenDashboardWorkspace() {
       });
       await fetchMyGrievances().catch(() => null);
       setDisputeReason("");
-      setDisputeNotice(result.message);
+      setDisputeNotice(
+        "Reopened under the same reference number — your earlier evidence and history are preserved."
+      );
       setStatusTab("ALL");
       setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
-      setDashboardError(extractApiError(requestError, "Could not dispute this grievance. Please try again."));
+      setDashboardError(extractApiError(requestError, "Could not reopen this complaint. Please try again."));
     } finally {
       setReopeningId(null);
+    }
+  };
+
+  const handleCitizenReply = async (grievance: SimulatedGrievance) => {
+    const trimmed = citizenReplyText.trim();
+    if (trimmed.length < 2 || citizenReplyBusy) {
+      setDashboardError("Please write a short reply before sending.");
+      return;
+    }
+    setDashboardError("");
+    setCitizenReplyNotice("");
+    setCitizenReplyBusy(true);
+    try {
+      const res = await submitCitizenReplyApi(grievance.numericId, trimmed);
+      replaceCachedGrievance({
+        ...grievance,
+        citizenReplyStatus: res.citizenReplyStatus,
+      });
+      setCitizenReplyText("");
+      setCitizenReplyNotice(res.message);
+      await fetchMyGrievances().catch(() => null);
+      setTimelineRefreshSignal((n) => n + 1);
+    } catch (requestError) {
+      setDashboardError(extractApiError(requestError, "Could not send your reply right now."));
+    } finally {
+      setCitizenReplyBusy(false);
     }
   };
 
@@ -340,30 +431,56 @@ export default function CitizenDashboardWorkspace() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#D1CCC0] bg-white p-1">
-                {STATUS_TABS.map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => {
-                      setStatusTab(tab.key);
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative w-full sm:w-60">
+                  <MagnifyingGlass
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#4B5563]"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Search your grievances"
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
                       setPage(0);
                     }}
-                    className={`px-3.5 py-2 rounded-lg button-sm transition-colors cursor-pointer ${
-                      statusTab === tab.key
-                        ? "bg-[#0B2545] text-white"
-                        : "text-[#4B5563] hover:bg-[#EFECE6] hover:text-[#0B2545]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+                    placeholder="Search ID, category, ward…"
+                    className="w-full h-10 pl-9 pr-3 rounded-lg border border-[#D1CCC0] bg-white text-xs text-[#0B2545] placeholder:text-[#6B7280] focus:border-[#133B6B] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#D1CCC0] bg-white p-1">
+                  {STATUS_TABS.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => {
+                        setStatusTab(tab.key);
+                        setPage(0);
+                      }}
+                      className={`px-3.5 py-2 rounded-lg button-sm transition-colors cursor-pointer ${
+                        statusTab === tab.key
+                          ? "bg-[#0B2545] text-white"
+                          : "text-[#4B5563] hover:bg-[#EFECE6] hover:text-[#0B2545]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-7">
-                {listItems.length > 0 ? (
+                {loadingList && grievances.length === 0 ? (
+                  <div className="space-y-3" aria-label="Loading grievances">
+                    {[0, 1, 2].map((idx) => (
+                      <div key={idx} className="h-28 animate-pulse rounded-xl border border-[#E2DED5] bg-white" />
+                    ))}
+                  </div>
+                ) : listItems.length > 0 ? (
                   <AnimatedList
                     items={listItems}
                     theme="light"
@@ -395,11 +512,11 @@ export default function CitizenDashboardWorkspace() {
                               <span className="text-[#133B6B]">{g.category}</span>
                             </div>
                             <span
-                              className={`font-mono caption-3 px-2.5 py-0.5 rounded-md border ${getBadgeStyle(
+                              className={`caption-3 px-2.5 py-0.5 rounded-md border font-semibold ${getBadgeStyle(
                                 g
                               )}`}
                             >
-                              {g.status}
+                              {formatPlainStatusLabel(g.status)}
                             </span>
                           </div>
 
@@ -432,15 +549,31 @@ export default function CitizenDashboardWorkspace() {
                 ) : (
                   <div className="rounded-xl border border-[#E2DED5] bg-white p-8 text-center space-y-3">
                     <p className="body-3 text-[#4B5563]">
-                      No grievances match this status filter.
+                      {searchQuery.trim()
+                        ? "No grievances match your search filter."
+                        : "No grievances match this status filter."}
                     </p>
-                    <Link
-                      href="/user/complaint"
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B2545] text-white button-sm"
-                    >
-                      <NotePencil size={15} weight="regular" />
-                      <span>File a New Complaint</span>
-                    </Link>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {searchQuery.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery("");
+                            setPage(0);
+                          }}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#D1CCC0] bg-[#F7F5F0] text-[#0B2545] button-sm cursor-pointer"
+                        >
+                          Clear Search
+                        </button>
+                      )}
+                      <Link
+                        href="/user/complaint"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B2545] text-white button-sm"
+                      >
+                        <NotePencil size={15} weight="regular" />
+                        <span>File a New Complaint</span>
+                      </Link>
+                    </div>
                   </div>
                 )}
                 {filteredGrievances.length > pageSize && (
@@ -483,11 +616,11 @@ export default function CitizenDashboardWorkspace() {
                         </h3>
                       </div>
                       <span
-                        className={`font-mono caption-3 px-2.5 py-1 rounded-md border ${getBadgeStyle(
+                        className={`caption-3 px-2.5 py-1 rounded-md border font-semibold ${getBadgeStyle(
                           selectedGrievance
                         )}`}
                       >
-                        {selectedGrievance.status}
+                        {formatPlainStatusLabel(selectedGrievance.status)}
                       </span>
                     </div>
 
@@ -532,28 +665,28 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#4B5563]">Escalation Owner</span>
+                        <span className="text-[#4B5563]">Assigned to</span>
                         <span
-                          className={`font-mono caption-3 px-2 py-0.5 rounded border ${
+                          className={`caption-3 px-2 py-0.5 rounded border font-semibold ${
                             getEscalationBadgeMeta({
                               escalationLevel: selectedGrievance.escalationLevel,
                               ownerRole: selectedGrievance.ownerRole,
                               humanInterventionRequired:
                                 selectedGrievance.humanInterventionRequired,
+                              status: selectedGrievance.status,
                             }).className
                           }`}
                         >
+                          Assigned to:{" "}
                           {
                             getEscalationBadgeMeta({
                               escalationLevel: selectedGrievance.escalationLevel,
                               ownerRole: selectedGrievance.ownerRole,
                               humanInterventionRequired:
                                 selectedGrievance.humanInterventionRequired,
+                              status: selectedGrievance.status,
                             }).label
                           }
-                          {selectedGrievance.currentOwnerName
-                            ? ` · ${selectedGrievance.currentOwnerName}`
-                            : ""}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
@@ -564,36 +697,52 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#4B5563]">Target SLA</span>
+                        <span className="text-[#4B5563]">Target Deadline</span>
                         <span className="font-semibold text-[#138808] text-right">
                           {selectedGrievance.currentSlaDeadline
-                            ? `${new Date(
-                                /(?:Z|[+-]\d{2}:\d{2})$/.test(selectedGrievance.currentSlaDeadline)
-                                  ? selectedGrievance.currentSlaDeadline
-                                  : `${selectedGrievance.currentSlaDeadline}Z`
-                              ).toLocaleString()} (${selectedGrievance.slaEta})`
+                            ? formatCivicDate(selectedGrievance.currentSlaDeadline)
                             : selectedGrievance.slaEta}
-                          {selectedGrievance.policyVersionApplied
-                            ? ` · Policy V${selectedGrievance.policyVersionApplied}`
-                            : ""}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#4B5563]">Original Submission</span>
-                        <span className="font-mono caption-4 text-[#0B2545] text-right">
-                          {new Date(
-                            selectedGrievance.originalCreatedAt || selectedGrievance.createdAt
-                          ).toLocaleString()}
-                          {(selectedGrievance.reopenCount ?? 0) > 0
-                            ? ` · Reopened ×${selectedGrievance.reopenCount}`
+                        <span className="text-[#4B5563]">Original Filing Date</span>
+                        <span className="caption-4 font-semibold text-[#0B2545] text-right">
+                          {formatCivicDate(selectedGrievance.originalCreatedAt || selectedGrievance.createdAt)}
+                          {clockNowMs > 0
+                            ? (() => {
+                                const origDate = parseUtcTimestamp(
+                                  selectedGrievance.originalCreatedAt || selectedGrievance.createdAt
+                                );
+                                const origTs = origDate ? origDate.getTime() : NaN;
+                                const hrs = Number.isFinite(origTs)
+                                  ? Math.max(0, (clockNowMs - origTs) / 3600_000)
+                                  : 0;
+                                return ` (${formatCaseAgePlain(hrs)} old)`;
+                              })()
                             : ""}
                         </span>
                       </div>
+                      {(selectedGrievance.reopenCount ?? 0) > 0 && (
+                        <div className="rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-3 py-2 text-xs font-semibold text-[#0B2545]">
+                          Reopened under the same reference number — your earlier evidence and history are preserved.
+                        </div>
+                      )}
+                      {selectedGrievance.beforePhotoUrl && (
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E2DED5]">
+                          <span className="text-[#4B5563]">Before-Repair Baseline</span>
+                          <span className="font-mono caption-4 font-semibold text-[#138808] text-right">
+                            {selectedGrievance.beforePhotoFilename || "Stored on ticket"}
+                            {selectedGrievance.beforePhotoSha256
+                              ? ` · SHA-256 ${selectedGrievance.beforePhotoSha256.slice(0, 10)}…`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
                       {selectedGrievance.slaDeadline && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[#4B5563]">SLA Deadline</span>
                           <span className="font-mono caption-3 text-[#0B2545]">
-                            {new Date(selectedGrievance.slaDeadline).toLocaleString()}
+                            {formatCivicDate(selectedGrievance.slaDeadline)}
                           </span>
                         </div>
                       )}
@@ -667,8 +816,8 @@ export default function CitizenDashboardWorkspace() {
                                       className="h-9 w-full rounded-md border border-[#D4D4D8] bg-white px-3 text-xs sm:text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
                                     >
                                       <option value="">Select Yes / No...</option>
-                                      <option value="true">true (Yes)</option>
-                                      <option value="false">false (No)</option>
+                                      <option value="true">Yes</option>
+                                      <option value="false">No</option>
                                     </select>
                                   ) : field.type === "enum" && enumChoices.length > 0 ? (
                                     <select
@@ -865,6 +1014,49 @@ export default function CitizenDashboardWorkspace() {
                       refreshSignal={timelineRefreshSignal}
                     />
 
+                    {(selectedGrievance.citizenReplyStatus === "AWAITING_REPLY" ||
+                      selectedGrievance.citizenReplyStatus === "REMINDER_SENT" ||
+                      selectedGrievance.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION") &&
+                      !isResolvedTicket(selectedGrievance.status) && (
+                        <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#92400E]">
+                              Officer Requested Your Reply or Confirmation
+                            </span>
+                            <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                              Stay Open (No Reply)
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#78350F]">
+                            Your complaint stays open until you confirm the issue is fixed. Share an update or tell us if the problem is resolved.
+                          </p>
+                          <textarea
+                            rows={2}
+                            value={citizenReplyText}
+                            onChange={(e) => setCitizenReplyText(e.target.value)}
+                            placeholder="Write your reply for the assigned officer..."
+                            className="w-full rounded-md border border-[#FDE68A] bg-white px-3 py-2 text-xs text-[#18181B] placeholder:text-[#71717A] focus:border-[#B45309] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={citizenReplyBusy}
+                            onClick={() => void handleCitizenReply(selectedGrievance)}
+                            className="h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {citizenReplyBusy ? "Sending Reply…" : "Send Reply to Officer"}
+                          </button>
+                        </div>
+                      )}
+
+                    {citizenReplyNotice && (
+                      <div
+                        role="status"
+                        className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#138808]"
+                      >
+                        {citizenReplyNotice}
+                      </div>
+                    )}
+
                     {disputeNotice && (
                       <div
                         role="status"
@@ -878,17 +1070,17 @@ export default function CitizenDashboardWorkspace() {
                       <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-4 space-y-3">
                         <div className="space-y-0.5">
                           <div className="title-4 text-[#B91C1C]">
-                            Issue Not Resolved Properly? Dispute Resolution
+                            Still Having This Issue? Reopen Under {selectedGrievance.id}
                           </div>
                           <p className="caption-5 text-[#991B1B]">
-                            Reopens the exact same {selectedGrievance.id} ticket, preserves original age and evidence, and escalates one level up.
+                            Reopened under the same reference number — your earlier evidence and history are preserved, and the complaint moves up to the Supervisor.
                           </p>
                         </div>
                         <textarea
                           rows={2}
                           value={disputeReason}
                           onChange={(e) => setDisputeReason(e.target.value)}
-                          placeholder="Reason for dispute (e.g., Pipe started leaking again after surface patch)"
+                          placeholder="Tell us what is still broken (for example: Pipe started leaking again after repair)"
                           className="w-full rounded-md border border-[#FECACA] bg-white px-3 py-2 text-xs text-[#18181B] placeholder:text-[#71717A] focus:border-[#B91C1C] focus:outline-none"
                         />
                         <button
@@ -898,8 +1090,8 @@ export default function CitizenDashboardWorkspace() {
                           className="w-full min-h-10 px-3 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white button-sm cursor-pointer transition-colors"
                         >
                           {reopeningId === selectedGrievance.id
-                            ? "Reopening & Escalating..."
-                            : "Dispute Resolution"}
+                            ? "Reopening Case…"
+                            : "Issue Not Fixed — Reopen Case"}
                         </button>
                       </div>
                     )}
@@ -908,6 +1100,8 @@ export default function CitizenDashboardWorkspace() {
               </div>
             </div>
           </section>
+
+          {session?.email && <ChangePasswordCard userEmail={session.email} />}
         </main>
       </CitizenAuthGate>
 

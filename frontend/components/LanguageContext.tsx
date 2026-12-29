@@ -208,6 +208,10 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.style.fontSize = FONT_SCALE_PX[fontScale];
   }, [fontScale]);
 
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
   const setLocale = (next: Locale) => {
     if (typeof window !== "undefined") {
       localStorage.setItem("lokvani_locale", next);

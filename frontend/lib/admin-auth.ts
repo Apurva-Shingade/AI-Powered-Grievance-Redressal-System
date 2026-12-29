@@ -1,6 +1,12 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
+import {
+  clearStoredAuthSessions,
+  logoutSessionApi,
+  parseJwtExpirationMs,
+  SESSION_COOKIE_MARKER,
+} from "@/lib/api";
 import type { AuthorityTierLevel } from "@/lib/grievance-store";
 import { migrateLegacyAuthStorage } from "@/lib/auth-session";
 
@@ -27,7 +33,8 @@ export interface AdminSession {
 
 const AUTH_EVENT = "lokvani-auth-changed";
 const ADMIN_KEYS = {
-  token: "token",
+  active: "lokvani_session_active",
+  exp: "lokvani_session_exp",
   role: "role",
   name: "lokvani_user_name",
   email: "lokvani_user_email",
@@ -40,30 +47,26 @@ const ADMIN_KEYS = {
 } as const;
 
 function authorityLevelLabel(level: AuthorityTierLevel, rank: number): string {
-  const label = level === "DISTRICT" ? "District Apex" : level === "TAHSIL" ? "Tahsil Authority" : "Local Body";
+  const label =
+    level === "DISTRICT"
+      ? "District Apex"
+      : level === "TAHSIL"
+      ? "Tahsil Authority"
+      : "Local Body";
   return `Level ${rank} · ${label}`;
 }
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  try {
-    const encoded = token.split(".")[1];
-    if (!encoded) return null;
-    const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
-    return JSON.parse(atob(padded)) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-export function setAdminBodySession(token: string, user: {
-  name: string;
-  email: string;
-  authority: ProvisionedAuthority;
-}): AdminSession {
+export function setAdminBodySession(
+  token: string,
+  user: {
+    name: string;
+    email: string;
+    authority: ProvisionedAuthority;
+  },
+): AdminSession {
   const authority = user.authority;
   const session: AdminSession = {
-    token,
+    token: SESSION_COOKIE_MARKER,
     role: "admin",
     authorityId: authority.id,
     level: authority.tier_level,
@@ -74,7 +77,16 @@ export function setAdminBodySession(token: string, user: {
     subject: user.email,
   };
   if (typeof window !== "undefined") {
-    localStorage.setItem(ADMIN_KEYS.token, token);
+    const prevEmail = localStorage.getItem(ADMIN_KEYS.email);
+    const prevRole = localStorage.getItem(ADMIN_KEYS.role);
+    if (prevEmail !== user.email || prevRole !== "admin") {
+      localStorage.removeItem("lokvani_grievances_cache_v3");
+      window.dispatchEvent(new Event("lokvani_sim_updated"));
+    }
+    localStorage.removeItem("token");
+    const expMs = parseJwtExpirationMs(token) ?? Date.now() + 24 * 60 * 60 * 1000;
+    localStorage.setItem(ADMIN_KEYS.active, "1");
+    localStorage.setItem(ADMIN_KEYS.exp, String(expMs));
     localStorage.setItem(ADMIN_KEYS.role, "admin");
     localStorage.setItem(ADMIN_KEYS.name, user.name);
     localStorage.setItem(ADMIN_KEYS.email, user.email);
@@ -92,23 +104,22 @@ export function setAdminBodySession(token: string, user: {
 export function getAdminSession(): AdminSession | null {
   if (typeof window === "undefined") return null;
   migrateLegacyAuthStorage();
-  const token = localStorage.getItem(ADMIN_KEYS.token);
-  if (!token || localStorage.getItem(ADMIN_KEYS.role) !== "admin") return null;
-  // Drop sessions created by the previous browser-only demo login.
-  if (token.startsWith("admin.") || token.startsWith("demo.")) {
-    clearAdminSession();
+  const isActive = localStorage.getItem(ADMIN_KEYS.active) === "1";
+  if (!isActive || localStorage.getItem(ADMIN_KEYS.role) !== "admin") return null;
+
+  const rawExp = localStorage.getItem(ADMIN_KEYS.exp);
+  const expMs = rawExp ? Number(rawExp) : NaN;
+  if (Number.isFinite(expMs) && expMs <= Date.now()) {
     return null;
   }
-  const expiresAt = decodeJwtPayload(token)?.exp;
-  if (typeof expiresAt === "number" && expiresAt * 1000 < Date.now()) {
-    clearAdminSession();
-    return null;
-  }
+
   const level = localStorage.getItem(ADMIN_KEYS.level);
   const authorityId = localStorage.getItem(ADMIN_KEYS.authorityId);
-  if (!authorityId || (level !== "DISTRICT" && level !== "TAHSIL" && level !== "LOCAL_BODY")) return null;
+  if (!authorityId || (level !== "DISTRICT" && level !== "TAHSIL" && level !== "LOCAL_BODY")) {
+    return null;
+  }
   return {
-    token,
+    token: SESSION_COOKIE_MARKER,
     role: "admin",
     authorityId,
     level,
@@ -149,9 +160,11 @@ export function useAdminSession(): AdminSession | null {
   }, [serialized]);
 }
 
-export function clearAdminSession() {
+export function clearAdminSession(options?: { skipServerLogout?: boolean }) {
   if (typeof window === "undefined") return;
-  migrateLegacyAuthStorage();
-  Object.values(ADMIN_KEYS).forEach((key) => localStorage.removeItem(key));
+  clearStoredAuthSessions();
   window.dispatchEvent(new Event(AUTH_EVENT));
+  if (!options?.skipServerLogout) {
+    void logoutSessionApi();
+  }
 }

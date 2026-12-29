@@ -9,7 +9,7 @@ import secrets
 import sys
 from typing import Any, Iterable, Optional
 
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload, selectinload
 
 from app import config
 from app.db import models
@@ -357,7 +357,8 @@ def _status_badge_for_decision(policy_tier: str, decision: str) -> str:
 def _synthesize_trace_from_grievance(
     grievance: models.Grievance,
     *,
-    known_names: list[str],
+    known_names: Iterable[str] = (),
+    known_names_re: Optional[re.Pattern[str]] = None,
 ) -> dict[str, Any]:
     triage = grievance.triage
     actions = list(grievance.actions or [])
@@ -472,6 +473,7 @@ def _synthesize_trace_from_grievance(
             },
         ],
         known_names=known_names,
+        known_names_re=known_names_re,
     )
 
     summary_text = redact_pii(
@@ -479,6 +481,7 @@ def _synthesize_trace_from_grievance(
         + (f" via cluster {incident_code}" if is_duplicate else "")
         + (f" · {len(events)} ledger event(s)" if events else ""),
         known_names=known_names,
+        known_names_re=known_names_re,
     )
 
     return {
@@ -492,7 +495,7 @@ def _synthesize_trace_from_grievance(
         "status_badge": status_badge,
         "actor": actor,
         "category": category_label,
-        "ward": redact_pii(ward_label, known_names=known_names),
+        "ward": redact_pii(ward_label, known_names=known_names, known_names_re=known_names_re),
         "total_latency_ms": total_ms,
         "model_name": config.GEMINI_MODEL,
         "langfuse_url": langfuse_url,
@@ -630,6 +633,203 @@ def _synthesize_trace_from_history(
     }
 
 
+def _build_audit_payload(
+    row: models.AiAuditLog,
+    *,
+    known_names_re: Optional[re.Pattern[str]],
+) -> dict[str, Any]:
+    g = row.grievance
+    triage = g.triage if g else None
+    actions = list(g.actions or []) if g else []
+    actor = (
+        "HUMAN_OFFICER"
+        if row.actor == "HUMAN_OFFICER" or _resolve_actor_from_actions(actions) == "HUMAN_OFFICER"
+        else "AI_SYSTEM"
+    )
+    tier = normalize_policy_tier(row.policy_tier)
+    spans = _sanitize_spans(row.node_spans or [], known_names_re=known_names_re)
+    ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
+    return {
+        "trace_id": row.trace_id,
+        "grievance_id": ticket_code,
+        "timestamp": row.created_at,
+        "node_path": list(row.node_path or [s["node"] for s in spans] or DEFAULT_NODE_PATH),
+        "node_spans": spans,
+        "policy_tier": tier,
+        "decision": row.decision,
+        "status_badge": _status_badge_for_decision(tier, row.decision),
+        "actor": actor,
+        "category": g.category if g else None,
+        "ward": redact_pii((triage.ward if triage else None) or (g.region if g else None), known_names_re=known_names_re) or None,
+        "total_latency_ms": round(float(row.total_latency_ms or 0.0), 2),
+        "model_name": row.model_name or config.GEMINI_MODEL,
+        "langfuse_url": row.langfuse_url,
+        "is_public_trace": bool(row.is_public_trace),
+        "redacted_summary": redact_pii(row.redacted_summary, known_names_re=known_names_re),
+    }
+
+
+def _collect_trace_descriptors(db: Session) -> list[dict[str, Any]]:
+    """Collect lightweight metadata descriptors across audit logs, live grievances, and history without eager regex passes."""
+    audit_rows = (
+        db.query(models.AiAuditLog)
+        .options(
+            joinedload(models.AiAuditLog.grievance)
+            .defer(models.Grievance.before_photo_bytes)
+            .selectinload(models.Grievance.triage),
+            joinedload(models.AiAuditLog.grievance)
+            .defer(models.Grievance.before_photo_bytes)
+            .selectinload(models.Grievance.actions),
+        )
+        .order_by(models.AiAuditLog.created_at.desc(), models.AiAuditLog.id.desc())
+        .all()
+    )
+
+    descriptors: list[dict[str, Any]] = []
+    seen_gids: set[int] = set()
+    seen_ticket_codes: set[str] = set()
+
+    for row in audit_rows:
+        tier = normalize_policy_tier(row.policy_tier)
+        ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
+        spans = row.node_spans or []
+        has_failed = any(str(span.get("status") or "").upper() == "FAILED" for span in spans)
+        descriptors.append(
+            {
+                "kind": "audit",
+                "row": row,
+                "timestamp": row.created_at,
+                "policy_tier": tier,
+                "decision": row.decision,
+                "status_badge": _status_badge_for_decision(tier, row.decision),
+                "total_latency_ms": round(float(row.total_latency_ms or 0.0), 2),
+                "has_failed": has_failed,
+            }
+        )
+        seen_ticket_codes.add(ticket_code)
+        if row.grievance_id is not None:
+            seen_gids.add(row.grievance_id)
+
+    grievances = (
+        db.query(models.Grievance)
+        .options(
+            defer(models.Grievance.before_photo_bytes),
+            selectinload(models.Grievance.triage),
+            selectinload(models.Grievance.actions),
+            selectinload(models.Grievance.events),
+            selectinload(models.Grievance.action_logs),
+            selectinload(models.Grievance.incident_membership).selectinload(models.IncidentMembership.root_incident),
+        )
+        .order_by(models.Grievance.created_at.desc(), models.Grievance.id.desc())
+        .all()
+    )
+    for grievance in grievances:
+        if grievance.id in seen_gids:
+            continue
+        triage = grievance.triage
+        actions = list(grievance.actions or [])
+        action_logs = list(grievance.action_logs or [])
+        membership = grievance.incident_membership
+        root_inc = membership.root_incident if membership else None
+        tier = normalize_policy_tier(triage.tier if triage else None)
+        policy_action = next((a for a in actions if a.action == "POLICY_GATE_COMPLETED"), None)
+        policy_details = dict(policy_action.details or {}) if policy_action else {}
+        is_duplicate = bool(
+            policy_details.get("duplicate_linked")
+            or any(a.action == "DUPLICATE_LINKED" for a in actions)
+            or (root_inc is not None and root_inc.root_grievance_id != grievance.id)
+        )
+        work_order_id = (
+            (triage.work_order_id if triage else None)
+            or (root_inc.work_order_id if root_inc else None)
+        )
+        decision, status_badge = derive_decision_and_badge(
+            policy_tier=tier,
+            status=grievance.status,
+            work_order_id=work_order_id,
+            is_duplicate=is_duplicate,
+        )
+        tools_ms = round(sum(float(log.execution_ms or 0.0) for log in action_logs), 2)
+        total_ms = round(42.0 + 18.5 + 14.2 + 24.8 + (tools_ms if tools_ms > 0 else 19.6), 2)
+        t_code = format_ticket_code(grievance.id)
+        seen_ticket_codes.add(t_code)
+        descriptors.append(
+            {
+                "kind": "grievance",
+                "row": grievance,
+                "timestamp": grievance.created_at,
+                "policy_tier": tier,
+                "decision": decision,
+                "status_badge": status_badge,
+                "total_latency_ms": total_ms,
+                "has_failed": False,
+            }
+        )
+
+    history_rows = (
+        db.query(models.MockGrievanceHistory)
+        .order_by(models.MockGrievanceHistory.submission_date.desc(), models.MockGrievanceHistory.id.asc())
+        .all()
+    )
+    for hrow in history_rows:
+        h_code = (hrow.grievance_id or f"HIST-{hrow.id:05d}").strip()
+        if h_code in seen_ticket_codes:
+            continue
+        seen_ticket_codes.add(h_code)
+        cat_id = (hrow.category_id or "").strip().upper()
+        cat_label = hrow.category or "General Civic"
+        status_clean = (hrow.status or "").strip().casefold()
+        is_sensitive = bool(
+            hrow.sensitive
+            or hrow.identity_hiding
+            or cat_id in _SENSITIVE_CATEGORY_IDS
+            or cat_label.strip().casefold() in _SENSITIVE_CATEGORIES
+        )
+        if is_sensitive:
+            tier = "TIER_1_SENSITIVE"
+            decision = "HUMAN_REVIEW"
+            status_badge = "HUMAN_REVIEW"
+        elif status_clean == "submitted" and not hrow.ai_auto_closed:
+            tier = "TIER_3_CLARIFICATION"
+            decision = "CLARIFICATION_NEEDED"
+            status_badge = "CLARIFICATION"
+        else:
+            tier = "TIER_2_ROUTINE"
+            decision = f"WO-{stable_trace_id(f'hist-wo-{h_code}')[:6].upper()}"
+            status_badge = "SUCCESS"
+
+        if hrow.submission_date:
+            ts = datetime.combine(hrow.submission_date, time(12, 0))
+        else:
+            raw_dt = hrow.resolved_at or datetime(2025, 1, 1, 12, 0)
+            ts = raw_dt.replace(tzinfo=None) if raw_dt.tzinfo is not None else raw_dt
+
+        seed_num = hrow.id or 1
+        total_ms = round(
+            round(36.0 + (seed_num % 19) * 1.1, 2)
+            + round(14.0 + (seed_num % 9) * 1.2, 2)
+            + round(10.0 + (seed_num % 7) * 1.1, 2)
+            + round(19.0 + (seed_num % 11) * 1.1, 2)
+            + round(12.0 + (seed_num % 13) * 1.1, 2),
+            2,
+        )
+        descriptors.append(
+            {
+                "kind": "history",
+                "row": hrow,
+                "timestamp": ts,
+                "policy_tier": tier,
+                "decision": decision,
+                "status_badge": status_badge,
+                "total_latency_ms": total_ms,
+                "has_failed": False,
+            }
+        )
+
+    descriptors.sort(key=lambda item: item["timestamp"], reverse=True)
+    return descriptors
+
+
 def collect_public_traces(
     db: Session,
     *,
@@ -640,127 +840,65 @@ def collect_public_traces(
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
     """Assemble strictly anonymized public traces from `ai_audit_logs`, live tickets, and HackFusion history."""
-    sensitive_names = _known_sensitive_names(db)
-    known_names_re = _compile_names_pattern(sensitive_names)
+    descriptors = _collect_trace_descriptors(db)
 
-    audit_rows = (
-        db.query(models.AiAuditLog)
-        .options(
-            joinedload(models.AiAuditLog.grievance).joinedload(models.Grievance.triage),
-            joinedload(models.AiAuditLog.grievance).joinedload(models.Grievance.actions),
-        )
-        .order_by(models.AiAuditLog.created_at.desc(), models.AiAuditLog.id.desc())
-        .all()
-    )
-
-    traces_by_gid: dict[int, dict[str, Any]] = {}
-    seen_ticket_codes: set[str] = set()
-    items: list[dict[str, Any]] = []
-
-    for row in audit_rows:
-        g = row.grievance
-        triage = g.triage if g else None
-        actions = list(g.actions or []) if g else []
-        actor = "HUMAN_OFFICER" if row.actor == "HUMAN_OFFICER" or _resolve_actor_from_actions(actions) == "HUMAN_OFFICER" else "AI_SYSTEM"
-        tier = normalize_policy_tier(row.policy_tier)
-        spans = _sanitize_spans(row.node_spans or [], known_names_re=known_names_re)
-        ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
-        payload = {
-            "trace_id": row.trace_id,
-            "grievance_id": ticket_code,
-            "timestamp": row.created_at,
-            "node_path": list(row.node_path or [s["node"] for s in spans] or DEFAULT_NODE_PATH),
-            "node_spans": spans,
-            "policy_tier": tier,
-            "decision": row.decision,
-            "status_badge": _status_badge_for_decision(tier, row.decision),
-            "actor": actor,
-            "category": g.category if g else None,
-            "ward": redact_pii((triage.ward if triage else None) or (g.region if g else None), known_names_re=known_names_re) or None,
-            "total_latency_ms": round(float(row.total_latency_ms or 0.0), 2),
-            "model_name": row.model_name or config.GEMINI_MODEL,
-            "langfuse_url": row.langfuse_url,
-            "is_public_trace": bool(row.is_public_trace),
-            "redacted_summary": redact_pii(row.redacted_summary, known_names_re=known_names_re),
-        }
-        items.append(payload)
-        seen_ticket_codes.add(ticket_code)
-        if row.grievance_id is not None:
-            traces_by_gid[row.grievance_id] = payload
-
-    # Include any seeded / prior grievance records that do not yet have an `ai_audit_logs` row.
-    grievances = (
-        db.query(models.Grievance)
-        .options(
-            joinedload(models.Grievance.triage),
-            joinedload(models.Grievance.actions),
-            joinedload(models.Grievance.events),
-            joinedload(models.Grievance.action_logs),
-            joinedload(models.Grievance.incident_membership).joinedload(models.IncidentMembership.root_incident),
-        )
-        .order_by(models.Grievance.created_at.desc(), models.Grievance.id.desc())
-        .all()
-    )
-    for grievance in grievances:
-        if grievance.id in traces_by_gid:
-            continue
-        synthesized = _synthesize_trace_from_grievance(grievance, known_names=sensitive_names)
-        items.append(synthesized)
-        seen_ticket_codes.add(synthesized["grievance_id"])
-
-    # Include HackFusion `mock_grievance_history` dataset records so /observability reflects the seeded 800-row ledger.
-    history_rows = (
-        db.query(models.MockGrievanceHistory)
-        .order_by(models.MockGrievanceHistory.submission_date.desc(), models.MockGrievanceHistory.id.asc())
-        .all()
-    )
-    for hrow in history_rows:
-        h_code = (hrow.grievance_id or f"HIST-{hrow.id:05d}").strip()
-        if h_code in seen_ticket_codes:
-            continue
-        items.append(_synthesize_trace_from_history(hrow, known_names_re=known_names_re))
-        seen_ticket_codes.add(h_code)
-
-    items.sort(key=lambda item: item["timestamp"], reverse=True)
-
-    filtered = items
     if policy_tier and policy_tier.strip() and policy_tier.strip().upper() != "ALL":
         target_tier = normalize_policy_tier(policy_tier)
-        filtered = [t for t in filtered if t["policy_tier"] == target_tier]
+        descriptors = [d for d in descriptors if d["policy_tier"] == target_tier]
 
     if decision and decision.strip() and decision.strip().upper() != "ALL":
         d_filter = decision.strip().upper()
         if d_filter in {"WO", "WO-XXXX", "WORK_ORDER"}:
-            filtered = [t for t in filtered if str(t["decision"]).upper().startswith("WO-")]
+            descriptors = [d for d in descriptors if str(d["decision"]).upper().startswith("WO-")]
         elif d_filter == "SUCCESS":
-            filtered = [t for t in filtered if t["status_badge"] == "SUCCESS"]
+            descriptors = [d for d in descriptors if d["status_badge"] == "SUCCESS"]
         else:
-            filtered = [
-                t
-                for t in filtered
-                if str(t["decision"]).upper() == d_filter or str(t["status_badge"]).upper() == d_filter
+            descriptors = [
+                d
+                for d in descriptors
+                if str(d["decision"]).upper() == d_filter or str(d["status_badge"]).upper() == d_filter
             ]
+
+    sensitive_names = _known_sensitive_names(db)
+    known_names_re = _compile_names_pattern(sensitive_names)
+
+    def _materialize(desc: dict[str, Any]) -> dict[str, Any]:
+        kind = desc["kind"]
+        if kind == "audit":
+            return _build_audit_payload(desc["row"], known_names_re=known_names_re)
+        if kind == "grievance":
+            return _synthesize_trace_from_grievance(
+                desc["row"],
+                known_names=sensitive_names,
+                known_names_re=known_names_re,
+            )
+        return _synthesize_trace_from_history(desc["row"], known_names_re=known_names_re)
 
     if q and q.strip():
         needle = q.strip().casefold()
-        filtered = [
-            t
-            for t in filtered
-            if needle in str(t.get("grievance_id") or "").casefold()
-            or needle in str(t.get("trace_id") or "").casefold()
-            or needle in str(t.get("category") or "").casefold()
-            or needle in str(t.get("ward") or "").casefold()
-            or needle in str(t.get("decision") or "").casefold()
-            or needle in str(t.get("redacted_summary") or "").casefold()
-        ]
+        matched: list[dict[str, Any]] = []
+        for desc in descriptors:
+            t = _materialize(desc)
+            if (
+                needle in str(t.get("grievance_id") or "").casefold()
+                or needle in str(t.get("trace_id") or "").casefold()
+                or needle in str(t.get("category") or "").casefold()
+                or needle in str(t.get("ward") or "").casefold()
+                or needle in str(t.get("decision") or "").casefold()
+                or needle in str(t.get("redacted_summary") or "").casefold()
+            ):
+                matched.append(t)
+        return matched[offset : offset + limit], len(matched)
 
-    total = len(filtered)
-    return filtered[offset : offset + limit], total
+    total = len(descriptors)
+    sliced = descriptors[offset : offset + limit]
+    return [_materialize(desc) for desc in sliced], total
 
 
 def compute_observability_stats(db: Session) -> dict[str, Any]:
     """Compute aggregate KPIs over all anonymized trace records."""
-    traces, total = collect_public_traces(db, limit=10_000, offset=0)
+    descriptors = _collect_trace_descriptors(db)
+    total = len(descriptors)
     by_tier = {
         "TIER_1_SENSITIVE": 0,
         "TIER_2_ROUTINE": 0,
@@ -770,7 +908,7 @@ def compute_observability_stats(db: Session) -> dict[str, Any]:
     latency_sum = 0.0
     succeeded = 0
 
-    for item in traces:
+    for item in descriptors:
         tier = item["policy_tier"]
         by_tier[tier] = by_tier.get(tier, 0) + 1
         decision_bucket = (
@@ -780,8 +918,7 @@ def compute_observability_stats(db: Session) -> dict[str, Any]:
         )
         by_decision[decision_bucket] = by_decision.get(decision_bucket, 0) + 1
         latency_sum += float(item["total_latency_ms"] or 0.0)
-        spans = item.get("node_spans") or []
-        if not any(str(span.get("status") or "").upper() == "FAILED" for span in spans):
+        if not item["has_failed"]:
             succeeded += 1
 
     avg_latency = round(latency_sum / total, 2) if total > 0 else 0.0

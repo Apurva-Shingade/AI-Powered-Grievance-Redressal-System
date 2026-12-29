@@ -52,13 +52,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F5F0] text-[#1F2937] flex flex-col">
+    <div className="min-h-screen max-w-full overflow-x-clip bg-[#F7F5F0] text-[#1F2937] flex flex-col">
       <GovHeader />
 
-      <div className="relative flex flex-1 min-h-0">
+      <div className="relative flex flex-1 min-h-0 min-w-0 max-w-full overflow-x-clip">
         <SidebarProvider
           defaultOpen={true}
-          className="min-h-0 flex-1 bg-[#F7F5F0] text-[#1F2937] [&_[data-slot=sidebar-container]]:!sticky [&_[data-slot=sidebar-container]]:!top-0 [&_[data-slot=sidebar-container]]:!h-screen [&_[data-slot=sidebar-gap]]:!hidden"
+          className="min-h-0 min-w-0 max-w-full flex-1 bg-[#F7F5F0] text-[#1F2937] [&_[data-slot=sidebar-container]]:!sticky [&_[data-slot=sidebar-container]]:!top-0 [&_[data-slot=sidebar-container]]:!h-screen [&_[data-slot=sidebar-gap]]:!hidden"
           style={{ "--sidebar-width-icon": "2.75rem" } as CSSProperties}
         >
           <AdminSidebar session={session} />
@@ -66,12 +66,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           <SidebarInset
             id="main-content"
             tabIndex={-1}
-            className="bg-[#F7F5F0] min-h-0 min-w-0 outline-none md:border-l md:border-[#E2DED5] flex flex-col"
+            className="bg-[#F7F5F0] min-h-0 min-w-0 max-w-full overflow-x-clip outline-none md:border-l md:border-[#E2DED5] flex flex-col"
           >
             <AdminHeader session={session} />
             <div
               data-slot="page-scroller"
-              className="flex min-h-0 min-w-0 flex-1 flex-col p-5 md:p-8"
+              className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-clip p-4 sm:p-5 md:p-8"
             >
               {children}
             </div>

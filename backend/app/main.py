@@ -20,6 +20,7 @@ from app.config import (
     EXPOSE_API_DOCS,
     MAX_REQUEST_BODY_BYTES,
 )
+from app.core.monitoring import capture_backend_exception, init_error_monitoring
 from app.core.resilience import (
     analytics_bulkhead,
     app_cache,
@@ -27,7 +28,7 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
-from app.routes import actions, ai_router, analytics, authorities, escalations, grievance, hotspots, incidents, intake, observability, policy, sla, tasks, verification
+from app.routes import actions, ai_router, analytics, authorities, escalations, followups, grievance, hotspots, incidents, intake, observability, policy, sla, tasks, verification
 from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
@@ -44,11 +45,48 @@ from app.services.sla_predictor import seed_mock_grievance_history_if_empty
 from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
+
+_SECRET_LOG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+", re.IGNORECASE), r"\1[REDACTED_JWT]"),
+    (re.compile(r"(postgres(?:ql)?(?:\+\w+)?://[^:/\s@]+:)([^@\s]+)(@)", re.IGNORECASE), r"\1[REDACTED]\3"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"), "[REDACTED_GEMINI_KEY]"),
+    (re.compile(r"\b(?:sk|pk)-lf-[0-9A-Za-z_\-]{12,}\b"), "[REDACTED_LANGFUSE_KEY]"),
+    (re.compile(r'("?(?:password|current_password|new_password|otp_code|jwt_secret|secret)"?\s*[:=]\s*"?)([^"\s,}]+)', re.IGNORECASE), r"\1[REDACTED]"),
+)
+
+
+class _SensitiveDataLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            redacted = rendered
+            for pattern, repl in _SECRET_LOG_PATTERNS:
+                redacted = pattern.sub(repl, redacted)
+            if redacted != rendered:
+                record.msg = redacted
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+def _install_secret_log_filter() -> None:
+    log_filter = _SensitiveDataLogFilter()
+    for logger_name in ("", "lokvani.api", "lokvani.auth", "lokvani.db", "lokvani.turnstile", "uvicorn.error", "uvicorn.access"):
+        target_logger = logging.getLogger(logger_name)
+        if not any(isinstance(existing, _SensitiveDataLogFilter) for existing in target_logger.filters):
+            target_logger.addFilter(log_filter)
+
+
+_install_secret_log_filter()
+init_error_monitoring()
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 _NO_STORE_PREFIXES = (
     "/auth/",
     "/grievance",
+    "/grievances",
     "/api/grievances",
+    "/api/followups",
     "/api/verifications",
     "/api/tasks",
     "/api/hotspots",
@@ -121,11 +159,21 @@ class SecurityAndHardeningMiddleware:
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         content_type = headers.get(b"content-type", b"").decode("latin-1").lower()
         is_binary_photo_upload = (
-            path.endswith("/verify-repair") and "multipart/form-data" in content_type
+            "multipart/form-data" in content_type
+            and (
+                path.endswith("/verify-repair")
+                or path.endswith("/submit-with-photo")
+                or path.endswith("/grievances/with-photo")
+            )
+        )
+        is_grievance_photo_json = (
+            path == "/grievances"
+            and self.max_body_bytes >= 1_048_576
+            and "application/json" in content_type
         )
         effective_max_bytes = (
             max(self.max_body_bytes, 12 * 1024 * 1024)
-            if is_binary_photo_upload
+            if (is_binary_photo_upload or is_grievance_photo_json)
             else self.max_body_bytes
         )
         content_length_raw = headers.get(b"content-length")
@@ -240,8 +288,9 @@ app = FastAPI(
 
 
 @app.exception_handler(Exception)
-async def unhandled_exception_handler(_request: Request, exc: Exception):
+async def unhandled_exception_handler(request: Request, exc: Exception):
     _app_logger.exception("Unhandled API exception: %s", type(exc).__name__)
+    capture_backend_exception(exc, request=request)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "Internal server error"},
@@ -256,7 +305,7 @@ app.add_middleware(
     allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Turnstile-Token", "X-Requested-With"],
     expose_headers=[
         "X-Total-Count",
         "X-RateLimit-Limit",
@@ -284,6 +333,7 @@ app.include_router(verification.router)
 app.include_router(tasks.router)
 app.include_router(hotspots.router)
 app.include_router(escalations.router)
+app.include_router(followups.router)
 
 
 @app.get("/")

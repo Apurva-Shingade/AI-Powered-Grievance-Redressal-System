@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, Eye, EyeSlash, ShieldCheck, UserCheck } from "@phosphor-icons/react";
-import api, { extractApiError, wakeBackendServer } from "@/lib/api";
+import api, { extractApiError, requestEmailOtpApi, verifyEmailOtpApi, wakeBackendServer } from "@/lib/api";
 import { setAuthSession, type UserRole } from "@/lib/auth-session";
 import Navbar from "@/components/Navbar";
 import GovFooter from "@/components/GovFooter";
 import SpotlightCard from "@/components/SpotlightCard";
+import EmailOtpStepBox from "@/components/EmailOtpStepBox";
+import TurnstileWidget, { isTurnstileEnabledClient } from "@/components/TurnstileWidget";
 import { Link000 } from "@/components/ui/skiper-ui/skiper40";
 import AdminLoginCard from "@/components/admin/AdminLoginCard";
 
@@ -26,13 +28,53 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
   const [slowWake, setSlowWake] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [signupOtpStep, setSignupOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpMaskedEmail, setOtpMaskedEmail] = useState("");
+  const [demoOtpPreview, setDemoOtpPreview] = useState<string | null>(null);
+  const [resendingOtp, setResendingOtp] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   useEffect(() => {
     void wakeBackendServer();
   }, []);
 
+  const handleRequestSignupOtp = async () => {
+    setError("");
+    setSuccess("");
+    if (isTurnstileEnabledClient() && !turnstileToken) {
+      setError("Please complete the Cloudflare security check before continuing.");
+      return;
+    }
+    setResendingOtp(true);
+    try {
+      const challenge = await requestEmailOtpApi(form.email, "SIGNUP", turnstileToken);
+      setOtpMaskedEmail(challenge.email_masked);
+      setDemoOtpPreview(challenge.demo_otp_preview ?? null);
+      setOtpCode("");
+      setSignupOtpStep(true);
+      setTurnstileToken(null);
+      setTurnstileReset((prev) => prev + 1);
+    } catch (requestError) {
+      setError(extractApiError(requestError, "Could not send a 6-digit verification code right now."));
+      setTurnstileReset((prev) => prev + 1);
+    } finally {
+      setResendingOtp(false);
+    }
+  };
+
   const handleCitizenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (type === "register" && !signupOtpStep) {
+      await handleRequestSignupOtp();
+      return;
+    }
+    if (isTurnstileEnabledClient() && !turnstileToken) {
+      setError("Please complete the Cloudflare security check before continuing.");
+      return;
+    }
+
     setLoading(true);
     setSlowWake(false);
     setError("");
@@ -40,11 +82,29 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
     const wakeTimer = window.setTimeout(() => setSlowWake(true), 4_500);
 
     try {
+      let otpVerificationToken: string | undefined;
+      if (type === "register") {
+        const verified = await verifyEmailOtpApi(form.email, "SIGNUP", otpCode);
+        otpVerificationToken = verified.verification_token;
+      }
+
       const endpoint = type === "register" ? "/auth/register" : "/auth/login";
       const payload =
         type === "register"
-          ? { name: form.name, email: form.email, password: form.password, role: "user" }
-          : { email: form.email, password: form.password, role: "user" };
+          ? {
+              name: form.name,
+              email: form.email,
+              password: form.password,
+              role: "user",
+              otp_verification_token: otpVerificationToken,
+              ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+            }
+          : {
+              email: form.email,
+              password: form.password,
+              role: "user",
+              ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+            };
 
       const res = await api.post(endpoint, payload, { timeout: 90_000 });
       const { access_token } = res.data;
@@ -62,6 +122,7 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
       throw new Error("The server returned an invalid citizen session.");
     } catch (requestError) {
       setError(extractApiError(requestError, "Could not connect to the LokVani AI server."));
+      setTurnstileReset((prev) => prev + 1);
     } finally {
       window.clearTimeout(wakeTimer);
       setSlowWake(false);
@@ -179,84 +240,113 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
               )}
 
               <form onSubmit={handleCitizenSubmit} className="space-y-4">
-                {type === "register" && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="citizen-name" className="block caption-3 uppercase text-[#4B5563]">Full Name</label>
-                    <input
-                      id="citizen-name"
-                      type="text"
-                      autoComplete="name"
-                      placeholder="Aarav Kulkarni"
-                      value={form.name}
-                      onChange={(e) => setForm({ ...form, name: e.target.value })}
-                      className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
-                      required
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <label htmlFor="citizen-email" className="block caption-3 uppercase text-[#4B5563]">Email Address</label>
-                  <input
-                    id="citizen-email"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="resident@example.com"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
-                    required
+                {type === "register" && signupOtpStep ? (
+                  <EmailOtpStepBox
+                    emailMasked={otpMaskedEmail || form.email}
+                    demoOtpPreview={demoOtpPreview}
+                    otpCode={otpCode}
+                    onOtpChange={setOtpCode}
+                    onResend={() => void handleRequestSignupOtp()}
+                    onBack={() => {
+                      setSignupOtpStep(false);
+                      setOtpCode("");
+                      setError("");
+                    }}
+                    backLabel="Edit details"
+                    resending={resendingOtp}
+                    busy={loading}
+                    submitLabel="Verify Code & Sign up"
+                    inputId="citizen-signup-otp"
                   />
-                </div>
+                ) : (
+                  <>
+                    {type === "register" && (
+                      <div className="space-y-1.5">
+                        <label htmlFor="citizen-name" className="block caption-3 uppercase text-[#4B5563]">Full Name</label>
+                        <input
+                          id="citizen-name"
+                          type="text"
+                          autoComplete="name"
+                          placeholder="Aarav Kulkarni"
+                          value={form.name}
+                          onChange={(e) => setForm({ ...form, name: e.target.value })}
+                          className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
+                          required
+                        />
+                      </div>
+                    )}
 
-                <div className="space-y-1.5">
-                  <label htmlFor="citizen-password" className="block caption-3 uppercase text-[#4B5563]">Password</label>
-                  <div className="relative">
-                    <input
-                      id="citizen-password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete={type === "register" ? "new-password" : "current-password"}
-                      placeholder={type === "register" ? "Minimum 8 characters" : "Enter password"}
-                      minLength={type === "register" ? 8 : 1}
-                      maxLength={72}
-                      value={form.password}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      className="w-full h-11 pl-3 pr-11 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
-                      required
+                    <div className="space-y-1.5">
+                      <label htmlFor="citizen-email" className="block caption-3 uppercase text-[#4B5563]">Email Address</label>
+                      <input
+                        id="citizen-email"
+                        type="email"
+                        autoComplete="email"
+                        placeholder="resident@example.com"
+                        value={form.email}
+                        onChange={(e) => setForm({ ...form, email: e.target.value })}
+                        className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
+                        required
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="citizen-password" className="block caption-3 uppercase text-[#4B5563]">Password</label>
+                      <div className="relative">
+                        <input
+                          id="citizen-password"
+                          type={showPassword ? "text" : "password"}
+                          autoComplete={type === "register" ? "new-password" : "current-password"}
+                          placeholder={type === "register" ? "Minimum 8 characters" : "Enter password"}
+                          minLength={type === "register" ? 8 : 1}
+                          maxLength={72}
+                          value={form.password}
+                          onChange={(e) => setForm({ ...form, password: e.target.value })}
+                          className="w-full h-11 pl-3 pr-11 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? "Hide password" : "Show password"}
+                          className="absolute right-2 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded text-[#4B5563] hover:text-[#0B2545] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]"
+                        >
+                          {showPassword ? <EyeSlash size={18} weight="regular" /> : <Eye size={18} weight="regular" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {(loading || resendingOtp) && slowWake && (
+                      <p role="status" className="rounded-lg border border-[#BFDBFE] bg-[#EBF2FA] px-3 py-2 text-xs font-medium text-[#133B6B]">
+                        Waking the LokVani AI server from idle sleep — first sign-in may take ~30 seconds…
+                      </p>
+                    )}
+
+                    <TurnstileWidget
+                      onTokenChange={setTurnstileToken}
+                      resetTrigger={turnstileReset}
                     />
+
                     <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      className="absolute right-2 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded text-[#4B5563] hover:text-[#0B2545] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]"
+                      type="submit"
+                      disabled={loading || resendingOtp}
+                      className="w-full min-h-11 px-3 py-2 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] active:scale-[0.98] disabled:opacity-50 text-white button-md inline-flex items-center justify-center gap-2 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B] focus-visible:ring-offset-2"
                     >
-                      {showPassword ? <EyeSlash size={18} weight="regular" /> : <Eye size={18} weight="regular" />}
+                      <span>
+                        {resendingOtp
+                          ? "Sending 6-Digit Email Code…"
+                          : loading
+                          ? slowWake
+                            ? "Waking server & signing in…"
+                            : "Authenticating..."
+                          : type === "register"
+                          ? "Send 6-Digit Email Code"
+                          : "Sign in as Citizen"}
+                      </span>
+                      {!loading && !resendingOtp && <ArrowRight size={16} weight="regular" />}
                     </button>
-                  </div>
-                </div>
-
-                {loading && slowWake && (
-                  <p role="status" className="rounded-lg border border-[#BFDBFE] bg-[#EBF2FA] px-3 py-2 text-xs font-medium text-[#133B6B]">
-                    Waking the LokVani AI server from idle sleep — first sign-in may take ~30 seconds…
-                  </p>
+                  </>
                 )}
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full min-h-11 px-3 py-2 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] active:scale-[0.98] disabled:opacity-50 text-white button-md inline-flex items-center justify-center gap-2 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B] focus-visible:ring-offset-2"
-                >
-                  <span>
-                    {loading
-                      ? slowWake
-                        ? "Waking server & signing in…"
-                        : "Authenticating..."
-                      : type === "register"
-                      ? "Sign up as Citizen"
-                      : "Sign in as Citizen"}
-                  </span>
-                  {!loading && <ArrowRight size={16} weight="regular" />}
-                </button>
 
               </form>
 

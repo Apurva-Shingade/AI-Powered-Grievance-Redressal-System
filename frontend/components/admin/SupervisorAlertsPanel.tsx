@@ -29,6 +29,7 @@ export default function SupervisorAlertsPanel() {
   const session = useAdminSession();
   const sessionToken = session?.token;
   const [alerts, setAlerts] = useState<SupervisorAlert[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [pendingId, setPendingId] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -43,11 +44,15 @@ export default function SupervisorAlertsPanel() {
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
-      load().catch((cause) => {
-        if (active) {
-          setError(extractApiError(cause, "Could not load supervisor alerts."));
-        }
-      });
+      load()
+        .catch((cause) => {
+          if (active) {
+            setError(extractApiError(cause, "Could not load supervisor alerts."));
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
     });
     const timer = window.setInterval(() => {
       load().catch((cause) => {
@@ -88,7 +93,13 @@ export default function SupervisorAlertsPanel() {
     }
   };
 
-  if (!alerts.length && !error) return null;
+  if (loading && !alerts.length && !error) {
+    return (
+      <section aria-label="Loading supervisor SLA alerts" className="rounded-lg border border-[#E2DED5] bg-white p-4">
+        <div className="h-14 animate-pulse rounded-md bg-[#F7F5F0]" />
+      </section>
+    );
+  }
   return (
     <section aria-label="Supervisor SLA alerts" className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[#92400E]">
@@ -108,7 +119,20 @@ export default function SupervisorAlertsPanel() {
       </div>
       {error && <p role="alert" className="mb-2 text-sm font-semibold text-[#B91C1C]">{error}</p>}
       <div className="space-y-2">
-        {alerts.map((alert) => (
+        {alerts.length === 0 && !error ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FDE68A] bg-white px-3.5 py-2.5 text-xs text-[#4B5563]">
+            <span>All SLA timers are currently within threshold.</span>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={scanNow}
+              className="font-bold text-[#92400E] hover:underline cursor-pointer"
+            >
+              Run manual scan
+            </button>
+          </div>
+        ) : (
+          alerts.map((alert) => (
           <div key={alert.id} className="flex flex-col gap-2 rounded-md border border-[#FDE68A] bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-sm text-[#0B2545]">
               <strong>{alert.ticket_id}</strong> · {alert.category || "Grievance"} · {alert.threshold_percent}% SLA elapsed
@@ -123,7 +147,8 @@ export default function SupervisorAlertsPanel() {
               </button>
             ) : <span className="text-xs font-bold text-[#047857]">{alert.status === "CLOSED" ? "Closed" : "Acknowledged"}</span>}
           </div>
-        ))}
+        ))
+        )}
       </div>
     </section>
   );

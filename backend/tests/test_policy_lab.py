@@ -181,6 +181,9 @@ class LivePolicyLabTests(unittest.TestCase):
             self.assertEqual(n_now["department_id"], "D021")
             self.assertEqual(n_now["assigned_authority_id"], "auth-dept-d021")
             self.assertEqual(n_now["policy_version_applied"], 2)
+            self.assertEqual(n_now["original_created_at"], c001_nanded["original_created_at"])
+            self.assertNotEqual(n_now["sla_deadline"], c001_nanded["sla_deadline"])
+            self.assertEqual(n_now["current_sla_deadline"], n_now["sla_deadline"])
             self.assertEqual([f["name"] for f in n_now["missing_fields_json"]], ["landmark"])
 
             # Verify C001 Hadgaon local rule -> D001, 3d SLA, require_review=True

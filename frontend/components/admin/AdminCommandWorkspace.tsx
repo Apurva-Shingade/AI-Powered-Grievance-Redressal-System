@@ -65,10 +65,12 @@ import { useAdminSession } from "@/lib/admin-auth";
 import api, { extractApiError } from "@/lib/api";
 import {
   batchUpdateAuthorityRanks,
+  checkSilentFollowupsApi,
   evaluateSlaEscalationsApi,
   fetchAdminGrievances,
   fetchAuthorities,
   fetchHotspotAnalysis,
+  markAwaitingCitizenReplyApi,
   replaceCachedGrievance,
   sendAdminStatusUpdate,
   sendChecklistUpdate,
@@ -94,6 +96,7 @@ const AdminAnalyticsPanel = dynamic(() => import("@/components/AdminAnalyticsPan
 });
 import {
   formatCivicDate,
+  formatPlainStatusLabel,
   getChecklistForGrievance,
   useAuthoritiesStore,
   useGrievancesStore,
@@ -124,6 +127,7 @@ const ALL_STATUSES: GrievanceStatus[] = [
   "Pending",
   "OPEN",
   "HUMAN_REVIEW",
+  "HUMAN_VERIFICATION_REQUIRED",
   "Escalated to Rank #1",
   "ASSIGNED",
   "Transferred",
@@ -133,11 +137,22 @@ const ALL_STATUSES: GrievanceStatus[] = [
   "CLARIFICATION_NEEDED",
   "REOPENED_ESCALATED",
   "HUMAN_INTERVENTION_REQUIRED",
+  "NEEDS_SENIOR_INTERVENTION",
   "RESOLVED",
   "Resolved",
+  "CLOSED",
 ];
 
-const QUEUE_PAGE_SIZE = 15;
+const isResolvedCaseStatus = (status: string) =>
+  status === "Resolved" || status === "RESOLVED" || status === "CLOSED";
+
+const isWaitingForCitizenCase = (g: SimulatedGrievance) =>
+  !isResolvedCaseStatus(g.status) &&
+  (g.citizenReplyStatus === "AWAITING_REPLY" ||
+    g.citizenReplyStatus === "REMINDER_SENT" ||
+    g.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION");
+
+const QUEUE_PAGE_SIZE = 20;
 
 export default function AdminCommandWorkspace({
   initialTab = "queue",
@@ -169,6 +184,7 @@ export default function AdminCommandWorkspace({
     (tab: CommandTabKey) => {
       const routeMap: Partial<Record<CommandTabKey, string>> = {
         queue: "/admin",
+        hotspots: "/admin/hotspots",
         "live-policy": "/admin/policy-lab",
         map: "/admin/map",
         analytics: "/admin/analytics",
@@ -183,11 +199,12 @@ export default function AdminCommandWorkspace({
     },
     [pathname, router]
   );
-  const [tierFilter, setTierFilter] = useState<"ALL" | GrievanceTier>("ALL");
+  const [tierFilter, setTierFilter] = useState<"ALL" | "WAITING_FOR_CITIZEN" | GrievanceTier>("ALL");
   const [tahsilScope, setTahsilScope] = useState<"OWN_QUEUE" | "LOCAL_BODIES">("OWN_QUEUE");
   const [searchQuery, setSearchQuery] = useState("");
-  const debouncedSearch = useDebounce(searchQuery, 250);
+  const debouncedSearch = useDebounce(searchQuery, 300);
   const [queuePage, setQueuePage] = useState(0);
+  const refreshAbortRef = useRef<AbortController | null>(null);
   const [groupByIncident, setGroupByIncident] = useState(true);
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const [inspectedIncidentId, setInspectedIncidentId] = useState<string | null>(null);
@@ -215,6 +232,10 @@ export default function AdminCommandWorkspace({
   const [simulatedNowIso, setSimulatedNowIso] = useState<string | null>(null);
   const [slaClockBusy, setSlaClockBusy] = useState(false);
   const [slaClockNotice, setSlaClockNotice] = useState("");
+  const [followupBusy, setFollowupBusy] = useState(false);
+  const [followupNotice, setFollowupNotice] = useState("");
+  const [awaitingNoteDraft, setAwaitingNoteDraft] = useState("");
+  const [markingAwaitingBusy, setMarkingAwaitingBusy] = useState(false);
   const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
 
   useEffect(() => {
@@ -241,7 +262,7 @@ export default function AdminCommandWorkspace({
 
   const handleResetSimulatedClock = () => {
     setSimulatedOffsetHours(0);
-    setSlaClockNotice("Clock reset to Real Time.");
+    setSlaClockNotice("Demo clock reset to today.");
   };
 
   const handleRunSlaEscalationCheck = async () => {
@@ -253,38 +274,109 @@ export default function AdminCommandWorkspace({
       const result = await evaluateSlaEscalationsApi({
         simulatedNow: simulatedNowIso || undefined,
       });
+      const dayOffset = Math.round(simulatedOffsetHours / 24);
+      const clockLabel =
+        simulatedOffsetHours > 0
+          ? `Today + ${dayOffset} ${dayOffset === 1 ? "Day" : "Days"}`
+          : "Today";
       setSlaClockNotice(
-        `Scanned ${result.scannedCount} active grievances @ ${
-          simulatedOffsetHours > 0 ? `+${simulatedOffsetHours}h simulated` : "Real Time"
-        }: ${result.escalatedCount} escalated, ${result.skippedDuplicateCount} already-triggered skipped, ${result.humanInterventionCount} flagged Human Intervention Required.`
+        `Checked ${result.scannedCount} open ${
+          result.scannedCount === 1 ? "case" : "cases"
+        } (${clockLabel}): ${result.escalatedCount} moved up to next officer, ${
+          result.skippedDuplicateCount
+        } already checked earlier, ${
+          result.humanInterventionCount
+        } flagged as Needs District Collector Intervention.`
       );
       await fetchAdminGrievances();
       setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
-      setWorkflowError(extractApiError(requestError, "Could not run SLA escalation check."));
+      setWorkflowError(extractApiError(requestError, "Could not check overdue deadlines right now."));
     } finally {
       setSlaClockBusy(false);
     }
   };
 
+  const handleCheckPendingReplies = async () => {
+    if (followupBusy) return;
+    setFollowupBusy(true);
+    setWorkflowError("");
+    setFollowupNotice("");
+    try {
+      const res = await checkSilentFollowupsApi(true);
+      setFollowupNotice(
+        `Checked ${res.scannedCount} waiting ${
+          res.scannedCount === 1 ? "case" : "cases"
+        }: ${res.remindersSentCount} polite ${
+          res.remindersSentCount === 1 ? "reminder" : "reminders"
+        } sent, ${res.needsAttentionCount} flagged as Urgent — Needs Officer Attention, ${
+          res.autoClosedCount
+        } closed. ${res.note}`
+      );
+      await fetchAdminGrievances();
+      setTimelineRefreshSignal((n) => n + 1);
+    } catch (requestError) {
+      setWorkflowError(extractApiError(requestError, "Could not check pending citizen replies right now."));
+    } finally {
+      setFollowupBusy(false);
+    }
+  };
+
+  const handleMarkAwaitingReply = async (grievance: SimulatedGrievance) => {
+    if (markingAwaitingBusy) return;
+    setMarkingAwaitingBusy(true);
+    setWorkflowError("");
+    try {
+      const res = await markAwaitingCitizenReplyApi(
+        grievance.numericId,
+        awaitingNoteDraft.trim() || undefined
+      );
+      replaceCachedGrievance({
+        ...grievance,
+        citizenReplyStatus: res.citizenReplyStatus,
+        awaitingReplySince: res.awaitingReplySince,
+        reminderCount: res.reminderCount,
+      });
+      setAwaitingNoteDraft("");
+      setFollowupNotice(res.message);
+      await fetchAdminGrievances();
+      setTimelineRefreshSignal((n) => n + 1);
+    } catch (requestError) {
+      setWorkflowError(extractApiError(requestError, "Could not mark case as waiting for citizen reply."));
+    } finally {
+      setMarkingAwaitingBusy(false);
+    }
+  };
+
   const refreshBackend = useCallback(async () => {
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     setRefreshing(true);
     setWorkflowError("");
     try {
       const [, , hsBundle] = await Promise.all([
-        fetchAdminGrievances(),
+        fetchAdminGrievances(50, 0, { signal: controller.signal }),
         fetchAuthorities(),
         fetchHotspotAnalysis({ includeHistory: true, minGapDays: 14, pattern: "ALL" }).catch(
           () => null
         ),
       ]);
-      if (hsBundle) {
+      if (hsBundle && !controller.signal.aborted) {
         setHotspotAnalysis(hsBundle);
       }
     } catch (requestError) {
+      if (
+        (requestError as { name?: string })?.name === "AbortError" ||
+        (requestError as { code?: string })?.code === "ERR_CANCELED"
+      ) {
+        return;
+      }
       setWorkflowError(extractApiError(requestError, "Could not load the command desk data from the server."));
     } finally {
-      setRefreshing(false);
+      if (!controller.signal.aborted) {
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -373,7 +465,7 @@ export default function AdminCommandWorkspace({
     [authorities]
   );
 
-  // Scoped grievances according to Hierarchy Level
+  // Scoped grievances according to Hierarchy Level (including linked multi-department task queues)
   const scopedGrievances = useMemo(() => {
     if (tierLevel === "DISTRICT") {
       return grievances;
@@ -381,12 +473,20 @@ export default function AdminCommandWorkspace({
     if (tierLevel === "TAHSIL") {
       if (tahsilScope === "LOCAL_BODIES") {
         const localIds = new Set(authorities.filter((a) => a.tierLevel === "LOCAL_BODY").map((a) => a.id));
-        return grievances.filter((g) => localIds.has(g.assignedAuthorityId));
+        return grievances.filter(
+          (g) =>
+            localIds.has(g.assignedAuthorityId) ||
+            Boolean(g.tasksPreview?.some((t) => t.ownerAuthorityId && localIds.has(t.ownerAuthorityId)))
+        );
       }
       return grievances.filter((g) => g.assignedAuthorityId === session?.authorityId);
     }
-    // LOCAL_BODY sees strictly grievances assigned/transferred to their own body
-    return grievances.filter((g) => g.assignedAuthorityId === session?.authorityId);
+    // LOCAL_BODY sees grievances assigned directly OR owning a linked child task
+    return grievances.filter(
+      (g) =>
+        g.assignedAuthorityId === session?.authorityId ||
+        Boolean(g.tasksPreview?.some((t) => t.ownerAuthorityId === session?.authorityId))
+    );
   }, [authorities, grievances, session?.authorityId, tahsilScope, tierLevel]);
 
   const metrics = useMemo(() => {
@@ -424,10 +524,29 @@ export default function AdminCommandWorkspace({
     };
   }, [scopedGrievances]);
 
+  const waitingForCitizenCount = useMemo(
+    () => scopedGrievances.filter(isWaitingForCitizenCase).length,
+    [scopedGrievances]
+  );
+
+  const urgentAttentionCount = useMemo(
+    () =>
+      scopedGrievances.filter(
+        (g) =>
+          !isResolvedCaseStatus(g.status) &&
+          g.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION"
+      ).length,
+    [scopedGrievances]
+  );
+
   const filteredGrievances = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     return scopedGrievances.filter((g) => {
-      if (tierFilter !== "ALL" && g.tier !== tierFilter) return false;
+      if (tierFilter === "WAITING_FOR_CITIZEN") {
+        if (!isWaitingForCitizenCase(g)) return false;
+      } else if (tierFilter !== "ALL" && g.tier !== tierFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         g.id.toLowerCase().includes(q) ||
@@ -442,15 +561,35 @@ export default function AdminCommandWorkspace({
   }, [scopedGrievances, tierFilter, debouncedSearch]);
 
   const queueEntries = useMemo(() => {
+    const priorityScore = (g: SimulatedGrievance) => {
+      if (
+        !isResolvedCaseStatus(g.status) &&
+        (g.humanInterventionRequired ||
+          g.status === "NEEDS_SENIOR_INTERVENTION" ||
+          g.status === "HUMAN_INTERVENTION_REQUIRED")
+      ) {
+        return 3;
+      }
+      if (!isResolvedCaseStatus(g.status) && g.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION") {
+        return 2;
+      }
+      if (isWaitingForCitizenCase(g)) {
+        return 1;
+      }
+      return 0;
+    };
+
     if (!groupByIncident) {
-      return filteredGrievances.map((g) => ({
-        key: g.id,
-        representative: g,
-        members: [g],
-        rootIncidentId: g.rootIncidentId,
-        totalLinkedCount: Math.max(g.linkedReportsCount ?? g.incidentMemberCount ?? 1, 1),
-        workOrderId: g.incidentWorkOrderId || g.workOrderId,
-      }));
+      return [...filteredGrievances]
+        .sort((a, b) => priorityScore(b) - priorityScore(a))
+        .map((g) => ({
+          key: g.id,
+          representative: g,
+          members: [g],
+          rootIncidentId: g.rootIncidentId,
+          totalLinkedCount: Math.max(g.linkedReportsCount ?? g.incidentMemberCount ?? 1, 1),
+          workOrderId: g.incidentWorkOrderId || g.workOrderId,
+        }));
     }
 
     const scopedByKey = new Map<string, SimulatedGrievance[]>();
@@ -491,7 +630,9 @@ export default function AdminCommandWorkspace({
         workOrderId: representative.incidentWorkOrderId || representative.workOrderId,
       });
     });
-    return entries;
+    return entries.sort(
+      (a, b) => priorityScore(b.representative) - priorityScore(a.representative)
+    );
   }, [filteredGrievances, groupByIncident, scopedGrievances]);
 
   const queuePageCount = Math.max(1, Math.ceil(queueEntries.length / QUEUE_PAGE_SIZE));
@@ -862,50 +1003,52 @@ export default function AdminCommandWorkspace({
       <SupervisorAlertsPanel />
 
       {tierLevel !== "LOCAL_BODY" && metrics.activeEscalated > 0 && (
-        <ElectricBorder
-          theme="light"
-          color="#DC2626"
-          glowColor="#0B2545"
-          borderRadius={8}
-          thickness={1.5}
-          intensity={0.4}
-          speed={0.8}
-        >
-          <div className="rounded-lg bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#FECACA]">
-            <div className="flex items-start gap-3.5">
-              <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C]">
-                <Crown size={19} />
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
-                    Human Intervention Escalations Pending
-                  </span>
-                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-[#DC2626] text-white">
-                    {metrics.activeEscalated} Active
-                  </span>
+        <div className="relative overflow-hidden rounded-lg p-[2px]">
+          <ElectricBorder
+            theme="light"
+            color="#DC2626"
+            glowColor="#0B2545"
+            borderRadius={8}
+            thickness={1.5}
+            intensity={0.4}
+            speed={0.8}
+          >
+            <div className="rounded-lg bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-[#FECACA]">
+              <div className="flex items-start gap-3.5">
+                <div className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C]">
+                  <Crown size={19} />
                 </div>
-                <p className="text-sm sm:text-[15px] text-[#4B5563] mt-1">
-                  {tierLevel === "DISTRICT"
-                    ? "High-sensitivity problems require District Collectorate inspection and transfer to Tahsil or a specialized Local Body."
-                    : "Escalated ward problems at Tahsil tier await dispatch to Civil Hospital, Fire Brigade, Water Board, Sanitation, PWD, or MSEDCL."}
-                </p>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
+                      Human Intervention Escalations Pending
+                    </span>
+                    <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-[#DC2626] text-white">
+                      {metrics.activeEscalated} Active
+                    </span>
+                  </div>
+                  <p className="text-sm sm:text-[15px] text-[#4B5563] mt-1">
+                    {tierLevel === "DISTRICT"
+                      ? "High-sensitivity problems require District Collectorate inspection and transfer to Tahsil or a specialized Local Body."
+                      : "Escalated ward problems at Tahsil tier await dispatch to Civil Hospital, Fire Brigade, Water Board, Sanitation, PWD, or MSEDCL."}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                handleSelectWorkspaceTab("queue");
-                setTierFilter("TYPE_1_SENSITIVE");
-              }}
-              className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
-            >
-              <ShieldAlert size={15} />
-              Inspect Critical Queue
-            </button>
-          </div>
-        </ElectricBorder>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectWorkspaceTab("queue");
+                  setTierFilter("TYPE_1_SENSITIVE");
+                }}
+                className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
+              >
+                <ShieldAlert size={15} />
+                Inspect Critical Queue
+              </button>
+            </div>
+          </ElectricBorder>
+        </div>
       )}
 
       {/* Workspace Tab Strip */}
@@ -962,44 +1105,51 @@ export default function AdminCommandWorkspace({
 
       {activeTab === "queue" && (
         <div className="space-y-4">
-          {/* Simulated SLA Clock (Demo Mode) Bar */}
+          {/* Demo Time Controls Bar */}
           <div className="rounded-lg border border-[#E2DED5] bg-white p-4 shadow-xs space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-[#133B6B]">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#133B6B]">
                     <Clock size={14} />
-                    Simulated SLA Clock (Demo Mode)
+                    Demo Time Controls
                   </span>
                   <span
-                    className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
+                    className={`text-xs font-bold px-2.5 py-0.5 rounded-md border ${
                       simulatedOffsetHours > 0
                         ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
                         : "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]"
                     }`}
                   >
                     {simulatedOffsetHours > 0 && simulatedNowIso
-                      ? `+${simulatedOffsetHours}h Ahead (${new Date(simulatedNowIso).toLocaleString()})`
-                      : "Real Time Active"}
+                      ? `Today + ${Math.round(simulatedOffsetHours / 24)} ${
+                          Math.round(simulatedOffsetHours / 24) === 1 ? "Day" : "Days"
+                        } (${new Date(simulatedNowIso).toLocaleDateString()})`
+                      : "Today (Live Clock)"}
                   </span>
                 </div>
                 <p className="text-xs text-[#4B5563]">
-                  Advance simulated time to test L1 → L2 → L3 → Human Intervention Required SLA escalations without waiting in real time. Each trigger fires strictly once.
+                  Move the demo calendar forward to test Duty Officer, Supervisor, and Senior Officer deadlines without waiting in real time. Each missed deadline moves up once.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {([24, 48, 72] as const).map((hrs) => (
-                  <button
-                    key={hrs}
-                    type="button"
-                    onClick={() => handleAdvanceSimulatedClock(hrs)}
-                    className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-mono font-bold text-[#0B2545] cursor-pointer"
-                  >
-                    <FastForward size={13} className="text-[#133B6B]" />
-                    <span>+{hrs}h</span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => handleAdvanceSimulatedClock(24)}
+                  className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-bold text-[#0B2545] cursor-pointer"
+                >
+                  <FastForward size={13} className="text-[#133B6B]" />
+                  <span>Advance +1 Day</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdvanceSimulatedClock(48)}
+                  className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-bold text-[#0B2545] cursor-pointer"
+                >
+                  <FastForward size={13} className="text-[#133B6B]" />
+                  <span>Advance +2 Days</span>
+                </button>
                 <button
                   type="button"
                   disabled={simulatedOffsetHours === 0}
@@ -1007,7 +1157,7 @@ export default function AdminCommandWorkspace({
                   className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#F7F5F0] disabled:opacity-45 text-xs font-semibold text-[#4B5563] cursor-pointer"
                 >
                   <RotateCcw size={13} />
-                  <span>Reset to Real Time</span>
+                  <span>Reset to Today</span>
                 </button>
                 <button
                   type="button"
@@ -1017,7 +1167,7 @@ export default function AdminCommandWorkspace({
                 >
                   <Play size={13} />
                   <span>
-                    {slaClockBusy ? "Evaluating SLA…" : "Run SLA Escalation Check"}
+                    {slaClockBusy ? "Checking Deadlines…" : "Check Overdue Deadlines"}
                   </span>
                 </button>
               </div>
@@ -1033,15 +1183,82 @@ export default function AdminCommandWorkspace({
             )}
           </div>
 
+          {/* Waiting for Citizen Panel & Check Pending Replies */}
+          <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 shadow-xs space-y-2.5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-[#92400E]">
+                    Waiting for Citizen
+                  </span>
+                  <span className="rounded-md border border-[#FCD34D] bg-white px-2 py-0.5 text-xs font-bold text-[#92400E]">
+                    {waitingForCitizenCount} Open {waitingForCitizenCount === 1 ? "Case" : "Cases"}
+                  </span>
+                  {urgentAttentionCount > 0 && (
+                    <span className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-xs font-bold text-[#B91C1C]">
+                      Urgent — Needs Officer Attention ({urgentAttentionCount})
+                    </span>
+                  )}
+                  <span className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-xs font-bold text-[#047857]">
+                    Stay Open (No Reply)
+                  </span>
+                </div>
+                <p className="text-xs text-[#78350F]">
+                  Cases waiting for citizen details or repair confirmation never close automatically. Send reminders or bring urgent silent cases to the top of the queue.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTierFilter((prev) =>
+                      prev === "WAITING_FOR_CITIZEN" ? "ALL" : "WAITING_FOR_CITIZEN"
+                    );
+                    setQueuePage(0);
+                  }}
+                  className={`h-9 px-3.5 rounded-md border text-xs font-bold cursor-pointer transition-colors ${
+                    tierFilter === "WAITING_FOR_CITIZEN"
+                      ? "border-[#92400E] bg-[#92400E] text-white"
+                      : "border-[#FCD34D] bg-white text-[#92400E] hover:bg-[#FEF3C7]"
+                  }`}
+                >
+                  {tierFilter === "WAITING_FOR_CITIZEN"
+                    ? "Show All Cases"
+                    : `Waiting for Citizen (${waitingForCitizenCount})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={followupBusy}
+                  onClick={() => void handleCheckPendingReplies()}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#B45309] hover:bg-[#92400E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Clock size={13} />
+                  <span>{followupBusy ? "Checking Replies…" : "Check Pending Replies"}</span>
+                </button>
+              </div>
+            </div>
+
+            {followupNotice && (
+              <div
+                role="status"
+                className="rounded-md border border-[#FCD34D] bg-white px-3.5 py-2 text-xs font-semibold text-[#78350F]"
+              >
+                {followupNotice}
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E2DED5] p-4 shadow-xs">
             <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
               {(
                 [
                   { key: "ALL", label: `All (${scopedGrievances.length})` },
-                  { key: "TYPE_1_SENSITIVE", label: `Type 1 · Sensitive (${metrics.type1Count})` },
-                  { key: "TYPE_2_AUTOMATED", label: `Type 2 · Automated (${metrics.type2Count})` },
+                  { key: "WAITING_FOR_CITIZEN", label: `Waiting for Citizen (${waitingForCitizenCount})` },
+                  { key: "TYPE_1_SENSITIVE", label: `Priority Review (${metrics.type1Count})` },
+                  { key: "TYPE_2_AUTOMATED", label: `Standard Dispatch (${metrics.type2Count})` },
                   ...(tierLevel === "DISTRICT"
-                    ? [{ key: "TYPE_3_INVALID" as const, label: `Type 3 · Manual Review (${metrics.type3Count})` }]
+                    ? [{ key: "TYPE_3_INVALID" as const, label: `Needs Clarification (${metrics.type3Count})` }]
                     : []),
                 ] as const
               ).map((chip) => (
@@ -1203,23 +1420,73 @@ export default function AdminCommandWorkspace({
                             Loop Escalated
                           </span>
                         )}
+                        {g.beforePhotoUrl && (
+                          <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]">
+                            Before Photo Stored
+                          </span>
+                        )}
+                        {(g.tasksPreview || [])
+                          .filter((t) =>
+                            tierLevel === "LOCAL_BODY"
+                              ? t.ownerAuthorityId === session?.authorityId
+                              : true
+                          )
+                          .map((t) => (
+                            <span
+                              key={t.taskId}
+                              className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                                t.status === "READY"
+                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                                  : t.status === "BLOCKED"
+                                  ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                                  : t.status === "ESCALATED"
+                                  ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                                  : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                              }`}
+                            >
+                              {t.taskId} · {t.ownerDepartmentId} [{t.status}]
+                            </span>
+                          ))}
                         {(() => {
                           const roleMeta = getEscalationBadgeMeta({
                             escalationLevel: g.escalationLevel,
                             ownerRole: g.ownerRole,
                             humanInterventionRequired: g.humanInterventionRequired,
+                            status: g.status,
                           });
                           return (
                             <span
-                              className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
+                              className={`text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
                             >
                               {roleMeta.label}
                             </span>
                           );
                         })()}
+                        {isWaitingForCitizenCase(g) && (
+                          <>
+                            {g.citizenReplyStatus === "REMINDER_SENT" && (
+                              <span className="text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#FCD34D] bg-[#FFFBEB] text-[#B45309]">
+                                Reminder Sent
+                              </span>
+                            )}
+                            {g.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" && (
+                              <span className="text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]">
+                                Urgent — Needs Officer Attention
+                              </span>
+                            )}
+                            {g.citizenReplyStatus === "AWAITING_REPLY" && (
+                              <span className="text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]">
+                                Waiting for Citizen
+                              </span>
+                            )}
+                            <span className="text-xs font-bold px-2.5 py-0.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]">
+                              Stay Open (No Reply)
+                            </span>
+                          </>
+                        )}
                         {(g.reopenCount ?? 0) > 0 && (
-                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]">
-                            Reopened ×{g.reopenCount}
+                          <span className="text-xs font-bold px-2 py-0.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]">
+                            Reopened {g.reopenCount} {g.reopenCount === 1 ? "time" : "times"}
                           </span>
                         )}
                       </div>
@@ -1299,42 +1566,48 @@ export default function AdminCommandWorkspace({
                           </div>
                         )}
 
-                      {/* Level 3 Local Body gets direct Solved / Not Solved execution controls */}
+                      {/* Level 3 Local Body gets direct Solved / Not Solved execution controls when primary owner */}
                       {tierLevel === "LOCAL_BODY" ? (
-                        (() => {
-                          const queueBlockedByTasks =
-                            g.status !== "Resolved" &&
-                            (g.requiredTasksTotal ?? 0) > 0 &&
-                            (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
-                          return (
-                            <button
-                              type="button"
-                              disabled={queueBlockedByTasks}
-                              title={
-                                queueBlockedByTasks
-                                  ? `${g.requiredTasksCompleted ?? 0} / ${g.requiredTasksTotal} required tasks completed`
-                                  : undefined
-                              }
-                              onClick={() =>
-                                handleStatusChange(
-                                  g.id,
-                                  g.status === "Resolved" ? "In Progress" : "Resolved",
-                                  g.resolutionNote
-                                )
-                              }
-                              className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                                g.status === "Resolved"
-                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808] hover:bg-[#D1FAE5]"
-                                  : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#138808] hover:text-[#138808]"
-                              }`}
-                            >
-                              <CheckCircle2 size={15} />
-                              <span>
-                                {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
-                              </span>
-                            </button>
-                          );
-                        })()
+                        g.assignedAuthorityId === session?.authorityId ? (
+                          (() => {
+                            const queueBlockedByTasks =
+                              g.status !== "Resolved" &&
+                              (g.requiredTasksTotal ?? 0) > 0 &&
+                              (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
+                            return (
+                              <button
+                                type="button"
+                                disabled={queueBlockedByTasks}
+                                title={
+                                  queueBlockedByTasks
+                                    ? `${g.requiredTasksCompleted ?? 0} / ${g.requiredTasksTotal} required tasks completed`
+                                    : undefined
+                                }
+                                onClick={() =>
+                                  handleStatusChange(
+                                    g.id,
+                                    g.status === "Resolved" ? "In Progress" : "Resolved",
+                                    g.resolutionNote
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                                  g.status === "Resolved"
+                                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808] hover:bg-[#D1FAE5]"
+                                    : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#138808] hover:text-[#138808]"
+                                }`}
+                              >
+                                <CheckCircle2 size={15} />
+                                <span>
+                                  {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
+                                </span>
+                              </button>
+                            );
+                          })()
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 h-10 px-3 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-bold text-[#1D4ED8]">
+                            Linked Task Assigned
+                          </span>
+                        )
                       ) : (
                         <select
                           aria-label={`Update status for ${g.id}`}
@@ -1345,14 +1618,17 @@ export default function AdminCommandWorkspace({
                           className="h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-xs sm:text-sm font-semibold text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
                         >
                           {ALL_STATUSES.map((st) => {
-                            const isResolveOption = st === "Resolved" || st === "RESOLVED";
+                            const isResolveOption =
+                              st === "Resolved" || st === "RESOLVED" || st === "CLOSED";
                             const blockedResolve =
                               isResolveOption &&
                               (g.requiredTasksTotal ?? 0) > 0 &&
                               (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
                             return (
                               <option key={st} value={st} disabled={blockedResolve}>
-                                {blockedResolve ? `${st} (Tasks incomplete)` : st}
+                                {blockedResolve
+                                  ? `${formatPlainStatusLabel(st)} (Finish tasks first)`
+                                  : formatPlainStatusLabel(st)}
                               </option>
                             );
                           })}
@@ -1490,9 +1766,41 @@ export default function AdminCommandWorkspace({
               );
             })}
 
-            {queueEntries.length === 0 && (
-              <div className="rounded-lg border border-[#E2DED5] bg-white p-10 text-center text-base text-[#4B5563]">
-                No grievances assigned to this view right now.
+            {refreshing && pagedEntries.length === 0 && (
+              <div className="space-y-3" aria-label="Loading queue items">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="h-36 animate-pulse rounded-lg border border-[#E2DED5] bg-white" />
+                ))}
+              </div>
+            )}
+
+            {!refreshing && queueEntries.length === 0 && (
+              <div className="rounded-lg border border-[#E2DED5] bg-white p-10 text-center space-y-3">
+                <p className="text-base font-medium text-[#4B5563]">
+                  No grievances match this queue filter right now.
+                </p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {(searchQuery.trim() || tierFilter !== "ALL") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setTierFilter("ALL");
+                        setQueuePage(0);
+                      }}
+                      className="inline-flex h-9 items-center rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-4 text-xs font-bold text-[#0B2545] hover:bg-[#EFECE6] cursor-pointer"
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void refreshBackend()}
+                    className="inline-flex h-9 items-center rounded-md bg-[#0B2545] px-4 text-xs font-bold text-white hover:bg-[#133B6B] cursor-pointer"
+                  >
+                    Refresh Queue
+                  </button>
+                </div>
               </div>
             )}
             {queueEntries.length > QUEUE_PAGE_SIZE && (
@@ -1993,18 +2301,19 @@ export default function AdminCommandWorkspace({
                   >
                     {inspected.tierLabel}
                   </span>
-                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E2DED5] text-[#0B2545]">
-                    {inspected.status}
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E2DED5] text-[#0B2545]">
+                    {formatPlainStatusLabel(inspected.status)}
                   </span>
                   {(() => {
                     const roleMeta = getEscalationBadgeMeta({
                       escalationLevel: inspected.escalationLevel,
                       ownerRole: inspected.ownerRole,
                       humanInterventionRequired: inspected.humanInterventionRequired,
+                      status: inspected.status,
                     });
                     return (
                       <span
-                        className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
+                        className={`text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
                       >
                         {roleMeta.label}
                       </span>
@@ -2098,6 +2407,68 @@ export default function AdminCommandWorkspace({
                 simulatedNowIso={simulatedNowIso}
                 refreshSignal={timelineRefreshSignal}
               />
+
+              {/* Citizen Reply & Silent Case Control */}
+              {!isResolvedCaseStatus(inspected.status) && (
+                <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#92400E]">
+                      Citizen Follow-Up &amp; Reply Status
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {inspected.citizenReplyStatus === "REMINDER_SENT" && (
+                        <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
+                          Reminder Sent
+                        </span>
+                      )}
+                      {inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" && (
+                        <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-bold text-[#B91C1C]">
+                          Urgent — Needs Officer Attention
+                        </span>
+                      )}
+                      {inspected.citizenReplyStatus === "AWAITING_REPLY" && (
+                        <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                          Waiting for Citizen
+                        </span>
+                      )}
+                      {inspected.citizenReplyStatus === "REPLIED" && (
+                        <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                          Citizen Replied
+                        </span>
+                      )}
+                      {isWaitingForCitizenCase(inspected) && (
+                        <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                          Stay Open (No Reply)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-xs text-[#78350F]">
+                    Need the citizen to confirm a repair or share extra details? Mark this case as waiting — no reply never closes a case automatically.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={awaitingNoteDraft}
+                      onChange={(e) => setAwaitingNoteDraft(e.target.value)}
+                      placeholder="Optional note for citizen (e.g., Confirm water pressure is back)"
+                      className="flex-1 h-9 px-3 rounded-md border border-[#FCD34D] bg-white text-xs text-[#0B2545] focus:border-[#B45309] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={markingAwaitingBusy}
+                      onClick={() => void handleMarkAwaitingReply(inspected)}
+                      className="shrink-0 h-9 px-3.5 rounded-md bg-[#B45309] hover:bg-[#92400E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                    >
+                      {markingAwaitingBusy
+                        ? "Updating…"
+                        : isWaitingForCitizenCase(inspected)
+                        ? "Reset Waiting Timer"
+                        : "Request Citizen Reply"}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <LinkedTasksPanel
                 key={inspected.numericId}

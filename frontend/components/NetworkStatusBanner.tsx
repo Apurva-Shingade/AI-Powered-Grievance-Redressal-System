@@ -11,12 +11,12 @@ export default function NetworkStatusBanner() {
 
   const isOffline = !online || issue === "offline";
   const label = isOffline
-    ? "Offline mode"
+    ? "No internet connection"
     : issue === "rate_limited"
-      ? "Traffic spike limit"
+      ? "Busy right now — please wait"
       : issue === "slow"
-        ? "Slow connection"
-        : "Unstable connection";
+        ? "Slow internet connection"
+        : "Weak connection";
 
   return (
     <div

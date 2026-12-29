@@ -39,6 +39,9 @@ def _env_float(name: str, default: float, minimum: float) -> float:
         return default
 
 
+APP_ENV = os.getenv("APP_ENV", "").strip().lower()
+IS_PRODUCTION = bool(os.getenv("RENDER") or APP_ENV in {"production", "prod"})
+
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 if not DATABASE_URL:
     DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'igrs.db').as_posix()}"
@@ -49,6 +52,14 @@ elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL.removeprefix("postgresql://")
 
 _raw_jwt_secret = os.getenv("JWT_SECRET", "").strip()
+if IS_PRODUCTION and (
+    not _raw_jwt_secret
+    or len(_raw_jwt_secret) < 32
+    or _raw_jwt_secret.lower().startswith(("dev-", "test-", "changeme", "replace-with"))
+):
+    raise RuntimeError(
+        "JWT_SECRET must be configured with a strong >=32-character random secret in production."
+    )
 if not _raw_jwt_secret:
     _config_logger.warning(
         "JWT_SECRET is not set; using an ephemeral per-process secret (tokens will invalidate on restart or across workers)."
@@ -56,6 +67,26 @@ if not _raw_jwt_secret:
 JWT_SECRET = _raw_jwt_secret or token_urlsafe(48)
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = _env_int("ACCESS_TOKEN_EXPIRE_MINUTES", 1440, 5)
+
+AUTH_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "lokvani_session").strip() or "lokvani_session"
+_raw_cookie_samesite = os.getenv(
+    "AUTH_COOKIE_SAMESITE",
+    "none" if IS_PRODUCTION else "lax",
+).strip().lower()
+AUTH_COOKIE_SAMESITE = _raw_cookie_samesite if _raw_cookie_samesite in {"lax", "strict", "none"} else "lax"
+AUTH_COOKIE_SECURE = _env_bool("AUTH_COOKIE_SECURE", IS_PRODUCTION)
+
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+REQUIRE_TURNSTILE = _env_bool("REQUIRE_TURNSTILE", bool(TURNSTILE_SECRET_KEY))
+TURNSTILE_VERIFY_URL = (
+    os.getenv("TURNSTILE_VERIFY_URL", "https://challenges.cloudflare.com/turnstile/v0/siteverify").strip()
+    or "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+)
+
+# Env-gated Sentry error monitoring with strict PII scrubbing
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "").strip() or (APP_ENV or "development")
+SENTRY_TRACES_SAMPLE_RATE = _env_float("SENTRY_TRACES_SAMPLE_RATE", 0.1, 0.0)
 
 _configured_origins = os.getenv("CORS_ORIGINS", "").strip()
 _frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
@@ -95,6 +126,7 @@ SLA_ALERT_THRESHOLD = min(1.0, _env_float("SLA_ALERT_THRESHOLD", 0.75, 0.05))
 RECURRENCE_THRESHOLD = _env_int("RECURRENCE_THRESHOLD", 3, 2)
 RECURRENCE_WINDOW_DAYS = _env_int("RECURRENCE_WINDOW_DAYS", 30, 1)
 PROACTIVE_SLA_AUTO_EVALUATE = _env_bool("PROACTIVE_SLA_AUTO_EVALUATE", True)
+HOTSPOT_MIN_RECURRENCE_GAP_DAYS = _env_int("HOTSPOT_MIN_RECURRENCE_GAP_DAYS", 14, 1)
 
 # Autonomous tool execution, external webhook relay & simulated notifications
 WEBHOOK_URL = (
@@ -130,4 +162,15 @@ POLICY_UPDATES_DIR = Path(
     or (BACKEND_DIR.parent / "HackFusion_Policy_Updates")
 )
 DEFAULT_ESCALATION_HOURS = "24|12"
+
+# Email OTP signup & password-change configuration
+OTP_EXPIRY_MINUTES = _env_int("OTP_EXPIRY_MINUTES", 10, 1)
+OTP_MAX_ATTEMPTS = _env_int("OTP_MAX_ATTEMPTS", 5, 1)
+AUTH_REQUIRE_SIGNUP_OTP = _env_bool("AUTH_REQUIRE_SIGNUP_OTP", True)
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = _env_int("SMTP_PORT", 587, 1)
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip()
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip() or SMTP_USER or "no-reply@lokvani.gov.in"
+SMTP_USE_TLS = _env_bool("SMTP_USE_TLS", True)
 

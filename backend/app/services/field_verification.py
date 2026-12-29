@@ -36,11 +36,13 @@ from app.services.incident_service import (
 )
 from app.services import observability_service
 from app.services.observability_service import observe_policy, redact_pii
+from app.services.task_orchestrator import assert_parent_can_close
 
 
 logger = logging.getLogger("lokvani.field_verification")
 
-MAX_PHOTO_BYTES = 8 * 1024 * 1024  # 8 MB per uploaded photo
+MAX_PHOTO_BYTES = 8 * 1024 * 1024  # 8 MB per officer verification upload
+MAX_CITIZEN_PHOTO_BYTES = 5 * 1024 * 1024  # 5 MB per citizen evidence upload
 _PREVIEW_MAX_SIDE = 960
 _PHASH_GLOBAL_THRESHOLD = 10
 _PHASH_CROP_THRESHOLD = 8
@@ -67,7 +69,7 @@ class _ImageAnalysis:
     exif_lat: Optional[float]
     exif_lng: Optional[float]
     preview_bytes: bytes
-    preview_mime: str = "image/jpeg"
+    preview_mime: str = "image/webp"
 
 
 def format_verification_code(numeric_id: int) -> str:
@@ -180,13 +182,18 @@ def _extract_exif_metadata(img: Image.Image) -> tuple[Optional[datetime], Option
     return timestamp, lat, lng
 
 
-def _analyze_image_bytes(raw_bytes: bytes, *, label: str) -> _ImageAnalysis:
+def _analyze_image_bytes(
+    raw_bytes: bytes,
+    *,
+    label: str,
+    max_bytes: int = MAX_PHOTO_BYTES,
+) -> _ImageAnalysis:
     if not raw_bytes:
         raise HTTPException(status_code=400, detail=f"Uploaded {label} photo is empty.")
-    if len(raw_bytes) > MAX_PHOTO_BYTES:
+    if len(raw_bytes) > max_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"{label.capitalize()} photo exceeds maximum allowed size ({MAX_PHOTO_BYTES // (1024 * 1024)} MB).",
+            detail=f"{label.capitalize()} photo exceeds maximum allowed size ({max_bytes // (1024 * 1024)} MB).",
         )
 
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
@@ -234,11 +241,11 @@ def _analyze_image_bytes(raw_bytes: bytes, *, label: str) -> _ImageAnalysis:
     elif (sharp_p95 < 5.0 and sharpness < 1.5) or luma_std < 6.0:
         clarity_reason = "Image appears too blurry or lacks visible surface detail for clear verification"
 
-    # Store clean web-safe JPEG preview bytes
+    # Store resized, compressed WebP bytes cleanly after EXIF metadata & fingerprints are extracted
     preview_img = rgb.copy()
     preview_img.thumbnail((_PREVIEW_MAX_SIDE, _PREVIEW_MAX_SIDE), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    preview_img.save(buf, format="JPEG", quality=82, optimize=True)
+    preview_img.save(buf, format="WEBP", quality=82, method=4)
     preview_bytes = buf.getvalue()
 
     return _ImageAnalysis(
@@ -254,7 +261,28 @@ def _analyze_image_bytes(raw_bytes: bytes, *, label: str) -> _ImageAnalysis:
         exif_lat=exif_lat,
         exif_lng=exif_lng,
         preview_bytes=preview_bytes,
+        preview_mime="image/webp",
     )
+
+
+def analyze_citizen_before_photo(raw_bytes: bytes, filename: Optional[str] = None) -> dict[str, Any]:
+    """Validate and fingerprint a citizen-uploaded evidence photo as baseline before_photo."""
+    info = _analyze_image_bytes(
+        raw_bytes,
+        label="before evidence",
+        max_bytes=MAX_CITIZEN_PHOTO_BYTES,
+    )
+    safe_name = os.path.basename((filename or "").strip())[:220] or "citizen_before.jpg"
+    return {
+        "sha256": info.sha256,
+        "phash_packed": info.phash_packed,
+        "preview_bytes": info.preview_bytes,
+        "preview_mime": info.preview_mime,
+        "filename": safe_name,
+        "exif_timestamp": info.exif_timestamp,
+        "exif_lat": info.exif_lat,
+        "exif_lng": info.exif_lng,
+    }
 
 
 def _unpack_phash(packed: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -451,6 +479,7 @@ def verification_to_payload(row: models.RepairVerification) -> dict[str, Any]:
         "scene_consistent": row.scene_consistent,
         "human_decision": row.human_decision,
         "advisory_only": True,
+        "advisory_note": "Advisory Only — AI assessment alone cannot prove a repair happened",
         "reviewer_note": row.reviewer_note,
         "reviewed_by": row.reviewed_by,
         "reviewed_at": row.reviewed_at,
@@ -499,6 +528,10 @@ def run_repair_verification(
         ),
         None,
     )
+    citizen_before_bytes = getattr(grievance, "before_photo_bytes", None)
+    citizen_before_sha256 = getattr(grievance, "before_photo_sha256", None)
+    citizen_before_phash = getattr(grievance, "before_photo_phash", None)
+    citizen_before_mime = getattr(grievance, "before_photo_mime", None)
 
     # 1. Reuse & Cropped-Copy Anti-Spoofing Checks
     reuse_found = False
@@ -526,6 +559,19 @@ def run_repair_verification(
             if crop_msg:
                 suspicious_signals.append(
                     f"After photo appears reused or cropped from the baseline before photo ({crop_msg})."
+                )
+                reuse_found = True
+    elif citizen_before_bytes is not None:
+        if citizen_before_sha256 and after_info.sha256 == citizen_before_sha256:
+            suspicious_signals.append(
+                "After photo is an exact duplicate of the citizen's uploaded before photo (SHA-256 match)."
+            )
+            reuse_found = True
+        else:
+            crop_msg = _perceptual_match_reason(after_info, citizen_before_phash)
+            if crop_msg:
+                suspicious_signals.append(
+                    f"After photo appears reused or cropped from the citizen's uploaded before photo ({crop_msg})."
                 )
                 reuse_found = True
 
@@ -556,6 +602,7 @@ def run_repair_verification(
         (getattr(grievance, "evidence_mode", None) or "").lower() == "before_after"
         and before_info is None
         and same_case_prior_before is None
+        and citizen_before_bytes is None
     ):
         uncertain_signals.append(
             "Policy evidence_mode=before_after requires paired before and after photos — upload the before photo alongside after proof; this does not prove misconduct."
@@ -564,12 +611,16 @@ def run_repair_verification(
     # 2. Image Clarity Check (strictly uncertain_signals, never false accusation)
     if after_info.is_low_clarity and after_info.clarity_reason:
         uncertain_signals.append(
-            f"{after_info.clarity_reason} — request a clearer photo; this does not prove misconduct."
+            f"{after_info.clarity_reason} — request more evidence; does not prove misconduct or cheating."
         )
 
-    # 3. Geospatial Location Check (EXIF first, optional fallback coords)
+    # 3. Geospatial Location Check (EXIF first, optional fallback coords; complaint GPS or citizen photo EXIF GPS)
     complaint_lat = _float_or_none(grievance.latitude)
+    if complaint_lat is None:
+        complaint_lat = _float_or_none(getattr(grievance, "before_photo_lat", None))
     complaint_lng = _float_or_none(grievance.longitude)
+    if complaint_lng is None:
+        complaint_lng = _float_or_none(getattr(grievance, "before_photo_lng", None))
     effective_lat = after_info.exif_lat
     effective_lng = after_info.exif_lng
     used_fallback_coords = False
@@ -594,7 +645,7 @@ def run_repair_verification(
                     f"Device fallback coordinates within 150m of complaint ({distance_meters:.0f}m away)."
                 )
                 uncertain_signals.append(
-                    "EXIF GPS metadata missing in image file (evaluated optional fallback coordinates) — request camera GPS photo if needed; this does not prove misconduct."
+                    "EXIF GPS metadata missing in image file (evaluated optional fallback coordinates) — request more evidence; does not prove misconduct or cheating."
                 )
             else:
                 matched_signals.append(
@@ -606,16 +657,16 @@ def run_repair_verification(
             )
         else:
             uncertain_signals.append(
-                f"Photo taken {distance_meters:.0f}m from complaint coordinates (150m–500m margin) — verify nearby landmark; this does not prove misconduct."
+                f"Photo taken {distance_meters:.0f}m from complaint coordinates (150m–500m margin) — request more evidence; does not prove misconduct or cheating."
             )
     else:
         if complaint_lat is None or complaint_lng is None:
             uncertain_signals.append(
-                "Original complaint lacks GPS coordinates — distance check skipped; this does not prove misconduct."
+                "Original complaint lacks GPS coordinates — distance check skipped; request more evidence; does not prove misconduct or cheating."
             )
         else:
             uncertain_signals.append(
-                "GPS metadata missing — request additional location evidence; this does not prove misconduct."
+                "Missing GPS metadata — request more evidence; does not prove misconduct or cheating."
             )
 
     # 4. Timestamp Check (EXIF DateTimeOriginal first, optional fallback captured_at)
@@ -639,7 +690,7 @@ def run_repair_verification(
                     f"Fallback capture timestamp ({effective_ts.isoformat(timespec='minutes')}Z) occurs after complaint filing."
                 )
                 uncertain_signals.append(
-                    "EXIF timestamp metadata missing — request original timestamped image; this does not prove misconduct."
+                    "EXIF timestamp metadata missing — request more evidence; does not prove misconduct or cheating."
                 )
             else:
                 matched_signals.append(
@@ -647,14 +698,18 @@ def run_repair_verification(
                 )
     else:
         uncertain_signals.append(
-            "Timestamp metadata missing — request additional evidence; this does not prove misconduct."
+            "Missing timestamp metadata — request more evidence; does not prove misconduct or cheating."
         )
 
     # 5. Gemini 2.5 Flash Vision Comparison (Advisory Only) + Langfuse Observability Trace
     compare_before_bytes = (
         before_info.preview_bytes
         if before_info is not None
-        else (same_case_prior_before.before_photo_bytes if same_case_prior_before else None)
+        else (
+            same_case_prior_before.before_photo_bytes
+            if same_case_prior_before
+            else citizen_before_bytes
+        )
     )
     triage_tier = grievance.triage.tier if grievance.triage else "TYPE_2_AUTOMATED"
     trace_seed = f"ver-{grievance.id}-{after_info.sha256[:12]}-{secrets.token_hex(8)}"
@@ -676,7 +731,7 @@ def run_repair_verification(
         if vision_res.get("image_unclear_or_obstructed"):
             note = vision_res.get("clarity_note") or "Submitted repair image is blurry, obstructed, or unclear"
             uncertain_signals.append(
-                f"{note} — request clearer photo; this does not prove misconduct."
+                f"{note} — request more evidence; does not prove misconduct or cheating."
             )
         elif scene_consistent is False and compare_before_bytes is not None:
             suspicious_signals.append(
@@ -688,7 +743,7 @@ def run_repair_verification(
             )
         elif not vision_res.get("available"):
             uncertain_signals.append(
-                "Automated Vision model comparison unavailable — human side-by-side comparison required; this does not prove misconduct."
+                "Automated Vision model comparison unavailable — human side-by-side comparison required; request more evidence; does not prove misconduct or cheating."
             )
 
         # 6. Deterministic Verdict (AI never auto-closes!)
@@ -742,25 +797,41 @@ def run_repair_verification(
         before_sha256=(
             before_info.sha256
             if before_info is not None
-            else (same_case_prior_before.before_sha256 if same_case_prior_before else None)
+            else (
+                same_case_prior_before.before_sha256
+                if same_case_prior_before
+                else citizen_before_sha256
+            )
         ),
         after_sha256=after_info.sha256,
         before_phash=(
             before_info.phash_packed
             if before_info is not None
-            else (same_case_prior_before.before_phash if same_case_prior_before else None)
+            else (
+                same_case_prior_before.before_phash
+                if same_case_prior_before
+                else citizen_before_phash
+            )
         ),
         after_phash=after_info.phash_packed,
         before_photo_bytes=(
             before_info.preview_bytes
             if before_info is not None
-            else (same_case_prior_before.before_photo_bytes if same_case_prior_before else None)
+            else (
+                same_case_prior_before.before_photo_bytes
+                if same_case_prior_before
+                else citizen_before_bytes
+            )
         ),
         after_photo_bytes=after_info.preview_bytes,
         before_mime_type=(
             before_info.preview_mime
             if before_info is not None
-            else (same_case_prior_before.before_mime_type if same_case_prior_before else None)
+            else (
+                same_case_prior_before.before_mime_type
+                if same_case_prior_before
+                else citizen_before_mime
+            )
         ),
         after_mime_type=after_info.preview_mime,
         exif_timestamp=effective_ts,
@@ -866,6 +937,7 @@ def review_repair_verification(
     verification.reviewed_at = now
 
     if human_decision == "APPROVED":
+        assert_parent_can_close(db, grievance.id)
         next_status = "CLOSED"
         event_type = "REPAIR_VERIFICATION_APPROVED"
         action_name = "REPAIR_VERIFICATION_APPROVED"

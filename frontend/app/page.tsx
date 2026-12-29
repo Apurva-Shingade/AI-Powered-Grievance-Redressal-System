@@ -106,27 +106,27 @@ export default function HomePage() {
 
   const carouselSlides = [
     {
-      src: "/civic-action-hero.jpg",
+      src: "/civic-action-hero.webp",
       alt: "Water main and roadway drainage repair crew inspecting reported grievance",
       code: "GRV 2409 · WATER MAIN AND DRAINAGE",
     },
     {
-      src: "/pexels-dibakar-roy-2432543-26202097.jpg",
+      src: "/pexels-dibakar-roy-2432543-26202097.webp",
       alt: "Monsoon street flooding and barricade inspection",
       code: "GRV 2402 · STORM WATER RELIEF",
     },
     {
-      src: "/pexels-tomfisk-5526877.jpg",
+      src: "/pexels-tomfisk-5526877.webp",
       alt: "Industrial riverfront discharge inspection and sealing",
       code: "GRV 2398 · POLLUTION CONTROL",
     },
     {
-      src: "/pexels-francesco-ungaro-9953451.jpg",
+      src: "/pexels-francesco-ungaro-9953451.webp",
       alt: "Damaged municipal streetlight pole replacement",
       code: "GRV 2395 · STREETLIGHT REPAIR",
     },
     {
-      src: "/pexels-sametcolakoglu-12894972.jpg",
+      src: "/pexels-sametcolakoglu-12894972.webp",
       alt: "Urban pedestrian bottleneck barrier deployment",
       code: "GRV 2404 · URBAN TRANSIT",
     },
@@ -365,10 +365,11 @@ export default function HomePage() {
                 <figure className="rounded-2xl border border-[#E2DED5] bg-white p-2 shadow-xs">
                   <div className="relative aspect-[16/9] w-full overflow-hidden rounded-lg bg-[#EFECE6]">
                     <Image
-                      src="/civic-action-hero.jpg"
+                      src="/civic-action-hero.webp"
                       alt="Municipal civic engineering crew repairing reported neighborhood water main and roadway drainage with resident"
                       fill
                       priority
+                      sizes="(max-width: 1024px) 100vw, 50vw"
                       className="object-cover"
                     />
                   </div>

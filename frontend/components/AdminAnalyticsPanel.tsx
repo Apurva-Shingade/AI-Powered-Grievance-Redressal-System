@@ -199,9 +199,10 @@ export default function AdminAnalyticsPanel({
           )}
 
           {loading ? (
-            <div className="h-[210px] sm:h-[260px] flex items-center justify-center font-mono text-xs text-[#525860]">
-              Loading projection series...
-            </div>
+            <div
+              className="h-[210px] sm:h-[260px] animate-pulse rounded-[4px] bg-[#FAF9F6] border border-[#E2DED5]"
+              aria-label="Loading forecast chart"
+            />
           ) : forecastData.length > 0 ? (
             <ChartContainer config={forecastChartConfig} className="h-[210px] sm:h-[260px] w-full">
               <AreaChart accessibilityLayer data={forecastData}>
@@ -236,8 +237,15 @@ export default function AdminAnalyticsPanel({
               </AreaChart>
             </ChartContainer>
           ) : (
-            <div className="h-[210px] sm:h-[260px] flex items-center justify-center text-xs text-[#525860]">
-              No forecast points returned.
+            <div className="h-[210px] sm:h-[260px] flex flex-col items-center justify-center gap-2 text-xs text-[#525860]">
+              <p>No forecast points returned for this category.</p>
+              <button
+                type="button"
+                onClick={handleRetrain}
+                className="h-8 px-3 rounded-[4px] border border-[#CBC7BC] bg-[#FAF9F6] text-xs font-semibold text-[#14171A] hover:bg-[#ECEAE3] cursor-pointer"
+              >
+                Recalibrate Forecast
+              </button>
             </div>
           )}
         </div>
@@ -247,7 +255,9 @@ export default function AdminAnalyticsPanel({
             <h3 className="font-serif text-xl font-medium text-[#14171A]">Queue Breakdown</h3>
             <p className="text-xs text-[#525860] mt-0.5">Live ticket distribution by stage</p>
           </div>
-          {pieData.length > 0 ? (
+          {loading ? (
+            <div className="mx-auto aspect-square max-h-[250px] w-full animate-pulse rounded-full bg-[#FAF9F6] border border-[#E2DED5]" />
+          ) : pieData.length > 0 ? (
             <ChartContainer config={statusPieConfig} className="mx-auto aspect-square max-h-[250px] w-full">
               <PieChart>
                 <ChartTooltip content={<ChartTooltipContent nameKey="status" hideLabel />} />
@@ -264,7 +274,9 @@ export default function AdminAnalyticsPanel({
               </PieChart>
             </ChartContainer>
           ) : (
-            <p className="text-xs text-[#525860] py-16 text-center">No ticket data loaded yet.</p>
+            <div className="min-h-[250px] flex items-center justify-center text-xs text-[#525860]">
+              No ticket data loaded yet.
+            </div>
           )}
         </div>
       </div>
@@ -275,7 +287,9 @@ export default function AdminAnalyticsPanel({
             <h3 className="font-serif text-xl font-medium text-[#14171A]">Top Categories</h3>
             <p className="text-xs text-[#525860] mt-0.5">Reported volume across active departments</p>
           </div>
-          {topCategories.length > 0 ? (
+          {loading ? (
+            <div className="h-[200px] sm:h-[230px] animate-pulse rounded-[4px] bg-[#FAF9F6] border border-[#E2DED5]" />
+          ) : topCategories.length > 0 ? (
             <ChartContainer config={categoryChartConfig} className="h-[200px] sm:h-[230px] w-full">
               <BarChart accessibilityLayer data={topCategories}>
                 <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#DCD9D0" />
@@ -285,7 +299,9 @@ export default function AdminAnalyticsPanel({
               </BarChart>
             </ChartContainer>
           ) : (
-            <p className="text-xs text-[#525860] py-12 text-center">No category distribution yet.</p>
+            <div className="h-[200px] sm:h-[230px] flex items-center justify-center text-xs text-[#525860]">
+              No category distribution yet.
+            </div>
           )}
         </div>
 

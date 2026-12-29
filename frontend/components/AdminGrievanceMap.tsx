@@ -92,11 +92,11 @@ export default function AdminGrievanceMap({
 
   return (
     <div
-      className={`bg-white p-1.5 rounded-md border border-[#E4E4E7] ${heightClass} relative z-0 overflow-hidden`}
+      className={`bg-white p-1.5 rounded-md border border-[#E2DED5] ${heightClass} relative z-0 overflow-hidden`}
     >
       {geoGrievances.length === 0 && hotspots.length === 0 ? (
-        <div className="h-full flex flex-col items-center justify-center text-[#52525B] gap-2">
-          <MapPin size={28} className="text-[#1D4ED8]" />
+        <div className="h-full flex flex-col items-center justify-center text-[#4B5563] gap-2">
+          <MapPin size={28} className="text-[#133B6B]" />
           <p className="text-sm font-medium">No geo-tagged grievances available yet.</p>
         </div>
       ) : (
@@ -144,10 +144,10 @@ export default function AdminGrievanceMap({
                         }
                       : isSingleCluster
                       ? {
-                          color: "#1D4ED8",
+                          color: "#0B2545",
                           weight: 2,
                           dashArray: "3 4",
-                          fillColor: "#3B82F6",
+                          fillColor: "#133B6B",
                           fillOpacity: 0.22,
                         }
                       : {
@@ -164,7 +164,7 @@ export default function AdminGrievanceMap({
                           isRecurring
                             ? "text-[#B91C1C]"
                             : isSingleCluster
-                            ? "text-[#1D4ED8]"
+                            ? "text-[#0B2545]"
                             : "text-[#9F1239]"
                         }`}
                       >
@@ -174,8 +174,10 @@ export default function AdminGrievanceMap({
                           ? `Single Incident Burst: ${h.location}`
                           : `Hotspot: ${h.location} (${h.severity})`}
                       </strong>
-                      <p className="font-semibold text-[#18181B]">
-                        {h.comparisonSummary || `${h.complaint_count} complaints clustered`}
+                      <p className="font-semibold text-[#0B2545]">
+                        {isRecurring && h.distinctIncidentsCount
+                          ? `${h.distinctIncidentsCount} separate incidents (${h.totalReportsCount ?? h.complaint_count} reports)`
+                          : h.comparisonSummary || `${h.complaint_count} complaints clustered`}
                       </p>
                       <p className="text-slate-500">{h.categories.join(", ")}</p>
                       {h.possibleRootCause && (

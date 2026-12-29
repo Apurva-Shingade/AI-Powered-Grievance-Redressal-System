@@ -1,5 +1,5 @@
 import secrets
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -9,9 +9,11 @@ from app.core.resilience import rate_limit
 from app.db.connection import get_db
 from app.services.authority_service import get_cached_public_authorities
 from app.services.gemini_service import generate_solution
+from app.services.live_policy_lab import resolve_effective_rule_for_case
+from app.services.live_policy_manager import resolve_live_rule
 from app.services.observability_service import observe_policy
 from app.services.policy_gate import run_policy_gate
-from app.services.triage_service import classify_grievance
+from app.services.triage_service import classify_grievance, detect_language, localize_triage_result
 
 
 router = APIRouter(prefix="/ai", tags=["AI"])
@@ -20,6 +22,8 @@ router = APIRouter(prefix="/ai", tags=["AI"])
 class GrievanceRequest(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
     category: str = Field(default="General", max_length=100)
+    language: Optional[Literal["en", "hi", "mr"]] = None
+    taluka: Optional[str] = Field(default=None, max_length=120)
     session_id: Optional[str] = Field(default=None, min_length=8, max_length=80)
 
 
@@ -28,8 +32,9 @@ class GrievanceRequest(BaseModel):
     dependencies=[Depends(rate_limit("ai-classify", max_requests=30, window_seconds=60))],
 )
 def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db)):
+    detected_lang = detect_language(req.text, req.language)
     authorities = get_cached_public_authorities(db)
-    triage = classify_grievance(req.text, authorities=authorities or None)
+    triage = classify_grievance(req.text, authorities=authorities or None, region=req.taluka)
     session_seed = req.session_id or f"classify-{secrets.token_hex(16)}"
     with observe_policy(
         operation="ai.classify.policy_gate",
@@ -41,10 +46,41 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
             triage,
             description=req.text,
             authorities=authorities,
+            language=detected_lang,
             session_id=session_seed,
         )
+
+    matched_policy_rule = None
+    live_rule = resolve_live_rule(db, category_name=gated_triage.get("category"))
+    if live_rule is not None:
+        taluka_val = (req.taluka or "").strip() or None
+        effective = resolve_effective_rule_for_case(
+            db,
+            category_id=live_rule.category_id,
+            taluka=taluka_val,
+        )
+        matched_policy_rule = {
+            "category_id": live_rule.category_id,
+            "category_name": live_rule.category_name,
+            "department_id": str(effective["department_id"]),
+            "department_name": effective.get("department_name") or live_rule.department_name,
+            "sla_days": int(effective["sla_days"]),
+            "sensitive": bool(effective["sensitive"]),
+            "identity_hiding": bool(effective["identity_hiding"]),
+            "evidence_mode": str(effective.get("evidence_mode") or "default"),
+            "policy_version": int(live_rule.policy_version),
+            "required_fields": list(live_rule.required_fields_json or []),
+        }
+        if effective.get("sensitive") or effective.get("identity_protected"):
+            gated_triage["tier"] = "TYPE_1_SENSITIVE"
+            gated_triage["tierLabel"] = "Type 1 · Protected Human Review"
+            gated_triage["priority"] = "Critical"
+
+    localized = localize_triage_result(gated_triage, detected_lang)
     return {
         **gated_triage,
+        **localized,
+        "matched_policy_rule": matched_policy_rule,
         "policy_version": policy_result.get("policy_version", "policy-gate-v1"),
         "ground_truth_case_id": policy_result.get("ground_truth_case_id"),
         "turn_count": policy_result.get("turn_count", 1),

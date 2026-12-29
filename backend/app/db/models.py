@@ -98,6 +98,10 @@ class Grievance(Base):
     current_sla_deadline = Column(DateTime, nullable=True, index=True)
     human_intervention_required = Column(Boolean, default=False, nullable=False, index=True)
     reopen_count = Column(Integer, default=0, nullable=False)
+    client_request_id = Column(String(80), unique=True, nullable=True, index=True)
+    citizen_reply_status = Column(String(40), default="NONE", nullable=False, index=True)
+    awaiting_reply_since = Column(DateTime, nullable=True, index=True)
+    reminder_count = Column(Integer, default=0, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     category_id = Column(String(32), nullable=True, index=True)
     department_id = Column(String(32), nullable=True, index=True)
@@ -115,6 +119,15 @@ class Grievance(Base):
     escalation_timer_due_at = Column(DateTime, nullable=True, index=True)
     escalation_triggers_json = Column(JSON, nullable=False, default=list)
     overdue_flagged = Column(Boolean, nullable=False, default=False)
+    before_photo_url = Column(String(500), nullable=True)
+    before_photo_sha256 = Column(String(64), nullable=True, index=True)
+    before_photo_phash = Column(String(64), nullable=True, index=True)
+    before_photo_bytes = Column(LargeBinary, nullable=True)
+    before_photo_mime = Column(String(64), nullable=True)
+    before_photo_filename = Column(String(220), nullable=True)
+    before_photo_lat = Column(Float, nullable=True)
+    before_photo_lng = Column(Float, nullable=True)
+    before_photo_timestamp = Column(DateTime, nullable=True)
     root_incident_id = Column(
         Integer,
         ForeignKey(
@@ -885,6 +898,27 @@ class HotspotInspection(Base):
     primary_grievance = relationship("Grievance")
 
 
+class HotspotReview(Base):
+    """Officer review decisions (`INSPECTION_APPROVED` / `DISMISSED_FALSE_POSITIVE`) for hotspot patterns."""
+
+    __tablename__ = "hotspot_reviews"
+
+    hotspot_id = Column(String(96), primary_key=True, index=True)
+    decision = Column(String(40), nullable=False, index=True)  # INSPECTION_APPROVED | DISMISSED_FALSE_POSITIVE
+    officer_note = Column(Text, nullable=True)
+    reviewed_by = Column(String(180), nullable=False)
+    reviewed_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    audit_event_id = Column(Integer, nullable=True)
+    primary_grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    langfuse_trace_url = Column(String(500), nullable=True)
+
+    primary_grievance = relationship("Grievance")
+
+
 class EscalationHistory(Base):
     """Append-only timeline of citizen disputes, SLA escalations, and human intervention flags."""
 
@@ -907,8 +941,27 @@ class EscalationHistory(Base):
     new_deadline = Column(DateTime, nullable=True)
     reason = Column(Text, nullable=False)
     notification_status = Column(String(40), nullable=False, default="SENT_LOGGED")
+    notification_logged = Column(Boolean, nullable=False, default=True)
     triggered_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance", back_populates="escalation_history")
+
+
+class EmailOtpChallenge(Base):
+    """Hashed 6-digit email verification challenges for citizen signup and password changes."""
+
+    __tablename__ = "email_otp_challenges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(150), nullable=False, index=True)
+    purpose = Column(String(40), nullable=False, index=True)  # SIGNUP | PASSWORD_CHANGE
+    code_hash = Column(String(128), nullable=False)
+    verification_token_hash = Column(String(128), nullable=True, index=True)
+    attempts = Column(Integer, default=0, nullable=False)
+    max_attempts = Column(Integer, default=5, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    verified_at = Column(DateTime, nullable=True)
+    consumed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 

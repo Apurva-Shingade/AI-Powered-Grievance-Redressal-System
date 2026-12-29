@@ -199,7 +199,7 @@ export default function AdminHeader({ session }: { session: AdminSession }) {
       {/* Responsive Tablet & Mobile Admin Navigation Strip (Never Hidden) */}
       <nav
         aria-label="Admin mobile and tablet workspace navigation"
-        className="flex xl:hidden items-center gap-1.5 overflow-x-auto border-t border-[#E2DED5] bg-[#F7F5F0] px-4 py-2"
+        className="flex xl:hidden flex-wrap items-center gap-1.5 border-t border-[#E2DED5] bg-[#F7F5F0] px-4 py-2 max-w-full"
       >
         {adminNavLinks.map((nav) => {
           const Icon = nav.icon;

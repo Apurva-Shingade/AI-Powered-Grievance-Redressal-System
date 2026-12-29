@@ -23,7 +23,15 @@ export type GrievanceStatus =
   | "CLOSED"
   | "CLARIFICATION_NEEDED"
   | "REOPENED_ESCALATED"
-  | "HUMAN_INTERVENTION_REQUIRED";
+  | "HUMAN_INTERVENTION_REQUIRED"
+  | "NEEDS_SENIOR_INTERVENTION";
+
+export type CitizenReplyStatus =
+  | "NONE"
+  | "AWAITING_REPLY"
+  | "REMINDER_SENT"
+  | "REPLIED"
+  | "NEEDS_HUMAN_ATTENTION";
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
@@ -379,6 +387,14 @@ export interface SimulatedGrievance {
   requiredTasksTotal?: number;
   requiredTasksCompleted?: number;
   hasEscalatedTask?: boolean;
+  tasksPreview?: GrievanceTaskPreview[];
+  beforePhotoUrl?: string;
+  beforePhotoFilename?: string;
+  beforePhotoSha256?: string;
+  beforePhotoPhash?: string;
+  beforePhotoLat?: number | null;
+  beforePhotoLng?: number | null;
+  beforePhotoTimestamp?: string;
   escalationLevel?: number;
   ownerRole?: EscalationOwnerRole;
   currentOwnerName?: string;
@@ -387,6 +403,24 @@ export interface SimulatedGrievance {
   currentSlaDeadline?: string;
   humanInterventionRequired?: boolean;
   reopenCount?: number;
+  clientRequestId?: string;
+  alreadyReceived?: boolean;
+  citizenReplyStatus?: CitizenReplyStatus;
+  awaitingReplySince?: string;
+  reminderCount?: number;
+}
+
+export interface MatchedPolicyRuleSummary {
+  categoryId: string;
+  categoryName: string;
+  departmentId: string;
+  departmentName?: string;
+  slaDays: number;
+  sensitive: boolean;
+  identityHiding: boolean;
+  evidenceMode?: string;
+  policyVersion: number;
+  requiredFields: PolicyFieldSchema[];
 }
 
 export interface TriageEvaluationResult {
@@ -404,6 +438,11 @@ export interface TriageEvaluationResult {
   title: string;
   groundTruthCaseId?: string;
   policyVersion?: string;
+  detectedLanguage?: "en" | "hi" | "mr";
+  localizedCategory?: string;
+  localizedReasoning?: string;
+  localizedActionPlan?: string;
+  matchedPolicyRule?: MatchedPolicyRuleSummary | null;
 }
 
 export const STORAGE_KEYS = {
@@ -626,15 +665,18 @@ export function getGrievancesSnapshot(): SimulatedGrievance[] {
   if (typeof window === "undefined") return EMPTY_GRIEVANCES;
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.grievances);
-    if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.grievances, JSON.stringify([]));
-      cachedGrievancesRaw = null;
-      cachedGrievancesData = [];
+    if (!raw || raw === "[]") {
+      cachedGrievancesRaw = raw;
+      cachedGrievancesData = EMPTY_GRIEVANCES;
       return EMPTY_GRIEVANCES;
     }
     if (raw === cachedGrievancesRaw) return cachedGrievancesData;
     const parsed = JSON.parse(raw) as SimulatedGrievance[];
-    if (!Array.isArray(parsed)) return EMPTY_GRIEVANCES;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      cachedGrievancesRaw = raw;
+      cachedGrievancesData = EMPTY_GRIEVANCES;
+      return EMPTY_GRIEVANCES;
+    }
     cachedGrievancesRaw = raw;
     cachedGrievancesData = parsed;
     return cachedGrievancesData;
@@ -648,14 +690,17 @@ export function getAuthoritiesSnapshot(): AuthorityNode[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.authorities);
     if (!raw) {
-      localStorage.setItem(STORAGE_KEYS.authorities, JSON.stringify(DEFAULT_AUTHORITIES));
       cachedAuthoritiesRaw = null;
       cachedAuthoritiesData = DEFAULT_AUTHORITIES;
       return DEFAULT_AUTHORITIES;
     }
     if (raw === cachedAuthoritiesRaw) return cachedAuthoritiesData;
     const parsed = JSON.parse(raw) as AuthorityNode[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_AUTHORITIES;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      cachedAuthoritiesRaw = raw;
+      cachedAuthoritiesData = DEFAULT_AUTHORITIES;
+      return DEFAULT_AUTHORITIES;
+    }
     cachedAuthoritiesRaw = raw;
     cachedAuthoritiesData = [...parsed].sort((a, b) => a.rank - b.rank);
     return cachedAuthoritiesData;
@@ -711,16 +756,37 @@ export function saveGrievances(list: SimulatedGrievance[]): SimulatedGrievance[]
   return list;
 }
 
+export function parseUtcTimestamp(iso?: string): Date | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function formatCivicDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
+  const d = parseUtcTimestamp(iso);
+  if (!d) return "—";
   return d.toLocaleString("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+  });
+}
+
+export function formatCivicDateShort(iso?: string): string {
+  const d = parseUtcTimestamp(iso);
+  if (!d) return "—";
+  return d.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
   });
 }
 
@@ -911,6 +977,7 @@ export interface RepairVerificationItem {
   sceneConsistent?: boolean | null;
   humanDecision: HumanVerificationDecision;
   advisoryOnly: boolean;
+  advisoryNote?: string;
   reviewerNote?: string;
   reviewedBy?: string;
   reviewedAt?: string;
@@ -970,6 +1037,17 @@ export type TaskStatus =
   | "IN_PROGRESS"
   | "COMPLETED"
   | "ESCALATED";
+
+export interface GrievanceTaskPreview {
+  taskId: string;
+  title: string;
+  ownerDepartmentId: string;
+  ownerAuthorityId?: string;
+  status: TaskStatus;
+  deadline?: string;
+  dependsOnTaskIds: string[];
+  assignedSeniorOfficer?: string;
+}
 
 export interface BlockingTaskSummary {
   taskId: string;
@@ -1074,17 +1152,25 @@ export type HotspotPatternType =
   | "RECURRING_HOTSPOT"
   | "SINGLE_INCIDENT_CLUSTER";
 
+export type HotspotReviewDecision =
+  | "INSPECTION_APPROVED"
+  | "DISMISSED_FALSE_POSITIVE";
+
 export type HotspotReviewStatus =
   | "PENDING_OFFICER_REVIEW"
-  | "INSPECTION_APPROVED";
+  | HotspotReviewDecision;
+
+export type HotspotConfidenceLevel = "LOW" | "MODERATE" | "HIGH";
 
 export interface CitedHotspotCase {
   grievanceId: string;
   grievanceDbId?: number;
+  incidentId?: string;
   rootIncidentId?: string;
   category: string;
   submittedAt: string;
   resolvedAt?: string;
+  gapSinceLastFixDays?: number | null;
   locality: string;
   status: string;
   sourceOrigin: "live_grievance" | "mock_history";
@@ -1092,14 +1178,19 @@ export interface CitedHotspotCase {
 
 export interface HotspotInspectionApproval {
   hotspotId: string;
-  status: "INSPECTION_APPROVED";
+  status: HotspotReviewDecision;
+  decision?: HotspotReviewDecision;
   actor: string;
   approvedByEmail: string;
+  reviewedBy?: string;
   inspectionPlan: string;
   notes?: string;
+  officerNote?: string;
   auditEventId?: number;
   primaryGrievanceId?: number;
+  langfuseTraceUrl?: string;
   approvedAt: string;
+  reviewedAt?: string;
 }
 
 export interface HotspotAnalysisItem {
@@ -1108,6 +1199,8 @@ export interface HotspotAnalysisItem {
   taluka?: string;
   latitude: number;
   longitude: number;
+  centroidLat?: number;
+  centroidLng?: number;
   categoriesInvolved: string[];
   categoryGroup: string;
   patternType: HotspotPatternType;
@@ -1115,9 +1208,11 @@ export interface HotspotAnalysisItem {
   totalReportsCount: number;
   comparisonSummary: string;
   recurrenceSpanDays: number;
+  avgDaysBetweenIncidents?: number | null;
   postRepairRecurrences: number;
   minPostRepairGapDays?: number;
   maxPostRepairGapDays?: number;
+  confidenceLevel?: HotspotConfidenceLevel;
   citedCases: CitedHotspotCase[];
   possibleRootCause: string;
   uncertaintyNote: string;
@@ -1130,14 +1225,19 @@ export interface HotspotAnalysisSummary {
   recurringHotspotsCount: number;
   singleIncidentClustersCount: number;
   totalCitedCases: number;
+  totalAnalyzedCases?: number;
   inspectionsApprovedCount: number;
+  pendingOfficerReviewCount?: number;
+  dismissedCount?: number;
   minGapDays: number;
+  minIncidents?: number;
   clusterWindowHours: number;
   clusterRadiusKm: number;
 }
 
 export interface HotspotAnalysisBundle {
   generatedAt: string;
+  methodologyNote?: string;
   summary: HotspotAnalysisSummary;
   recurringHotspots: HotspotAnalysisItem[];
   singleIncidentClusters: HotspotAnalysisItem[];
@@ -1146,9 +1246,11 @@ export interface HotspotAnalysisBundle {
 export interface ScheduleInspectionResult {
   hotspotId: string;
   alreadyApproved: boolean;
-  eventType: "INSPECTION_APPROVED";
+  decision?: HotspotReviewDecision;
+  eventType: "INSPECTION_APPROVED" | "HOTSPOT_DISMISSED";
   actor: string;
   message: string;
+  langfuseTraceUrl?: string;
   approval: HotspotInspectionApproval;
   hotspot: HotspotAnalysisItem;
 }
@@ -1168,6 +1270,8 @@ export type EscalationOwnerRole =
 
 export type EscalationTriggerType =
   | "CITIZEN_DISPUTE"
+  | "MISSED_DEADLINE"
+  | "SENIOR_DEADLINE_MISSED"
   | "SLA_MISSED"
   | "SENIOR_SLA_MISSED";
 
@@ -1185,7 +1289,92 @@ export interface EscalationHistoryItem {
   newDeadline?: string;
   reason: string;
   notificationStatus: string;
+  notificationLogged?: boolean;
   triggeredAt: string;
+}
+
+export interface MarkAwaitingReplyResult {
+  grievanceDbId: number;
+  grievanceId: string;
+  status: string;
+  citizenReplyStatus: CitizenReplyStatus;
+  awaitingReplySince: string;
+  reminderCount: number;
+  message: string;
+}
+
+export interface SilentFollowupItem {
+  grievanceDbId: number;
+  grievanceId: string;
+  priority?: string;
+  status: string;
+  previousReplyStatus: string;
+  citizenReplyStatus: CitizenReplyStatus;
+  reminderCount: number;
+  reminderLogged: boolean;
+  needsHumanAttention: boolean;
+  message: string;
+}
+
+export interface CheckSilentFollowupsResult {
+  checkedAt: string;
+  simulateTimeout: boolean;
+  scannedCount: number;
+  remindersSentCount: number;
+  needsAttentionCount: number;
+  autoClosedCount: number;
+  note: string;
+  items: SilentFollowupItem[];
+  langfuseTraceUrl?: string | null;
+}
+
+export function formatPlainStatusLabel(status: string): string {
+  switch (status) {
+    case "NEEDS_SENIOR_INTERVENTION":
+    case "HUMAN_INTERVENTION_REQUIRED":
+      return "Needs District Collector Intervention";
+    case "REOPENED_ESCALATED":
+      return "Reopened & Escalated";
+    case "HUMAN_REVIEW":
+      return "Needs Officer Review";
+    case "HUMAN_VERIFICATION_REQUIRED":
+      return "Needs Repair Verification";
+    case "CLARIFICATION_NEEDED":
+      return "Waiting for More Details";
+    case "IN_PROGRESS":
+      return "In Progress";
+    case "ASSIGNED":
+      return "Assigned to Officer";
+    case "OPEN":
+    case "Pending":
+      return "Open";
+    case "RESOLVED":
+    case "Resolved":
+      return "Resolved";
+    case "CLOSED":
+      return "Closed";
+    case "Escalated to Rank #1":
+      return "Escalated for Review";
+    case "AI Auto-Dispatched":
+      return "Dispatched to Field Team";
+    default:
+      return status;
+  }
+}
+
+export function formatCaseAgePlain(hours: number): string {
+  if (!Number.isFinite(hours) || hours < 0) return "Just filed";
+  if (hours < 1) return "Less than 1 hour";
+  if (hours < 24) {
+    const rounded = Math.round(hours);
+    return `${rounded} ${rounded === 1 ? "hour" : "hours"}`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = Math.round(hours % 24);
+  if (remHours === 0) {
+    return `${days} ${days === 1 ? "day" : "days"}`;
+  }
+  return `${days} ${days === 1 ? "day" : "days"}, ${remHours} ${remHours === 1 ? "hour" : "hours"}`;
 }
 
 export interface EscalationNotificationItem {
@@ -1291,6 +1480,8 @@ export interface UnifiedGrievanceTimeline {
   resolutionNote?: string;
   solution?: string;
   actionPlan?: string;
+  beforePhotoUrl?: string;
+  beforePhotoFilename?: string;
   checklist: ChecklistItem[];
   escalationHistory: EscalationHistoryItem[];
   notifications: EscalationNotificationItem[];

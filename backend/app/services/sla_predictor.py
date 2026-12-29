@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app import config
 from app.config import BACKEND_DIR
+from app.core.resilience import app_cache
 from app.db import models
 from app.services.analytics_service import generate_forecast
 from app.services.incident_service import (
@@ -375,50 +376,116 @@ def _lookup_baseline(
     }
 
 
+def _batch_category_velocity_and_forecasts(
+    db: Session,
+    *,
+    now: datetime,
+) -> tuple[dict[str, tuple[int, int]], dict[str, dict[str, Any]]]:
+    """Prefetch 7d/14d grievance velocity counts and category forecasts in 1-2 SQL queries."""
+    recent_cutoff = now - timedelta(days=7)
+    prior_cutoff = now - timedelta(days=14)
+    velocity: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    total_by_cat: dict[str, int] = defaultdict(int)
+
+    rows = db.query(models.Grievance.category, models.Grievance.created_at).all()
+    for cat_raw, created_at in rows:
+        cat_label = (cat_raw or "").strip()
+        if cat_label:
+            total_by_cat[cat_label.casefold()] += 1
+        if not cat_label or created_at is None:
+            continue
+        ts = _naive_utc(created_at) or created_at
+        if ts >= recent_cutoff:
+            velocity[cat_label.casefold()][0] += 1
+        elif ts >= prior_cutoff:
+            velocity[cat_label.casefold()][1] += 1
+
+    today = now.date()
+    forecast_cache: dict[str, dict[str, Any]] = {}
+    for cat_key, total_count in total_by_cat.items():
+        daily_avg = round(total_count / 7.0, 2) if total_count > 0 else 2.0
+        forecast = []
+        for i in range(1, 8):
+            target_date = (today + timedelta(days=i)).isoformat()
+            projected = round(daily_avg * (1.1 if (today + timedelta(days=i)).weekday() < 5 else 0.85), 1)
+            forecast.append({"date": target_date, "predicted_grievances": projected})
+        forecast_cache[cat_key] = {
+            "total_historical": total_count,
+            "daily_average": daily_avg,
+            "forecast": forecast,
+        }
+
+    return (
+        {k: (vals[0], vals[1]) for k, vals in velocity.items()},
+        forecast_cache,
+    )
+
+
 def _prophet_surge_factor(
     db: Session,
     *,
     open_backlog: int,
     category: str | None,
     forecast_cache: dict[str, dict[str, Any]],
+    velocity_by_category: Optional[dict[str, tuple[int, int]]] = None,
 ) -> tuple[float, float, bool]:
-    cat_key = (category or "General").strip() or "General"
-    if cat_key not in forecast_cache:
-        try:
-            forecast_cache[cat_key] = generate_forecast(db=db, days_ahead=7, category=cat_key)
-        except Exception:
-            forecast_cache[cat_key] = {"daily_average": 1.0, "forecast": []}
+    cat_raw = (category or "General").strip() or "General"
+    cat_key = cat_raw.casefold()
+    if cat_key not in forecast_cache and cat_raw not in forecast_cache:
+        if velocity_by_category is not None:
+            baseline = app_cache.get(f"analytics:baseline:{cat_key}") or {}
+            daily_val = float(baseline.get("daily_baseline", 2.0))
+            today = datetime.utcnow().date()
+            forecast_cache[cat_key] = {
+                "daily_average": daily_val,
+                "forecast": [
+                    {
+                        "date": (today + timedelta(days=i)).isoformat(),
+                        "predicted_grievances": round(
+                            daily_val * (1.1 if (today + timedelta(days=i)).weekday() < 5 else 0.85),
+                            1,
+                        ),
+                    }
+                    for i in range(1, 8)
+                ],
+            }
+        else:
+            try:
+                forecast_cache[cat_key] = generate_forecast(db=db, days_ahead=7, category=cat_raw)
+            except Exception:
+                forecast_cache[cat_key] = {"daily_average": 1.0, "forecast": []}
 
-    fc = forecast_cache[cat_key]
+    fc = forecast_cache.get(cat_key) or forecast_cache.get(cat_raw) or {"daily_average": 1.0, "forecast": []}
     daily_avg = max(0.5, float(fc.get("daily_average") or 1.0))
     points = fc.get("forecast") or []
     predicted_7d = sum(float(pt.get("predicted_grievances") or 0.0) for pt in points)
     predicted_daily = predicted_7d / max(1, len(points)) if points else daily_avg
 
-    now = datetime.utcnow()
-    recent_cutoff = now - timedelta(days=7)
-    prior_cutoff = now - timedelta(days=14)
-    recent_count = (
-        db.query(models.Grievance.id)
-        .filter(
-            models.Grievance.category == category,
-            models.Grievance.created_at >= recent_cutoff,
+    if velocity_by_category is not None and category:
+        recent_count, prior_count = velocity_by_category.get(category.strip().casefold(), (0, 0))
+    elif category:
+        now = datetime.utcnow()
+        recent_cutoff = now - timedelta(days=7)
+        prior_cutoff = now - timedelta(days=14)
+        recent_count = (
+            db.query(models.Grievance.id)
+            .filter(
+                models.Grievance.category == category,
+                models.Grievance.created_at >= recent_cutoff,
+            )
+            .count()
         )
-        .count()
-        if category
-        else 0
-    )
-    prior_count = (
-        db.query(models.Grievance.id)
-        .filter(
-            models.Grievance.category == category,
-            models.Grievance.created_at >= prior_cutoff,
-            models.Grievance.created_at < recent_cutoff,
+        prior_count = (
+            db.query(models.Grievance.id)
+            .filter(
+                models.Grievance.category == category,
+                models.Grievance.created_at >= prior_cutoff,
+                models.Grievance.created_at < recent_cutoff,
+            )
+            .count()
         )
-        .count()
-        if category
-        else 0
-    )
+    else:
+        recent_count, prior_count = 0, 0
     velocity_ratio = (
         recent_count / max(1.0, float(prior_count))
         if prior_count > 0 or recent_count >= 3
@@ -550,16 +617,21 @@ def _ensure_escalation_alert(
     severity: str,
     message: str,
     metadata: dict[str, Any],
+    preloaded_alerts: Optional[dict[tuple[int, str], models.EscalationAlert]] = None,
 ) -> Optional[models.EscalationAlert]:
-    existing = (
-        db.query(models.EscalationAlert)
-        .filter(
-            models.EscalationAlert.grievance_id == grievance.id,
-            models.EscalationAlert.alert_type == alert_type,
-            models.EscalationAlert.acknowledged_at.is_(None),
+    key = (grievance.id, alert_type)
+    if preloaded_alerts is not None:
+        existing = preloaded_alerts.get(key)
+    else:
+        existing = (
+            db.query(models.EscalationAlert)
+            .filter(
+                models.EscalationAlert.grievance_id == grievance.id,
+                models.EscalationAlert.alert_type == alert_type,
+                models.EscalationAlert.acknowledged_at.is_(None),
+            )
+            .first()
         )
-        .first()
-    )
     if existing is not None:
         if _SEVERITY_RANK.get(severity, 9) < _SEVERITY_RANK.get(existing.severity, 9):
             existing.severity = severity
@@ -578,6 +650,8 @@ def _ensure_escalation_alert(
         alert_metadata=metadata,
     )
     db.add(alert)
+    if preloaded_alerts is not None:
+        preloaded_alerts[key] = alert
     return alert
 
 
@@ -587,10 +661,13 @@ def evaluate_sla_risks(
     authority_ids: Optional[set[str]] = None,
     create_alerts: bool = True,
     now: datetime | None = None,
+    precomputed_baselines: Optional[dict[str, Any]] = None,
+    precomputed_velocity: Optional[dict[str, tuple[int, int]]] = None,
+    precomputed_forecasts: Optional[dict[str, dict[str, Any]]] = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Score every open grievance for SLA risk, overrun prediction, and recurrence."""
     ref_now = _naive_utc(now) or datetime.utcnow()
-    baselines = compute_historical_baselines(db)
+    baselines = precomputed_baselines if precomputed_baselines is not None else compute_historical_baselines(db)
 
     query = (
         db.query(models.Grievance)
@@ -618,7 +695,24 @@ def evaluate_sla_risks(
     ]
 
     recurrence_map = _detect_recurrence_map(db, scoped_rows, now=ref_now)
-    forecast_cache: dict[str, dict[str, Any]] = {}
+    if precomputed_velocity is not None and precomputed_forecasts is not None:
+        velocity_by_category = precomputed_velocity
+        forecast_cache = precomputed_forecasts
+    else:
+        velocity_by_category, forecast_cache = _batch_category_velocity_and_forecasts(db, now=ref_now)
+    preloaded_alerts: Optional[dict[tuple[int, str], models.EscalationAlert]] = None
+    if create_alerts and scoped_rows:
+        open_alert_rows = (
+            db.query(models.EscalationAlert)
+            .filter(
+                models.EscalationAlert.grievance_id.in_([g.id for g in scoped_rows]),
+                models.EscalationAlert.acknowledged_at.is_(None),
+            )
+            .all()
+        )
+        preloaded_alerts = {(row.grievance_id, row.alert_type): row for row in open_alert_rows}
+    elif create_alerts:
+        preloaded_alerts = {}
     alert_threshold = float(config.SLA_ALERT_THRESHOLD)
 
     risk_items: list[dict[str, Any]] = []
@@ -659,6 +753,7 @@ def evaluate_sla_risks(
             open_backlog=open_backlog,
             category=g.category,
             forecast_cache=forecast_cache,
+            velocity_by_category=velocity_by_category,
         )
         predicted_total = round(
             max(elapsed_hours, float(baseline["p85_resolution_hours"]) * surge_factor),
@@ -726,6 +821,7 @@ def evaluate_sla_risks(
                         f"under {dept_name}."
                     ),
                     metadata=base_meta,
+                    preloaded_alerts=preloaded_alerts,
                 )
                 if created:
                     counts["alerts_created"] += 1
@@ -743,6 +839,7 @@ def evaluate_sla_risks(
                         f"({remaining_hours:.1f}h remaining)."
                     ),
                     metadata=base_meta,
+                    preloaded_alerts=preloaded_alerts,
                 )
                 if created:
                     counts["alerts_created"] += 1
@@ -762,6 +859,7 @@ def evaluate_sla_risks(
                         f"(p85={baseline['p85_resolution_hours']:.1f}h × surge {surge_factor:.2f}x vs {sla_hours}h SLA)."
                     ),
                     metadata=base_meta,
+                    preloaded_alerts=preloaded_alerts,
                 )
                 if created:
                     counts["alerts_created"] += 1
@@ -778,6 +876,7 @@ def evaluate_sla_risks(
                     severity=rec_sev,
                     message=recurrence_reason or f"Chronic recurrence detected near {ticket_code}.",
                     metadata=base_meta,
+                    preloaded_alerts=preloaded_alerts,
                 )
                 if created:
                     counts["alerts_created"] += 1
@@ -863,18 +962,21 @@ def compute_sla_bottlenecks(
     """Compute historical bottleneck metrics, chronic wards, Prophet surges, and KPI summary."""
     ref_now = _naive_utc(now) or datetime.utcnow()
     baselines = compute_historical_baselines(db)
+    velocity_by_category, forecast_cache = _batch_category_velocity_and_forecasts(db, now=ref_now)
     risk_items, _ = evaluate_sla_risks(
         db,
         authority_ids=authority_ids,
         create_alerts=False,
         now=ref_now,
+        precomputed_baselines=baselines,
+        precomputed_velocity=velocity_by_category,
+        precomputed_forecasts=forecast_cache,
     )
 
     open_backlog_by_dc: dict[tuple[str, str], int] = defaultdict(int)
     for item in risk_items:
         open_backlog_by_dc[(_norm(item["department"]), _norm(item["category"]))] += 1
 
-    forecast_cache: dict[str, dict[str, Any]] = {}
     metrics_list: list[dict[str, Any]] = []
     for (d_key, c_key), bucket in baselines["by_dept_cat"].items():
         if authority_ids is not None and bucket.get("authority_id") not in authority_ids:
@@ -886,6 +988,7 @@ def compute_sla_bottlenecks(
             open_backlog=backlog,
             category=bucket["category"],
             forecast_cache=forecast_cache,
+            velocity_by_category=velocity_by_category,
         )
         metrics_list.append(
             {

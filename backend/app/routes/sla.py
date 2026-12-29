@@ -90,17 +90,20 @@ def run_sla_evaluation(
 def list_at_risk_grievances(
     response: Response,
     include_low: bool = Query(default=False),
-    limit: int = Query(default=100, ge=1, le=300),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
     """Return open grievances ranked by risk (BREACHED, HIGH, MEDIUM)."""
+    safe_offset = max(0, int(offset)) if isinstance(offset, int) else 0
+    safe_limit = min(100, max(1, int(limit))) if isinstance(limit, int) else 25
     scoped_ids = _scoped_authority_ids(db, admin)
     items, _ = evaluate_sla_risks(db, authority_ids=scoped_ids, create_alerts=False)
     if not include_low:
         items = [item for item in items if item["risk_level"] in {"BREACHED", "HIGH", "MEDIUM"}]
     response.headers["X-Total-Count"] = str(len(items))
-    return items[:limit]
+    return items[safe_offset : safe_offset + safe_limit]
 
 
 @router.get(
@@ -114,7 +117,8 @@ def list_escalation_alerts(
     severity: Optional[str] = Query(default=None),
     alert_type: Optional[str] = Query(default=None),
     include_acknowledged: bool = Query(default=False),
-    limit: int = Query(default=100, ge=1, le=300),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -149,7 +153,9 @@ def list_escalation_alerts(
             -row.created_at.timestamp(),
         )
     )
-    limited = rows[:limit]
+    safe_offset = max(0, int(offset)) if isinstance(offset, int) else 0
+    safe_limit = min(100, max(1, int(limit))) if isinstance(limit, int) else 25
+    limited = rows[safe_offset : safe_offset + safe_limit]
     response.headers["X-Total-Count"] = str(len(rows))
     return [_alert_payload(item) for item in limited]
 

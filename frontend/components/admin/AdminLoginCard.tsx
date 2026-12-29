@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { ArrowRight, Buildings, Crown, Key, MapPin, ShieldCheck } from "@phosphor-icons/react";
 import api, { extractApiError, wakeBackendServer } from "@/lib/api";
 import { setAdminBodySession, type ProvisionedAuthority } from "@/lib/admin-auth";
+import TurnstileWidget, { isTurnstileEnabledClient } from "@/components/TurnstileWidget";
 import type { AuthorityTierLevel } from "@/lib/grievance-store";
 
 interface AdminLoginCardProps {
@@ -35,6 +36,8 @@ export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLog
   const [error, setError] = useState("");
   const [loadingDirectory, setLoadingDirectory] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   useEffect(() => {
     void wakeBackendServer();
@@ -67,9 +70,21 @@ export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLog
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
+    if (isTurnstileEnabledClient() && !turnstileToken) {
+      setError("Please complete the Cloudflare security check before continuing.");
+      return;
+    }
     setLoading(true);
     try {
-      const { data } = await api.post("/auth/login", { email: identifier.trim(), password }, { timeout: 90_000 });
+      const { data } = await api.post(
+        "/auth/login",
+        {
+          email: identifier.trim(),
+          password,
+          ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+        },
+        { timeout: 90_000 },
+      );
       const user = data?.user;
       if (!data?.access_token || user?.role !== "admin" || !user.authority) {
         throw new Error("This account is not provisioned for an authority desk.");
@@ -85,6 +100,7 @@ export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLog
       setError(requestError instanceof Error && requestError.message !== "Request failed with status code 401"
         ? requestError.message
         : apiError(requestError));
+      setTurnstileReset((prev) => prev + 1);
     } finally {
       setLoading(false);
     }
@@ -171,6 +187,10 @@ export default function AdminLoginCard({ onSuccess, embedded = false }: AdminLog
           <input id="admin-password" type="password" autoComplete="current-password" placeholder="Enter provisioned officer password" value={password} onChange={(event) => setPassword(event.target.value)}
             className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 font-mono text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B]/30" required />
         </div>
+        <TurnstileWidget
+          onTokenChange={setTurnstileToken}
+          resetTrigger={turnstileReset}
+        />
         <button type="submit" disabled={loading || loadingDirectory} className="w-full h-11 px-3 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] disabled:opacity-60 text-white button-md inline-flex items-center justify-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#133B6B] focus-visible:ring-offset-2">
           <span>{loading ? "Authenticating…" : "Sign in to Authority Desk"}</span>
           {!loading && <ArrowRight size={16} weight="regular" />}

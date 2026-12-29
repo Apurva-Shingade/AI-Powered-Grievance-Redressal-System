@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bell,
+  Camera,
   CheckCircle2,
   Clock,
   FileText,
@@ -18,11 +19,22 @@ import { Badge } from "@/components/ui/badge";
 import { extractApiError } from "@/lib/api";
 import { fetchUnifiedGrievanceTimeline } from "@/lib/grievance-api";
 import {
+  formatCaseAgePlain,
   formatCivicDate,
   type EscalationOwnerRole,
   type UnifiedGrievanceTimeline,
   type UnifiedTimelineNode,
 } from "@/lib/grievance-store";
+
+function humanizeTimelineCopy(text: string): string {
+  return text
+    .replaceAll("NEEDS_SENIOR_INTERVENTION", "Needs District Collector Intervention")
+    .replaceAll("HUMAN_INTERVENTION_REQUIRED", "Needs District Collector Intervention")
+    .replaceAll("HUMAN_VERIFICATION_REQUIRED", "Needs Repair Verification")
+    .replaceAll("REOPENED_ESCALATED", "Reopened & Escalated")
+    .replaceAll("CLARIFICATION_NEEDED", "Waiting for More Details")
+    .replaceAll("HUMAN_REVIEW", "Needs Officer Review");
+}
 
 interface UnifiedCaseTimelineProps {
   grievanceId: number | string;
@@ -34,28 +46,33 @@ export function getEscalationBadgeMeta(params: {
   escalationLevel?: number;
   ownerRole?: EscalationOwnerRole;
   humanInterventionRequired?: boolean;
+  status?: string;
 }): { label: string; className: string } {
-  if (params.humanInterventionRequired) {
+  if (
+    params.humanInterventionRequired ||
+    params.status === "NEEDS_SENIOR_INTERVENTION" ||
+    params.status === "HUMAN_INTERVENTION_REQUIRED"
+  ) {
     return {
-      label: "Human Intervention Required",
+      label: "Needs District Collector Intervention",
       className: "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]",
     };
   }
   const level = params.escalationLevel ?? 1;
   if (level >= 3 || params.ownerRole === "SENIOR_OFFICER") {
     return {
-      label: "L3: Senior Officer",
+      label: "Senior Officer",
       className: "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]",
     };
   }
   if (level === 2 || params.ownerRole === "SUPERVISOR") {
     return {
-      label: "L2: Supervisor",
+      label: "Supervisor",
       className: "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]",
     };
   }
   return {
-    label: "L1: Duty Officer",
+    label: "Duty Officer",
     className: "border-[#E4E4E7] bg-[#F4F4F5] text-[#18181B]",
   };
 }
@@ -121,7 +138,7 @@ export default function UnifiedCaseTimeline({
       );
       setTimeline(data);
     } catch (cause) {
-      setError(extractApiError(cause, "Could not load unified escalation timeline."));
+      setError(extractApiError(cause, "Could not load the case history right now."));
     } finally {
       setLoading(false);
     }
@@ -141,8 +158,8 @@ export default function UnifiedCaseTimeline({
 
   if (loading && !timeline) {
     return (
-      <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 font-mono text-xs text-[#52525B]">
-        Loading unified escalation timeline…
+      <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 text-xs text-[#52525B]">
+        Loading complete case history…
       </div>
     );
   }
@@ -164,6 +181,7 @@ export default function UnifiedCaseTimeline({
     escalationLevel: timeline.escalationLevel,
     ownerRole: timeline.ownerRole,
     humanInterventionRequired: timeline.humanInterventionRequired,
+    status: timeline.status,
   });
 
   return (
@@ -172,25 +190,25 @@ export default function UnifiedCaseTimeline({
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs font-extrabold text-[#18181B]">
-              Unified Timeline · {timeline.grievanceId}
+              Case History · {timeline.grievanceId}
             </span>
             <Badge
               variant="outline"
-              className={`font-mono text-[11px] font-bold ${badgeMeta.className}`}
+              className={`text-[11px] font-bold ${badgeMeta.className}`}
             >
               {badgeMeta.label}
             </Badge>
             {timeline.reopenCount > 0 && (
               <Badge
                 variant="outline"
-                className="font-mono text-[11px] font-bold border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                className="text-[11px] font-bold border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
               >
-                Reopened ×{timeline.reopenCount}
+                Reopened {timeline.reopenCount} {timeline.reopenCount === 1 ? "time" : "times"}
               </Badge>
             )}
           </div>
           <p className="text-xs text-[#52525B]">
-            Single ticket identity preserved across reopens, escalations, evidence, and deadline shifts.
+            One reference number from initial filing through all reviews, deadlines, and updates.
           </p>
         </div>
 
@@ -201,47 +219,46 @@ export default function UnifiedCaseTimeline({
           className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] hover:bg-white text-xs font-semibold text-[#18181B] cursor-pointer disabled:opacity-50"
         >
           <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-          <span>Sync</span>
+          <span>Refresh</span>
         </button>
       </div>
 
-      {/* Preserved Age, Active Owner, and Current Deadline Strip */}
+      {/* Preserved Filing Date, Case Age, Assigned Officer, and Current Deadline */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
         <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 space-y-0.5">
-          <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-            Original Age (Preserved)
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#71717A] block">
+            Original Filing Date &amp; Case Age
           </span>
-          <span className="font-mono font-bold text-[#18181B] block">
-            {timeline.originalAgeHours.toFixed(1)} hrs open
+          <span className="font-bold text-[#18181B] block">
+            Case Age: {formatCaseAgePlain(timeline.originalAgeHours)}
           </span>
           <span className="text-[11px] text-[#52525B] block">
-            Since {formatCivicDate(timeline.originalCreatedAt)}
+            Filed {formatCivicDate(timeline.originalCreatedAt)}
           </span>
         </div>
 
         <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 space-y-0.5">
-          <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-            Current Ladder Owner
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#71717A] block">
+            Currently Assigned To
           </span>
           <span className="font-semibold text-[#18181B] inline-flex items-center gap-1">
             <UserCheck size={12} className="text-[#1D4ED8] shrink-0" />
             <span className="truncate">
-              {timeline.currentOwnerName || badgeMeta.label}
+              {badgeMeta.label}
+              {timeline.currentOwnerName ? ` · ${timeline.currentOwnerName}` : ""}
             </span>
           </span>
-          {timeline.currentOwnerEmail && (
-            <span className="font-mono text-[11px] text-[#52525B] block truncate">
-              {timeline.currentOwnerEmail}
-            </span>
-          )}
+          <span className="text-[11px] text-[#52525B] block">
+            All earlier evidence &amp; notes kept
+          </span>
         </div>
 
         <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 space-y-0.5">
-          <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-            Current SLA Deadline
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#71717A] block">
+            Current Deadline
           </span>
           <span
-            className={`font-mono font-bold inline-flex items-center gap-1 ${
+            className={`font-bold inline-flex items-center gap-1 ${
               timeline.humanInterventionRequired ? "text-[#B91C1C]" : "text-[#B45309]"
             }`}
           >
@@ -249,12 +266,12 @@ export default function UnifiedCaseTimeline({
             <span>
               {timeline.currentSlaDeadline
                 ? formatCivicDate(timeline.currentSlaDeadline)
-                : "Pending SLA"}
+                : "Pending deadline"}
             </span>
           </span>
           <span className="text-[11px] text-[#52525B] block">
             {timeline.notifications.length} notification
-            {timeline.notifications.length === 1 ? "" : "s"} logged
+            {timeline.notifications.length === 1 ? "" : "s"} sent
           </span>
         </div>
       </div>
@@ -267,10 +284,10 @@ export default function UnifiedCaseTimeline({
           <AlertTriangle size={15} className="shrink-0 mt-0.5" />
           <div>
             <div className="font-bold">
-              Flagged for District Collector / Admin Human Intervention
+              Needs District Collector Intervention
             </div>
             <p className="mt-0.5 text-[#991B1B]">
-              Level 3 Senior Officer SLA expired without resolution. Escalation does not advance past Level 3; manual command intervention is required.
+              The Senior Officer deadline passed without closure. This case is flagged in red for immediate District Collector action.
             </p>
           </div>
         </div>
@@ -280,6 +297,12 @@ export default function UnifiedCaseTimeline({
       <ol className="relative space-y-3 pl-6 before:absolute before:left-[11px] before:top-2 before:bottom-2 before:w-px before:bg-[#E4E4E7]">
         {timeline.timelineItems.map((node) => {
           const { dotClass, cardClass, Icon } = nodeIconAndColors(node);
+          const isMissedStep =
+            node.nodeType === "ESCALATION" || node.nodeType === "HUMAN_INTERVENTION";
+          const isActiveDeadline =
+            Boolean(node.newDeadline && timeline.currentSlaDeadline) &&
+            node.newDeadline === timeline.currentSlaDeadline;
+
           return (
             <li key={node.nodeId} className="relative">
               <span
@@ -291,43 +314,56 @@ export default function UnifiedCaseTimeline({
               <div className={`rounded-md border p-3 space-y-1.5 ${cardClass}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-[#18181B]">
-                    {node.title}
+                    {humanizeTimelineCopy(node.title)}
                   </span>
-                  <time className="font-mono text-[11px] text-[#71717A]">
+                  <time className="text-[11px] text-[#71717A]">
                     {formatCivicDate(node.timestamp)}
                   </time>
                 </div>
 
                 {node.subtitle && (
                   <div className="text-xs font-semibold text-[#1D4ED8]">
-                    {node.subtitle}
+                    {humanizeTimelineCopy(node.subtitle)}
                   </div>
                 )}
 
                 <p className="text-xs text-[#52525B] leading-relaxed">
-                  {node.description}
+                  {humanizeTimelineCopy(node.description)}
                 </p>
 
-                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] font-mono">
-                  {node.triggerKey && (
-                    <span className="rounded border border-[#E4E4E7] bg-white px-2 py-0.5 text-[#18181B]">
-                      key: {node.triggerKey}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                  {node.nodeType === "EVIDENCE" && timeline.beforePhotoUrl && (
+                    <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-white px-2 py-0.5 font-semibold text-[#047857]">
+                      <Camera size={11} />
+                      <span>Original photo preserved</span>
                     </span>
                   )}
                   {node.previousDeadline && (
-                    <span className="rounded border border-[#E4E4E7] bg-white px-2 py-0.5 text-[#71717A]">
-                      Prev SLA: {formatCivicDate(node.previousDeadline)}
+                    <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[#B91C1C]">
+                      <span className="line-through">
+                        Previous deadline: {formatCivicDate(node.previousDeadline)}
+                      </span>{" "}
+                      <span className="font-bold">
+                        ({isMissedStep ? "Missed" : "Superseded"})
+                      </span>
                     </span>
                   )}
                   {node.newDeadline && (
-                    <span className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 text-[#B45309]">
-                      Deadline: {formatCivicDate(node.newDeadline)}
+                    <span
+                      className={`rounded border px-2 py-0.5 font-semibold ${
+                        isActiveDeadline
+                          ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                          : "border-[#E4E4E7] bg-white text-[#52525B]"
+                      }`}
+                    >
+                      {isActiveDeadline ? "Active deadline: " : "Deadline set: "}
+                      {formatCivicDate(node.newDeadline)}
                     </span>
                   )}
                   {node.notificationStatus && (
-                    <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[#047857]">
+                    <span className="inline-flex items-center gap-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 font-semibold text-[#047857]">
                       <Bell size={10} />
-                      <span>Notification: {node.notificationStatus}</span>
+                      <span>Officer notified</span>
                     </span>
                   )}
                 </div>

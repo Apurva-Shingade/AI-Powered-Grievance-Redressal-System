@@ -1,19 +1,26 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bot,
+  Camera,
   CheckCircle2,
-  Layers,
+  Clock,
+  ImagePlus,
   MapPin,
-  Mic,
-  MicOff,
+  RefreshCw,
   RotateCcw,
+  Send,
   ShieldAlert,
+  Sparkles,
+  Trash2,
+  Upload,
   Volume2,
+  WifiOff,
+  X,
 } from "lucide-react";
 
 import Stepper, { Step } from "@/components/Stepper";
@@ -21,17 +28,34 @@ import SpotlightCard from "@/components/SpotlightCard";
 import StarBorder from "@/components/StarBorder";
 import DecryptedText from "@/components/DecryptedText";
 import ClickSpark from "@/components/ClickSpark";
-import { useLanguage } from "@/components/LanguageContext";
+import TurnstileWidget, { isTurnstileEnabledClient } from "@/components/TurnstileWidget";
+import VoiceOrbAssistant from "@/components/VoiceOrbAssistant";
+import { useLanguage, type Locale } from "@/components/LanguageContext";
 import api, { extractApiError } from "@/lib/api";
-import { fetchActivePolicy, mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
+import { mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
 import {
-  DEMO_PRESETS,
-  type ActivePolicyResponse,
-  type CategoryPolicyRuleItem,
-  type PolicyFieldSchema,
+  detectLanguageFromText,
+  LOCALE_META,
+  pickSpeechVoice,
+  toBcp47Locale,
+} from "@/lib/language-detect";
+import {
   type SimulatedGrievance,
   type TriageEvaluationResult,
 } from "@/lib/grievance-store";
+import {
+  clearComplaintDraft,
+  dataUrlToFile,
+  generateClientRequestId,
+  isRetryableNetworkFailure,
+  loadComplaintDraft,
+  loadPendingQueue,
+  removePendingQueueItem,
+  saveComplaintDraft,
+  upsertPendingQueueItem,
+  type ComplaintDraftV1,
+  type PendingComplaintItem,
+} from "@/lib/offline-queue";
 
 interface GrievanceFormProps {
   onSubmitted?: (grievance: SimulatedGrievance) => void;
@@ -39,46 +63,88 @@ interface GrievanceFormProps {
   defaultSource?: "Web Portal" | "Voice Dictation";
 }
 
-interface SpeechRecognitionAlternative {
-  transcript: string;
-}
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // 5 MB
+const ALLOWED_IMAGE_MIME = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
 
-interface SpeechRecognitionResult {
-  0: SpeechRecognitionAlternative;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResult>;
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-interface SpeechWindow {
-  SpeechRecognition?: new () => SpeechRecognitionLike;
-  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-}
-
-const QUICK_CHIPS = [
-  "Streetlights on Shivaji Nagar ramp have been dark for 3 nights.",
-  "Garbage van skipped Taroda Naka Lane 4 this week.",
-  "Water contamination smell in Ward 14 municipal drinking tap.",
-  "Hospital ICU backup oxygen alarm ringing with no duty doctor.",
+const TALUKA_OPTIONS = [
+  "Nanded",
+  "Ardhapur",
+  "Mudkhed",
+  "Bhokar",
+  "Biloli",
+  "Degloor",
+  "Kandhar",
+  "Loha",
+  "Naigaon",
+  "Hadgaon",
+  "Kinwat",
+  "Mahur",
+  "Dharmabad",
+  "Umri",
+  "Himayatnagar",
+  "Mukhed",
 ];
+
+function formatTimeHHMM(isoOrDate: string | Date): string {
+  const date = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+  if (Number.isNaN(date.getTime())) return "--:--";
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function compressPreviewDataUrl(file: File): Promise<string> {
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const maxSide = 900;
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          const scale = maxSide / Math.max(width, height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", 0.78));
+        } else {
+          resolve("");
+        }
+      } catch {
+        resolve("");
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve("");
+    };
+    img.src = objectUrl;
+  });
+}
 
 export default function GrievanceForm({
   onSubmitted,
   defaultDescription = "",
   defaultSource = "Web Portal",
 }: GrievanceFormProps) {
-  const { locale } = useLanguage();
+  const { locale, setLocale } = useLanguage();
   const [step, setStep] = useState<number>(1);
   const [description, setDescription] = useState(defaultDescription);
   const [deviceCoordinates, setDeviceCoordinates] = useState<{
@@ -88,97 +154,385 @@ export default function GrievanceForm({
   const [locationError, setLocationError] = useState("");
   const [locating, setLocating] = useState(false);
   const [sourceMode, setSourceMode] = useState<"Web Portal" | "Voice Dictation">(defaultSource);
+  const [selectedTaluka, setSelectedTaluka] = useState<string>("Nanded");
+  const [customFields, setCustomFields] = useState<Record<string, string>>({});
+
+  // Photo evidence upload & camera capture state
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>("");
+  const [photoDataUrl, setPhotoDataUrl] = useState<string>("");
+  const [photoMeta, setPhotoMeta] = useState<{ name: string; type: string; size: number } | null>(
+    null
+  );
+  const [photoError, setPhotoError] = useState<string>("");
+  const [dragActive, setDragActive] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+
+  // Triage & Submission state
   const [evaluation, setEvaluation] = useState<TriageEvaluationResult | null>(null);
   const [submittedGrievance, setSubmittedGrievance] = useState<SimulatedGrievance | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [evaluating, setEvaluating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [activePolicy, setActivePolicy] = useState<ActivePolicyResponse | null>(null);
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
-  const [selectedTaluka, setSelectedTaluka] = useState<string>("Nanded");
-  const [customFields, setCustomFields] = useState<Record<string, string>>({});
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
-  useEffect(() => {
-    let active = true;
-    fetchActivePolicy()
-      .then((data) => {
-        if (active) setActivePolicy(data);
-      })
-      .catch(() => {
-        // Live policy fetch falls back silently when backend is waking up.
-      });
-    return () => {
-      active = false;
-    };
+  // Draft auto-save & offline queue state
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [pendingDraftPrompt, setPendingDraftPrompt] = useState<ComplaintDraftV1 | null>(null);
+  const [draftResumedNotice, setDraftResumedNotice] = useState(false);
+  const [draftSavedTime, setDraftSavedTime] = useState<string>("");
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [pendingQueue, setPendingQueue] = useState<PendingComplaintItem[]>([]);
+  const [retryingQueue, setRetryingQueue] = useState(false);
+  const [queueStatusNote, setQueueStatusNote] = useState<string>("");
+  const [sampleFeedbackBanner, setSampleFeedbackBanner] = useState<string>("");
+  const [orbFeedback, setOrbFeedback] = useState<{
+    key: number;
+    locale: Locale;
+    text: string;
+    speak?: boolean;
+  } | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const activeClientRequestIdRef = useRef<string | null>(null);
+  const flushingQueueRef = useRef<boolean>(false);
+  const lastClassifiedRef = useRef<{
+    text: string;
+    taluka: string;
+    locale: Locale;
+    result: TriageEvaluationResult;
+  } | null>(null);
+
+  const activeMeta = LOCALE_META[locale];
+
+  const stopCameraStream = useCallback(() => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+    }
+    setCameraOpen(false);
+    setCameraStarting(false);
   }, []);
 
-  const matchedEvalRule = useMemo<CategoryPolicyRuleItem | null>(() => {
-    const rules = activePolicy?.rules ?? [];
-    if (selectedCategoryId) {
-      const explicit = rules.find((r) => r.categoryId === selectedCategoryId);
-      if (explicit) return explicit;
-    }
-    const evalCat = (evaluation?.category || "").trim().toLowerCase();
-    if (!evalCat) return null;
-    const sorted = [...rules].sort((a, b) => b.policyVersion - a.policyVersion);
-    return (
-      sorted.find((r) => r.categoryName.toLowerCase() === evalCat) ||
-      sorted.find(
-        (r) =>
-          evalCat.includes(r.categoryName.toLowerCase()) ||
-          r.categoryName.toLowerCase().includes(evalCat) ||
-          (evalCat.includes("road") && r.categoryName.toLowerCase().includes("road")) ||
-          (evalCat.includes("sanitation") && r.categoryName.toLowerCase().includes("sanitation")) ||
-          (evalCat.includes("street") && r.categoryName.toLowerCase().includes("street"))
-      ) ||
-      null
-    );
-  }, [activePolicy, selectedCategoryId, evaluation]);
-
-  const dynamicSchemaFields = useMemo(() => {
-    const rules = activePolicy?.rules ?? [];
-    if (selectedCategoryId) {
-      const rule = rules.find((r) => r.categoryId === selectedCategoryId);
-      return (rule?.requiredFields ?? []).map((field) => ({
-        ...field,
-        ruleCategory: rule?.categoryName || rule?.categoryId || "",
-        ruleVersion: rule?.policyVersion ?? activePolicy?.activeVersion ?? 1,
-      }));
-    }
-    const seen = new Map<
-      string,
-      PolicyFieldSchema & { ruleCategory: string; ruleVersion: number }
-    >();
-    const sorted = [...rules].sort((a, b) => b.policyVersion - a.policyVersion);
-    for (const rule of sorted) {
-      for (const field of rule.requiredFields || []) {
-        if (!seen.has(field.name)) {
-          seen.set(field.name, {
-            ...field,
-            ruleCategory: rule.categoryName,
-            ruleVersion: rule.policyVersion,
-          });
-        }
+  useEffect(() => {
+    return () => {
+      stopCameraStream();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
       }
-    }
-    return Array.from(seen.values());
-  }, [activePolicy, selectedCategoryId]);
+    };
+  }, [stopCameraStream]);
 
-  const [listening, setListening] = useState(false);
-  const voiceSupported = useSyncExternalStore(
-    () => () => {},
-    () => {
-      const win = window as unknown as SpeechWindow;
-      return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(photoPreviewUrl);
+      }
+    };
+  }, [photoPreviewUrl]);
+
+  // Hydrate unfinished draft & pending offline queue on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const timer = window.setTimeout(() => {
+      setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+      const savedQueue = loadPendingQueue();
+      if (savedQueue.length > 0) {
+        setPendingQueue(savedQueue);
+      }
+      const existingDraft = loadComplaintDraft();
+      if (existingDraft && savedQueue.length === 0) {
+        setPendingDraftPrompt(existingDraft);
+        setDraftSavedTime(formatTimeHHMM(existingDraft.savedAt));
+      }
+      setDraftHydrated(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Auto-save unfinished complaint draft with 300ms debounce before submission
+  useEffect(() => {
+    if (
+      !draftHydrated ||
+      pendingDraftPrompt !== null ||
+      submittedGrievance ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const hasContent =
+        description.trim().length > 0 ||
+        deviceCoordinates !== null ||
+        Boolean(photoDataUrl || photoMeta) ||
+        selectedTaluka !== "Nanded" ||
+        Object.values(customFields).some((v) => String(v || "").trim().length > 0);
+
+      if (!hasContent) {
+        clearComplaintDraft();
+        setDraftSavedTime("");
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const draft: ComplaintDraftV1 = {
+        description,
+        locale,
+        taluka: selectedTaluka,
+        latitude: deviceCoordinates?.latitude ?? null,
+        longitude: deviceCoordinates?.longitude ?? null,
+        source: sourceMode,
+        customFields,
+        photo: photoMeta
+          ? {
+              name: photoMeta.name,
+              type: photoMeta.type,
+              size: photoMeta.size,
+              dataUrl: photoDataUrl,
+            }
+          : null,
+        savedAt: nowIso,
+      };
+
+      saveComplaintDraft(draft);
+      setDraftSavedTime(formatTimeHHMM(nowIso));
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    customFields,
+    description,
+    deviceCoordinates,
+    draftHydrated,
+    locale,
+    pendingDraftPrompt,
+    photoDataUrl,
+    photoMeta,
+    selectedTaluka,
+    sourceMode,
+    submittedGrievance,
+  ]);
+
+  const flushPendingQueue = useCallback(
+    async (manualTrigger = false) => {
+      if (flushingQueueRef.current || typeof window === "undefined") return;
+      const queued = loadPendingQueue();
+      if (queued.length === 0) return;
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsOnline(false);
+        if (manualTrigger) {
+          setQueueStatusNote(
+            "Still offline — your report stays safely saved on this device and will send automatically once internet returns."
+          );
+        }
+        return;
+      }
+
+      flushingQueueRef.current = true;
+      setRetryingQueue(true);
+      setQueueStatusNote("");
+      setErrorMsg("");
+
+      try {
+        const item = queued[0];
+        const photoFromQueue =
+          item.photo?.dataUrl && item.photo?.name
+            ? dataUrlToFile(item.photo.dataUrl, item.photo.name, item.photo.type)
+            : null;
+
+        const record = await submitGrievance({
+          description: item.description,
+          ward: item.ward,
+          taluka: item.taluka,
+          landmark: item.landmark,
+          pin_code: item.pinCode,
+          latitude: item.latitude,
+          longitude: item.longitude,
+          source: item.source,
+          language: item.language,
+          category_id: item.categoryId,
+          custom_fields: item.customFields,
+          client_request_id: item.clientRequestId,
+          evidencePhoto: photoFromQueue,
+        });
+
+        const remaining = removePendingQueueItem(item.clientRequestId);
+        setPendingQueue(remaining);
+        clearComplaintDraft();
+        activeClientRequestIdRef.current = null;
+        setPendingDraftPrompt(null);
+        setDraftResumedNotice(false);
+        setDraftSavedTime("");
+        setQueueStatusNote("");
+        setSubmittedGrievance(record);
+        onSubmitted?.(record);
+        setStep(3);
+      } catch (err) {
+        if (isRetryableNetworkFailure(err)) {
+          const latest = loadPendingQueue();
+          if (latest[0]) {
+            const updated = upsertPendingQueueItem({
+              ...latest[0],
+              attempts: latest[0].attempts + 1,
+              lastError: "Waiting for stable connection",
+            });
+            setPendingQueue(updated);
+          }
+          setQueueStatusNote(
+            "Connection dropped while sending — your report is still safely queued and ready to retry."
+          );
+        } else {
+          setErrorMsg(
+            extractApiError(
+              err,
+              "Could not send your saved report right now. Please sign in and click Retry Sending Now."
+            )
+          );
+        }
+      } finally {
+        flushingQueueRef.current = false;
+        setRetryingQueue(false);
+      }
     },
-    () => false
+    [onSubmitted]
   );
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const lastClassifiedRef = useRef<{ text: string; result: TriageEvaluationResult } | null>(null);
+
+  // Listen to browser online/offline events & auto-retry pending queue on reconnect
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => {
+      setIsOnline(true);
+      setQueueStatusNote("");
+      if (loadPendingQueue().length > 0) {
+        window.setTimeout(() => {
+          void flushPendingQueue(false);
+        }, 350);
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [flushPendingQueue]);
+
+  const handleAttachPhotoFile = useCallback(async (file: File | null) => {
+    if (!file) return;
+    setPhotoError("");
+
+    const lowerName = file.name.toLowerCase();
+    const mimeOk =
+      ALLOWED_IMAGE_MIME.has(file.type.toLowerCase()) ||
+      /\.(jpe?g|png|webp)$/.test(lowerName);
+    if (!mimeOk) {
+      setPhotoError("Please select a valid image file (JPG, PNG, or WebP).");
+      return;
+    }
+    if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoError(
+        `Selected photo is ${formatFileSize(file.size)}. Maximum allowed file size is 5 MB.`
+      );
+      return;
+    }
+
+    const blobUrl = URL.createObjectURL(file);
+    setPhotoFile(file);
+    setPhotoPreviewUrl((prev) => {
+      if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+      return blobUrl;
+    });
+    setPhotoMeta({ name: file.name, type: file.type || "image/jpeg", size: file.size });
+
+    const compressedDataUrl = await compressPreviewDataUrl(file);
+    setPhotoDataUrl(compressedDataUrl);
+  }, []);
+
+  const handleRemovePhoto = () => {
+    if (photoPreviewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(photoPreviewUrl);
+    }
+    setPhotoFile(null);
+    setPhotoPreviewUrl("");
+    setPhotoDataUrl("");
+    setPhotoMeta(null);
+    setPhotoError("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (mobileCameraInputRef.current) mobileCameraInputRef.current.value = "";
+  };
+
+  const handleOpenCamera = async () => {
+    setPhotoError("");
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      mobileCameraInputRef.current?.click();
+      return;
+    }
+    setCameraStarting(true);
+    setCameraOpen(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      stopCameraStream();
+      setPhotoError(
+        "Live camera access was unavailable or denied. Use Browse Photo or device camera picker instead."
+      );
+      mobileCameraInputRef.current?.click();
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  const handleCaptureSnapshot = () => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setPhotoError("Camera preview is still warming up. Please try capturing in a moment.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const capturedFile = new File([blob], `camera-evidence-${Date.now()}.jpg`, {
+          type: "image/jpeg",
+        });
+        stopCameraStream();
+        void handleAttachPhotoFile(capturedFile);
+      },
+      "image/jpeg",
+      0.88
+    );
+  };
 
   const handleUseCurrentLocation = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setLocationError("This browser does not support device location. Try a current version of Chrome or Edge.");
+      setLocationError(
+        "This browser does not support device location. Try a current version of Chrome or Edge."
+      );
       return;
     }
 
@@ -204,85 +558,226 @@ export default function GrievanceForm({
     );
   };
 
-  const handleVoiceToggle = () => {
-    if (typeof window === "undefined") return;
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setListening(false);
-      return;
+  const handleDescriptionChange = (nextText: string) => {
+    setDescription(nextText);
+    setSampleFeedbackBanner("");
+    setErrorMsg("");
+    const autoLang = detectLanguageFromText(nextText, locale);
+    if (autoLang !== locale) {
+      setLocale(autoLang);
     }
-
-    const win = window as unknown as SpeechWindow;
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setSourceMode("Voice Dictation");
-      setDescription((prev) =>
-        prev
-          ? prev
-          : "Drinking water pipeline near Vazirabad Main Chowk is leaking sewage smell since morning."
-      );
-      return;
-    }
-
-    const rec = new SpeechRec();
-    rec.lang = locale === "hi" ? "hi-IN" : locale === "mr" ? "mr-IN" : "en-IN";
-    rec.interimResults = false;
-    rec.onresult = (event: SpeechRecognitionEventLike) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (transcript) {
-        setSourceMode("Voice Dictation");
-        setDescription((prev) => (prev ? `${prev.trim()} ${transcript}` : transcript));
-      }
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
   };
 
-  const applyDemoPreset = (presetId: string) => {
-    const preset = DEMO_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setDescription(preset.description);
-    setDeviceCoordinates(null);
-    setLocationError("");
-    setSourceMode("Web Portal");
+  const handleSelectSample = (sampleLang: Locale) => {
+    setLocale(sampleLang);
+    const meta = LOCALE_META[sampleLang];
+    setDescription(meta.sampleText);
+    setSourceMode("Voice Dictation");
     setErrorMsg("");
     setEvaluation(null);
+    setSampleFeedbackBanner(meta.sampleAppliedFeedback);
+    setOrbFeedback((prev) => ({
+      key: (prev?.key ?? 0) + 1,
+      locale: sampleLang,
+      text: meta.sampleAppliedFeedback,
+      speak: true,
+    }));
+  };
+
+  const handleClearDraft = () => {
+    clearComplaintDraft();
+    setPendingDraftPrompt(null);
+    setDraftResumedNotice(false);
+    activeClientRequestIdRef.current = null;
+    setDescription("");
+    setDeviceCoordinates(null);
+    setLocationError("");
+    setSelectedTaluka("Nanded");
+    setCustomFields({});
+    handleRemovePhoto();
+    setEvaluation(null);
     setSubmittedGrievance(null);
+    setSourceMode("Web Portal");
+    setErrorMsg("");
+    setSampleFeedbackBanner("");
+    setDraftSavedTime("");
     setStep(1);
+  };
+
+  const handleResumeDraft = () => {
+    if (!pendingDraftPrompt) return;
+    const draft = pendingDraftPrompt;
+    setDescription(draft.description);
+    setLocale(draft.locale);
+    setSelectedTaluka(draft.taluka || "Nanded");
+    if (typeof draft.latitude === "number" && typeof draft.longitude === "number") {
+      setDeviceCoordinates({ latitude: draft.latitude, longitude: draft.longitude });
+    }
+    setSourceMode(draft.source);
+    if (draft.customFields) {
+      setCustomFields(draft.customFields);
+    }
+    if (draft.photo?.dataUrl) {
+      const restoredFile = dataUrlToFile(
+        draft.photo.dataUrl,
+        draft.photo.name,
+        draft.photo.type
+      );
+      if (restoredFile) setPhotoFile(restoredFile);
+      setPhotoDataUrl(draft.photo.dataUrl);
+      setPhotoPreviewUrl(draft.photo.dataUrl);
+      setPhotoMeta({
+        name: draft.photo.name,
+        type: draft.photo.type,
+        size: draft.photo.size,
+      });
+    } else if (draft.photo) {
+      setPhotoMeta({
+        name: draft.photo.name,
+        type: draft.photo.type,
+        size: draft.photo.size,
+      });
+    }
+    setDraftSavedTime(formatTimeHHMM(draft.savedAt));
+    setPendingDraftPrompt(null);
+    setDraftResumedNotice(true);
+    setErrorMsg("");
+  };
+
+  const enqueueOfflineReport = (options?: {
+    customFieldsData?: Record<string, unknown>;
+    categoryId?: string;
+    note?: string;
+  }) => {
+    const trimmed = description.trim();
+    if (!trimmed) {
+      setErrorMsg("Please describe your complaint before saving it to send.");
+      return;
+    }
+    const reqId = activeClientRequestIdRef.current || generateClientRequestId();
+    activeClientRequestIdRef.current = reqId;
+    const effectiveLocale = detectLanguageFromText(trimmed, locale);
+    const lat = deviceCoordinates?.latitude ?? 19.1692;
+    const lng = deviceCoordinates?.longitude ?? 77.3212;
+    const customFieldsObj = options?.customFieldsData ?? {};
+    const landmarkVal =
+      typeof customFieldsObj.nearest_landmark === "string"
+        ? customFieldsObj.nearest_landmark
+        : typeof customFieldsObj.landmark === "string"
+        ? customFieldsObj.landmark
+        : deviceCoordinates
+        ? `Pinned location (${lat.toFixed(5)}, ${lng.toFixed(5)})`
+        : `${selectedTaluka || "Nanded"} area`;
+
+    const queuedItem: PendingComplaintItem = {
+      clientRequestId: reqId,
+      description: trimmed,
+      ward: selectedTaluka || "Nanded",
+      taluka: selectedTaluka || "Nanded",
+      landmark: landmarkVal,
+      pinCode: "",
+      latitude: lat,
+      longitude: lng,
+      source: sourceMode,
+      language: effectiveLocale,
+      categoryId: options?.categoryId,
+      customFields: Object.keys(customFieldsObj).length > 0 ? customFieldsObj : undefined,
+      photo: photoMeta
+        ? {
+            name: photoMeta.name,
+            type: photoMeta.type,
+            size: photoMeta.size,
+            dataUrl: photoDataUrl,
+          }
+        : null,
+      queuedAt: new Date().toISOString(),
+      attempts: 0,
+      lastError: options?.note,
+    };
+
+    const nextQueue = upsertPendingQueueItem(queuedItem);
+    setPendingQueue(nextQueue);
+    setPendingDraftPrompt(null);
+    setErrorMsg("");
+    setQueueStatusNote("");
+  };
+
+  const speakTriageResult = (evalResult: TriageEvaluationResult) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const targetLoc = evalResult.detectedLanguage || locale;
+    const text =
+      targetLoc === "en"
+        ? evalResult.aiReasoning
+        : evalResult.localizedReasoning || evalResult.aiReasoning;
+    const utterance = new SpeechSynthesisUtterance(text);
+    const bcp47 = toBcp47Locale(targetLoc);
+    utterance.lang = bcp47;
+    const matched = pickSpeechVoice(window.speechSynthesis.getVoices(), bcp47);
+    if (matched) utterance.voice = matched;
+    window.speechSynthesis.speak(utterance);
   };
 
   const handleRunTriage = async () => {
     if (evaluating) return;
     const trimmed = description.trim();
     if (!trimmed) {
-      setErrorMsg("Please describe your grievance or select one of the quick demo presets above.");
+      setErrorMsg("Please describe your grievance by typing, speaking, or loading a sample.");
       return;
     }
     if (!deviceCoordinates) {
-      setErrorMsg("Use My Current Location to capture your GPS location before running AI triage.");
+      setErrorMsg("Use My Current Location to capture your GPS coordinates before running AI triage.");
       return;
     }
-    if (lastClassifiedRef.current?.text === trimmed) {
+
+    const effectiveLocale = detectLanguageFromText(trimmed, locale);
+    if (effectiveLocale !== locale) {
+      setLocale(effectiveLocale);
+    }
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsOnline(false);
+      enqueueOfflineReport({ note: "Queued while offline" });
+      return;
+    }
+
+    if (
+      lastClassifiedRef.current &&
+      lastClassifiedRef.current.text === trimmed &&
+      lastClassifiedRef.current.taluka === selectedTaluka &&
+      lastClassifiedRef.current.locale === effectiveLocale
+    ) {
       setErrorMsg("");
       setEvaluation(lastClassifiedRef.current.result);
       setStep(2);
       return;
     }
+
     setErrorMsg("");
     setEvaluating(true);
-
     try {
-      const { data } = await api.post("/ai/classify", { text: trimmed });
+      const { data } = await api.post("/ai/classify", {
+        text: trimmed,
+        language: effectiveLocale,
+        taluka: selectedTaluka || "Nanded",
+      });
       const mapped = mapEvaluationFromApi(data);
-      lastClassifiedRef.current = { text: trimmed, result: mapped };
+      lastClassifiedRef.current = {
+        text: trimmed,
+        taluka: selectedTaluka,
+        locale: effectiveLocale,
+        result: mapped,
+      };
       setEvaluation(mapped);
       setStep(2);
     } catch (requestError) {
-      setErrorMsg(extractApiError(requestError, "AI triage could not reach the server. Please try again."));
+      if (isRetryableNetworkFailure(requestError)) {
+        enqueueOfflineReport({ note: "Connection dropped during review" });
+      } else {
+        setErrorMsg(
+          extractApiError(requestError, "Could not review your complaint right now. Please try again.")
+        );
+      }
     } finally {
       setEvaluating(false);
     }
@@ -295,20 +790,23 @@ export default function GrievanceForm({
       setErrorMsg("Use My Current Location to capture your GPS location before submitting.");
       return;
     }
-    const ruleFields = matchedEvalRule?.requiredFields ?? [];
-    for (const field of ruleFields) {
+    if (isTurnstileEnabledClient() && !turnstileToken) {
+      setErrorMsg("Please complete the Cloudflare security check before submitting.");
+      return;
+    }
+
+    const requiredFields = evaluation.matchedPolicyRule?.requiredFields ?? [];
+    for (const field of requiredFields) {
       if (field.required && !(customFields[field.name] || "").trim()) {
-        setErrorMsg(`Please provide required Policy V${matchedEvalRule?.policyVersion ?? activePolicy?.activeVersion ?? 1} field: ${field.label}.`);
+        setErrorMsg(`Please provide required detail: ${field.label}.`);
         return;
       }
     }
+
     const nonEmptyCustomFields: Record<string, unknown> = {};
     const fieldTypeMap = new Map<string, string>();
-    for (const f of dynamicSchemaFields) {
-      fieldTypeMap.set(f.name, f.type);
-    }
-    for (const f of ruleFields) {
-      fieldTypeMap.set(f.name, f.type);
+    for (const field of requiredFields) {
+      fieldTypeMap.set(field.name, field.type);
     }
     for (const [k, rawVal] of Object.entries(customFields)) {
       const trimmed = rawVal.trim();
@@ -317,7 +815,7 @@ export default function GrievanceForm({
       if (ftype === "integer") {
         const parsed = Number(trimmed);
         if (!Number.isInteger(parsed)) {
-          setErrorMsg(`Field '${k}' requires a whole integer.`);
+          setErrorMsg(`Field '${k}' requires a whole number.`);
           return;
         }
         nonEmptyCustomFields[k] = parsed;
@@ -327,6 +825,26 @@ export default function GrievanceForm({
         nonEmptyCustomFields[k] = trimmed;
       }
     }
+
+    const requestId = activeClientRequestIdRef.current || generateClientRequestId();
+    activeClientRequestIdRef.current = requestId;
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setIsOnline(false);
+      enqueueOfflineReport({
+        customFieldsData: nonEmptyCustomFields,
+        categoryId: evaluation.matchedPolicyRule?.categoryId,
+        note: "Saved offline when clicking Submit",
+      });
+      return;
+    }
+
+    const effectiveLocale = detectLanguageFromText(description.trim(), locale);
+    let fileToUpload = photoFile;
+    if (!fileToUpload && photoDataUrl && photoMeta) {
+      fileToUpload = dataUrlToFile(photoDataUrl, photoMeta.name, photoMeta.type);
+    }
+
     setSubmitting(true);
     setErrorMsg("");
     try {
@@ -339,83 +857,166 @@ export default function GrievanceForm({
             ? nonEmptyCustomFields.nearest_landmark
             : typeof nonEmptyCustomFields.landmark === "string"
             ? nonEmptyCustomFields.landmark
-            : `GPS coordinates ${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)}`,
+            : `Pinned location (${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)})`,
         pin_code: "",
         latitude: deviceCoordinates.latitude,
         longitude: deviceCoordinates.longitude,
         source: sourceMode,
-        language: locale,
-        category_id: selectedCategoryId || matchedEvalRule?.categoryId || undefined,
-        custom_fields: Object.keys(nonEmptyCustomFields).length > 0 ? nonEmptyCustomFields : undefined,
+        language: effectiveLocale,
+        category_id: evaluation.matchedPolicyRule?.categoryId || undefined,
+        custom_fields:
+          Object.keys(nonEmptyCustomFields).length > 0 ? nonEmptyCustomFields : undefined,
+        client_request_id: requestId,
+        turnstile_token: turnstileToken || undefined,
+        evidencePhoto: fileToUpload,
       });
+
+      clearComplaintDraft();
+      const remainingQueue = removePendingQueueItem(requestId);
+      setPendingQueue(remainingQueue);
+      activeClientRequestIdRef.current = null;
+      setPendingDraftPrompt(null);
+      setDraftResumedNotice(false);
+      setDraftSavedTime("");
       setSubmittedGrievance(record);
       onSubmitted?.(record);
       setStep(3);
     } catch (requestError) {
-      setErrorMsg(extractApiError(requestError, "Could not submit the grievance. Please sign in and retry."));
+      if (isRetryableNetworkFailure(requestError)) {
+        enqueueOfflineReport({
+          customFieldsData: nonEmptyCustomFields,
+          categoryId: evaluation.matchedPolicyRule?.categoryId,
+          note: "Saved when connection dropped during submit",
+        });
+      } else {
+        setErrorMsg(
+          extractApiError(requestError, "Could not submit your complaint. Please sign in and try again.")
+        );
+        setTurnstileReset((prev) => prev + 1);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleReset = () => {
-    setDescription("");
-    setEvaluation(null);
-    setSubmittedGrievance(null);
-    setErrorMsg("");
-    setDeviceCoordinates(null);
-    setLocationError("");
-    setSourceMode("Web Portal");
-    setSelectedCategoryId("");
-    setCustomFields({});
-    setStep(1);
+    handleClearDraft();
   };
+
+  const step2ReasonText =
+    evaluation && (evaluation.detectedLanguage || locale) !== "en"
+      ? evaluation.localizedReasoning || evaluation.aiReasoning
+      : evaluation?.aiReasoning || "";
+
+  const step2LocalizedCategory =
+    evaluation && (evaluation.detectedLanguage || locale) !== "en"
+      ? evaluation.localizedCategory || evaluation.category
+      : evaluation?.category || "";
 
   return (
     <div className="space-y-4">
-      {/* Rectangular Demo Preset Switcher */}
-      <div className="rounded-lg bg-[#EFECE6] border border-[#E2DED5] p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-          <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#0B2545]">
-            1-Click Demo Presets · Test All 3 Triage Outcomes
-          </span>
-          <span className="font-mono text-xs text-[#4B5563]">
-            Syncs live with Officer Command
-          </span>
+      {pendingDraftPrompt && !submittedGrievance && (
+        <div
+          role="status"
+          data-testid="resume-draft-banner"
+          className="rounded-lg border border-[#BFDBFE] bg-[#EBF2FA] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#0B2545]">
+            <Clock size={17} className="text-[#133B6B] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">
+                You have an unfinished complaint saved on this device.
+              </div>
+              <p className="text-xs text-[#4B5563] mt-0.5 line-clamp-1">
+                {pendingDraftPrompt.savedAt
+                  ? `Saved at ${formatTimeHHMM(pendingDraftPrompt.savedAt)} · `
+                  : ""}
+                {pendingDraftPrompt.description.trim()
+                  ? pendingDraftPrompt.description.trim()
+                  : "Location or photo saved"}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResumeDraft}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              <RotateCcw size={13} />
+              <span>Resume Report</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleClearDraft}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] text-xs font-bold text-[#0B2545] cursor-pointer transition-colors"
+            >
+              <Trash2 size={13} />
+              <span>Discard Draft</span>
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {DEMO_PRESETS.map((preset) => {
-            const borderTone =
-              preset.tierHint === "TYPE_1_SENSITIVE"
-                ? "border-[#FECACA] bg-[#FEF2F2] hover:border-[#DC2626] text-[#B91C1C]"
-                : preset.tierHint === "TYPE_2_AUTOMATED"
-                ? "border-[#A7F3D0] bg-[#ECFDF5] hover:border-[#059669] text-[#047857]"
-                : "border-[#FDE68A] bg-[#FFFBEB] hover:border-[#D97706] text-[#B45309]";
+      )}
 
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyDemoPreset(preset.id)}
-                className={`text-left px-4 py-3 rounded-md border transition-colors cursor-pointer ${borderTone}`}
-              >
-                <div className="font-mono text-xs font-bold uppercase tracking-wider opacity-85">
-                  {preset.badge}
-                </div>
-                <div className="text-[15px] font-bold mt-0.5">{preset.label}</div>
-              </button>
-            );
-          })}
+      {draftResumedNotice && !pendingDraftPrompt && !submittedGrievance && (
+        <div
+          role="status"
+          className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[#138808]"
+        >
+          <span>Your unfinished complaint has been restored. You can keep editing or submit when ready.</span>
+          <button
+            type="button"
+            onClick={() => setDraftResumedNotice(false)}
+            className="text-xs font-bold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
-      </div>
+      )}
 
-      {/* Main Stepper Panel inside SpotlightCard */}
+      {(pendingQueue.length > 0 || !isOnline) && !submittedGrievance && (
+        <div
+          role="alert"
+          data-testid="offline-queue-banner"
+          className="rounded-lg border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[#92400E]"
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm">
+            <WifiOff size={18} className="text-[#B45309] shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-[#78350F]">
+                {pendingQueue.length > 0
+                  ? "No internet connection — your report is safely saved and waiting to send. It will retry automatically when you reconnect."
+                  : "You appear to be offline — you can keep writing and save your report to send as soon as you reconnect."}
+              </div>
+              {pendingQueue.length > 0 && (
+                <p className="text-xs text-[#92400E]">
+                  {pendingQueue.length} saved report{pendingQueue.length === 1 ? "" : "s"} waiting on this device
+                  {queueStatusNote ? ` · ${queueStatusNote}` : "."}
+                </p>
+              )}
+            </div>
+          </div>
+          {pendingQueue.length > 0 && (
+            <button
+              type="button"
+              disabled={retryingQueue}
+              onClick={() => void flushPendingQueue(true)}
+              className="shrink-0 inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#B45309] hover:bg-[#92400E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer transition-colors"
+            >
+              <Send size={13} />
+              <span>{retryingQueue ? "Sending Saved Report…" : "Retry Sending Now"}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Main 3-Step Stepper Panel */}
       <SpotlightCard
         theme="light"
-        spotlightColor="#1D4ED8"
+        spotlightColor="#133B6B"
         intensity={0.05}
         borderGlow={0.2}
-        className="!rounded-lg !p-6 sm:!p-8 border border-[#E2DED5] !bg-white !shadow-xs"
+        className="!rounded-lg !p-5 sm:!p-8 border border-[#E2DED5] !bg-white !shadow-xs"
       >
         <Stepper
           step={step}
@@ -428,346 +1029,489 @@ export default function GrievanceForm({
           showFooter={false}
           linear={true}
         >
+          {/* STEP 1: Unified Describe & Locate */}
           <Step title="Describe & Locate">
             <div className="space-y-5 pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="grievance-input"
-                  className="text-xs font-mono font-bold uppercase tracking-wider text-[#0B2545]"
-                >
-                  Complaint Description ({locale.toUpperCase()})
-                </label>
+              {/* Unified Describe Your Grievance Card */}
+              <div className="rounded-lg border border-[#E2DED5] bg-[#FCFBFA] p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-extrabold text-[#0B2545]">
+                      Describe Your Grievance
+                    </h2>
+                    <p className="text-xs text-[#4B5563]">
+                      Type directly or speak into the Voice Orb in your preferred language.
+                    </p>
+                  </div>
 
-                <button
-                  type="button"
-                  onClick={handleVoiceToggle}
-                  className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-semibold border transition-colors cursor-pointer ${
-                    listening
-                      ? "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
-                      : "bg-[#F7F5F0] border-[#D1CCC0] text-[#0B2545] hover:border-[#1D4ED8]"
-                  }`}
-                >
-                  {listening ? <MicOff size={15} /> : voiceSupported ? <Mic size={15} /> : <Volume2 size={15} />}
-                  <span>
-                    {listening
-                      ? "Stop Voice"
-                      : voiceSupported
-                      ? "Voice Dictation"
-                      : "Simulate Voice Input"}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {draftSavedTime && (
+                      <span
+                        data-testid="draft-saved-indicator"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#138808]"
+                      >
+                        <Clock size={12} />
+                        <span>Draft saved on this device · {draftSavedTime}</span>
+                      </span>
+                    )}
+
+                    <div
+                      role="group"
+                      aria-label="Complaint input language selector"
+                      className="inline-flex items-center overflow-hidden rounded-md border border-[#D1CCC0] bg-white p-0.5"
+                    >
+                      {(["en", "hi", "mr"] as const).map((langCode) => {
+                        const active = locale === langCode;
+                        return (
+                          <button
+                            key={langCode}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setLocale(langCode);
+                              setSampleFeedbackBanner("");
+                            }}
+                            className={`px-3 py-1 rounded text-xs font-bold transition-colors cursor-pointer ${
+                              active
+                                ? "bg-[#0B2545] text-white"
+                                : "text-[#4B5563] hover:bg-[#EFECE6] hover:text-[#0B2545]"
+                            }`}
+                          >
+                            {LOCALE_META[langCode].nativeLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Single Compact Interactive Voice Orb Controller */}
+                <VoiceOrbAssistant
+                  locale={locale}
+                  currentText={description}
+                  onLocaleDetected={(detected) => {
+                    if (detected !== locale) setLocale(detected);
+                  }}
+                  onLiveTranscript={(fullText, meta) => {
+                    setDescription(fullText);
+                    setSourceMode(meta.source);
+                    setSampleFeedbackBanner("");
+                    setErrorMsg("");
+                  }}
+                  externalFeedback={orbFeedback}
+                />
+
+                {/* 3 Multilingual Sample Chips Right Above the Single Textarea */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-mono uppercase text-[#4B5563] mr-1">
+                    Quick Samples:
                   </span>
-                </button>
-              </div>
+                  {(["en", "hi", "mr"] as const).map((langCode) => {
+                    const meta = LOCALE_META[langCode];
+                    const active = locale === langCode;
+                    return (
+                      <button
+                        key={langCode}
+                        type="button"
+                        onClick={() => handleSelectSample(langCode)}
+                        className={`inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? "border-[#133B6B] bg-[#EBF2FA] text-[#0B2545]"
+                            : "border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545]"
+                        }`}
+                      >
+                        <Sparkles size={13} className="text-[#133B6B]" />
+                        <span>{meta.sampleButtonLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <textarea
-                id="grievance-input"
-                rows={4}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe your neighborhood issue, hospital emergency, contamination, streetlight fault, or sanitation delay..."
-                className="w-full rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-4 text-base text-[#0B2545] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none leading-relaxed"
-              />
-
-              <div className="flex flex-wrap gap-2">
-                {QUICK_CHIPS.map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => {
-                      setDescription(chip);
-                      setErrorMsg("");
-                    }}
-                    className="text-[13px] px-3 py-1.5 rounded-md bg-[#EFECE6] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] text-[#0B2545] border border-[#E2DED5] transition-colors cursor-pointer"
+                {sampleFeedbackBanner && (
+                  <div
+                    role="status"
+                    className="rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-3.5 py-2 text-xs font-semibold text-[#0B2545]"
                   >
-                    + {chip.slice(0, 46)}...
-                  </button>
-                ))}
-              </div>
+                    {sampleFeedbackBanner}
+                  </div>
+                )}
 
-              {activePolicy && activePolicy.rules.length > 0 && (
-                <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-3">
+                {/* ONE Single Multilingual Complaint Textarea */}
+                <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
-                      htmlFor="policy-category-select"
-                      className="inline-flex items-center gap-1.5 text-xs font-mono font-bold uppercase tracking-wider text-[#0B2545]"
+                      htmlFor="grievance-input"
+                      className="text-xs font-mono font-bold uppercase tracking-wider text-[#0B2545]"
                     >
-                      <Layers size={13} className="text-[#1D4ED8]" />
-                      Category &amp; Live Policy Schema ({activePolicy.versionTag})
+                      Complaint Statement · {activeMeta.nativeLabel} ({activeMeta.bcp47})
                     </label>
-                    <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
-                      Zero-Restart Live Rules
+                    <span className="font-mono text-[11px] text-[#4B5563]">
+                      {description.trim().length} chars
                     </span>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <select
-                      id="policy-category-select"
-                      value={selectedCategoryId}
-                      onChange={(e) => {
-                        setSelectedCategoryId(e.target.value);
-                        setErrorMsg("");
-                      }}
-                      className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-xs sm:text-sm font-medium text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                    >
-                      <option value="">Auto-Detect Category via AI Triage (Recommended)</option>
-                      {activePolicy.rules.map((rule) => (
-                        <option key={rule.categoryId} value={rule.categoryId}>
-                          {rule.categoryId} · {rule.categoryName} ({rule.departmentName || rule.departmentId} · {rule.slaDays}d SLA
-                          {rule.requiredFields.length > 0 ? ` · +${rule.requiredFields.length} dynamic field(s)` : ""})
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      aria-label="Taluka jurisdiction"
-                      value={selectedTaluka}
-                      onChange={(e) => setSelectedTaluka(e.target.value)}
-                      className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-xs sm:text-sm font-medium text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                    >
-                      {["Nanded", "Ardhapur", "Mudkhed", "Bhokar", "Biloli", "Degloor", "Kandhar", "Loha", "Naigaon", "Hadgaon", "Kinwat", "Mahur", "Dharmabad", "Umri", "Himayatnagar", "Mukhed"].map((t) => (
-                        <option key={t} value={t}>
-                          Taluka: {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {dynamicSchemaFields.length > 0 && (
-                    <div className="space-y-2.5 pt-1 border-t border-[#E2DED5]">
-                      <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#B45309] block">
-                        Dynamic Policy Fields Required Under {activePolicy.versionTag}
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {dynamicSchemaFields.map((field) => {
-                          const enumChoices =
-                            field.type === "enum" && field.constraint
-                              ? field.constraint.split("|").map((c) => c.trim()).filter(Boolean)
-                              : [];
-                          return (
-                            <div key={field.name} className="space-y-1">
-                              <label
-                                htmlFor={`dyn-field-${field.name}`}
-                                className="block text-xs font-semibold text-[#0B2545]"
-                              >
-                                {field.label}
-                                {field.required && <span className="text-[#B91C1C] ml-0.5">*</span>}
-                                <span className="ml-1.5 font-mono text-[10px] font-normal text-[#4B5563]">
-                                  ({field.ruleCategory} · V{field.ruleVersion})
-                                </span>
-                              </label>
-                              {field.type === "boolean" ? (
-                                <select
-                                  id={`dyn-field-${field.name}`}
-                                  value={customFields[field.name] ?? ""}
-                                  onChange={(e) =>
-                                    setCustomFields((prev) => ({
-                                      ...prev,
-                                      [field.name]: e.target.value,
-                                    }))
-                                  }
-                                  className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                                >
-                                  <option value="">Select Yes / No...</option>
-                                  <option value="true">true (Yes)</option>
-                                  <option value="false">false (No)</option>
-                                </select>
-                              ) : field.type === "enum" && enumChoices.length > 0 ? (
-                                <select
-                                  id={`dyn-field-${field.name}`}
-                                  value={customFields[field.name] ?? ""}
-                                  onChange={(e) =>
-                                    setCustomFields((prev) => ({
-                                      ...prev,
-                                      [field.name]: e.target.value,
-                                    }))
-                                  }
-                                  className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                                >
-                                  <option value="">Select choice...</option>
-                                  {enumChoices.map((choice) => (
-                                    <option key={choice} value={choice}>
-                                      {choice}
-                                    </option>
-                                  ))}
-                                </select>
-                              ) : (
-                                <input
-                                  id={`dyn-field-${field.name}`}
-                                  type={field.type === "number" || field.type === "integer" ? "number" : field.type === "date" ? "date" : "text"}
-                                  value={customFields[field.name] ?? ""}
-                                  onChange={(e) =>
-                                    setCustomFields((prev) => ({
-                                      ...prev,
-                                      [field.name]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}...`}
-                                  className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:outline-none"
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  <textarea
+                    id="grievance-input"
+                    lang={locale}
+                    rows={4}
+                    value={description}
+                    onChange={(e) => handleDescriptionChange(e.target.value)}
+                    placeholder={activeMeta.placeholder}
+                    className="w-full rounded-md border border-[#D1CCC0] bg-white p-4 text-base text-[#0B2545] placeholder:text-[#6B7280] focus:border-[#133B6B] focus:outline-none leading-relaxed"
+                  />
                 </div>
-              )}
+              </div>
 
-              <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-2.5">
+              {/* GPS Location & Taluka Card (No Policy/Category Box) */}
+              <div className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-sm font-bold text-[#0B2545]">
-                    <MapPin size={15} className="text-[#1D4ED8]" />
-                    Current Device Location
+                    <MapPin size={15} className="text-[#133B6B]" />
+                    Current Device Location &amp; Taluka
                   </span>
-                  <span className="font-mono text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-1 rounded-md">
+                  <span className="font-mono text-xs font-semibold text-[#133B6B] bg-[#EBF2FA] border border-[#BFDBFE] px-2.5 py-1 rounded-md">
                     {deviceCoordinates
                       ? `${deviceCoordinates.latitude.toFixed(6)}° N, ${deviceCoordinates.longitude.toFixed(6)}° E`
                       : "GPS location required"}
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleUseCurrentLocation}
-                  disabled={locating}
-                  className="h-11 w-full px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-semibold text-[#0B2545] disabled:opacity-60"
-                >
-                  <span className="inline-flex items-center justify-center gap-2">
-                    <MapPin size={15} className="text-[#1D4ED8]" />
-                    {locating
-                      ? "Finding your location…"
-                      : deviceCoordinates
-                      ? "Refresh Current Location"
-                      : "Use My Current Location"}
-                  </span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                  <div className="sm:col-span-7">
+                    <button
+                      type="button"
+                      onClick={handleUseCurrentLocation}
+                      disabled={locating}
+                      className="h-11 w-full px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-semibold text-[#0B2545] disabled:opacity-60 cursor-pointer transition-colors"
+                    >
+                      <span className="inline-flex items-center justify-center gap-2">
+                        <MapPin size={15} className="text-[#133B6B]" />
+                        {locating
+                          ? "Finding your location…"
+                          : deviceCoordinates
+                          ? "Refresh Current Location"
+                          : "Use My Current Location"}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="sm:col-span-5">
+                    <label htmlFor="taluka-select" className="sr-only">
+                      Taluka Jurisdiction
+                    </label>
+                    <select
+                      id="taluka-select"
+                      aria-label="Taluka jurisdiction"
+                      value={selectedTaluka}
+                      onChange={(e) => setSelectedTaluka(e.target.value)}
+                      className="h-11 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm font-semibold text-[#0B2545] focus:border-[#133B6B] focus:outline-none cursor-pointer"
+                    >
+                      {TALUKA_OPTIONS.map((taluka) => (
+                        <option key={taluka} value={taluka}>
+                          Taluka: {taluka}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <p className="text-xs text-[#4B5563]">
                   {deviceCoordinates
-                    ? "Your device GPS coordinates will be attached to this grievance."
-                    : "Allow location access when your browser asks. You must capture your current location before continuing."}
+                    ? "Your device GPS coordinates and Taluka jurisdiction will be attached for duplicate clustering & SLA routing."
+                    : "Allow location access when your browser asks. You must capture your current location before running AI triage."}
                 </p>
+
                 {locationError && (
-                  <div role="alert" className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">
+                  <div
+                    role="alert"
+                    className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]"
+                  >
                     {locationError}
                   </div>
                 )}
               </div>
 
+              {/* Evidence Photo Upload (Optional) Directly Below GPS Card */}
+              <div className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="inline-flex items-center gap-2 text-sm font-bold text-[#0B2545]">
+                      <Camera size={15} className="text-[#133B6B]" />
+                      Evidence Photo Upload (Optional)
+                    </span>
+                    <p className="text-xs text-[#4B5563] mt-0.5">
+                      Attaches as the verified Before Photo for Field Verification &amp; Anti-Spoofing (JPG, PNG, WebP · max 5 MB).
+                    </p>
+                  </div>
+                  {photoMeta && (
+                    <span className="font-mono text-[11px] font-semibold px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] text-[#138808]">
+                      Photo Ready · {formatFileSize(photoMeta.size)}
+                    </span>
+                  )}
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  aria-label="Browse evidence photo from device"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    void handleAttachPhotoFile(file);
+                  }}
+                />
+                <input
+                  ref={mobileCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  aria-label="Capture evidence photo with device camera"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    void handleAttachPhotoFile(file);
+                  }}
+                />
+
+                {cameraOpen ? (
+                  <div className="rounded-md border border-[#133B6B] bg-white p-3 space-y-3">
+                    <div className="relative overflow-hidden rounded-md bg-[#0B2545] aspect-video max-h-64 flex items-center justify-center">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="h-full w-full object-cover"
+                      />
+                      {cameraStarting && (
+                        <span className="absolute text-xs font-semibold text-white">
+                          Starting camera…
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={stopCameraStream}
+                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                      >
+                        <X size={14} />
+                        <span>Cancel Camera</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCaptureSnapshot}
+                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#138808] hover:bg-[#0F6E06] text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Camera size={14} />
+                        <span>Capture Photo</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : photoPreviewUrl ? (
+                  <div className="rounded-md border border-[#E2DED5] bg-white p-3 flex flex-col sm:flex-row items-center gap-4">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={photoPreviewUrl}
+                      alt="Attached grievance evidence preview"
+                      width={160}
+                      height={112}
+                      loading="lazy"
+                      className="h-28 w-full sm:w-40 rounded border border-[#E2DED5] object-cover bg-[#F7F5F0]"
+                    />
+                    <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                      <div>
+                        <p className="text-sm font-bold text-[#0B2545] truncate">
+                          {photoMeta?.name || "evidence_before.jpg"}
+                        </p>
+                        <p className="font-mono text-xs text-[#4B5563]">
+                          {photoMeta ? formatFileSize(photoMeta.size) : ""} · Ready as before-repair baseline
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap justify-center sm:justify-start gap-2">
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                        >
+                          <RefreshCw size={13} />
+                          <span>Replace</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCamera()}
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                        >
+                          <Camera size={13} />
+                          <span>Retake Photo</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRemovePhoto}
+                          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-bold text-[#B91C1C] cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragActive(true);
+                    }}
+                    onDragLeave={() => setDragActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragActive(false);
+                      const file = e.dataTransfer.files?.[0] ?? null;
+                      void handleAttachPhotoFile(file);
+                    }}
+                    className={`rounded-md border-2 border-dashed p-4 transition-colors flex flex-col sm:flex-row items-center justify-between gap-4 ${
+                      dragActive
+                        ? "border-[#133B6B] bg-[#EBF2FA]"
+                        : "border-[#D1CCC0] bg-white"
+                    }`}
+                  >
+                    <div
+                      onClick={() => fileInputRef.current?.click()}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          fileInputRef.current?.click();
+                        }
+                      }}
+                      className="flex items-center gap-3 cursor-pointer flex-1 min-w-0"
+                    >
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-[#EBF2FA] text-[#133B6B]">
+                        <ImagePlus size={20} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-[#0B2545]">
+                          Drag &amp; drop a photo here, or click to browse
+                        </p>
+                        <p className="text-[11px] text-[#4B5563]">
+                          Supports JPG, PNG, WebP up to 5 MB
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                      >
+                        <Upload size={14} />
+                        <span>Browse File</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenCamera()}
+                        className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-md bg-[#133B6B] hover:bg-[#0B2545] text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Camera size={14} />
+                        <span>Capture Photo</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {photoError && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]"
+                  >
+                    {photoError}
+                  </div>
+                )}
+              </div>
+
               {errorMsg && (
-                <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]">
+                <div
+                  role="alert"
+                  className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]"
+                >
                   {errorMsg}
                 </div>
               )}
 
-              {matchedEvalRule && matchedEvalRule.requiredFields.length > 0 && (
-                <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
-                      Live Policy V{matchedEvalRule.policyVersion} Schema ({matchedEvalRule.categoryName})
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-[#4B5563]">
-                      {matchedEvalRule.departmentName || matchedEvalRule.departmentId} · {matchedEvalRule.slaDays}d SLA
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {matchedEvalRule.requiredFields.map((field) => {
-                      const enumChoices =
-                        field.type === "enum" && field.constraint
-                          ? field.constraint.split("|").map((c) => c.trim()).filter(Boolean)
-                          : [];
-                      return (
-                        <div key={field.name} className="space-y-1">
-                          <label
-                            htmlFor={`step2-dyn-${field.name}`}
-                            className="block text-xs font-semibold text-[#0B2545]"
-                          >
-                            {field.label}
-                            {field.required && <span className="text-[#B91C1C] ml-0.5">*</span>}
-                          </label>
-                          {field.type === "boolean" ? (
-                            <select
-                              id={`step2-dyn-${field.name}`}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                            >
-                              <option value="">Select Yes / No...</option>
-                              <option value="true">true (Yes)</option>
-                              <option value="false">false (No)</option>
-                            </select>
-                          ) : field.type === "enum" && enumChoices.length > 0 ? (
-                            <select
-                              id={`step2-dyn-${field.name}`}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                            >
-                              <option value="">Select choice...</option>
-                              {enumChoices.map((choice) => (
-                                <option key={choice} value={choice}>
-                                  {choice}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              id={`step2-dyn-${field.name}`}
-                              type={field.type === "number" || field.type === "integer" ? "number" : field.type === "date" ? "date" : "text"}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}...`}
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:outline-none"
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <TurnstileWidget
+                onTokenChange={setTurnstileToken}
+                resetTrigger={turnstileReset}
+              />
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2DED5]">
                 <span className="font-mono text-xs text-[#4B5563]">
-                  Source: <strong className="text-[#0B2545]">{sourceMode}</strong>
+                  Mode: <strong className="text-[#0B2545]">{sourceMode}</strong> · Language:{" "}
+                  <strong className="text-[#0B2545]">{activeMeta.nativeLabel}</strong>
                 </span>
-                <ClickSpark sparkColor={["#0B2545", "#1D4ED8", "#059669"]} sparkCount={10}>
-                  <button
-                    type="button"
-                    onClick={handleRunTriage}
-                    disabled={evaluating}
-                    className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <Bot size={17} />
-                    <span>{evaluating ? "Evaluating..." : "Run AI Triage & Classify"}</span>
-                    <ArrowRight size={16} />
-                  </button>
-                </ClickSpark>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {!isOnline && (
+                    <button
+                      type="button"
+                      onClick={() => enqueueOfflineReport({ note: "Saved offline by citizen" })}
+                      className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-bold cursor-pointer"
+                    >
+                      <WifiOff size={15} />
+                      <span>Save &amp; Send When Online</span>
+                    </button>
+                  )}
+                  <ClickSpark sparkColor={["#0B2545", "#133B6B", "#138808"]} sparkCount={10}>
+                    <button
+                      type="button"
+                      onClick={() => void handleRunTriage()}
+                      disabled={evaluating}
+                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <Bot size={17} />
+                      <span>{evaluating ? "Reviewing..." : "Review & Continue"}</span>
+                      <ArrowRight size={16} />
+                    </button>
+                  </ClickSpark>
+                </div>
               </div>
             </div>
           </Step>
 
+          {/* STEP 2: AI Triage Check */}
           <Step title="AI Triage Check">
             <div className="space-y-5 pt-3">
               {errorMsg && (
-                <div role="alert" className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]">
+                <div
+                  role="alert"
+                  className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm font-semibold text-[#B91C1C]"
+                >
                   {errorMsg}
                 </div>
               )}
+
+              {evaluation && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DED5] bg-[#F7F5F0] px-4 py-2.5">
+                  <span className="font-mono text-xs text-[#4B5563]">
+                    Auto-detected Category:{" "}
+                    <strong className="text-[#0B2545]">{step2LocalizedCategory}</strong>
+                    {evaluation.detectedLanguage && evaluation.detectedLanguage !== "en"
+                      ? ` (${evaluation.category})`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => speakTriageResult(evaluation)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                  >
+                    <Volume2 size={14} className="text-[#133B6B]" />
+                    <span>
+                      Listen ({LOCALE_META[evaluation.detectedLanguage || locale].nativeLabel})
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {evaluation?.tier === "TYPE_1_SENSITIVE" && (
                 <StarBorder
                   as="div"
@@ -800,8 +1544,8 @@ export default function GrievanceForm({
                       />
                     </div>
 
-                    <p className="text-[15px] text-[#4B5563] leading-relaxed">
-                      {evaluation.aiReasoning}
+                    <p className="text-[15px] text-[#374151] leading-relaxed">
+                      {step2ReasonText}
                     </p>
                     {evaluation?.groundTruthCaseId && (
                       <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#FECACA] text-[#B91C1C]">
@@ -814,13 +1558,15 @@ export default function GrievanceForm({
                         <span className="text-xs font-mono uppercase text-[#B91C1C] block">
                           Assigned Rank
                         </span>
-                        <span className="font-bold text-[#0B2545]">Rank #1 · District Collector</span>
+                        <span className="font-bold text-[#0B2545]">
+                          Rank #1 · District Collector
+                        </span>
                       </div>
                       <div className="rounded-md bg-white border border-[#FECACA] p-3">
                         <span className="text-xs font-mono uppercase text-[#B91C1C] block">
                           GPS Coordinates
                         </span>
-                        <span className="font-mono font-semibold text-[#1D4ED8]">
+                        <span className="font-mono font-semibold text-[#133B6B]">
                           {deviceCoordinates
                             ? `${deviceCoordinates.latitude.toFixed(6)}° N, ${deviceCoordinates.longitude.toFixed(6)}° E`
                             : "GPS location not captured"}
@@ -838,13 +1584,13 @@ export default function GrievanceForm({
               )}
 
               {evaluation?.tier === "TYPE_2_AUTOMATED" && (
-                <div className="rounded-lg border-2 border-[#059669] bg-[#ECFDF5] p-6 space-y-3.5">
+                <div className="rounded-lg border-2 border-[#138808] bg-[#ECFDF5] p-6 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#047857] text-white text-xs font-bold">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#138808] text-white text-xs font-bold">
                       <Bot size={14} />
                       TYPE 2 · AI SELF-AUTOMATED RESOLUTION
                     </span>
-                    <span className="font-mono text-sm font-bold text-[#047857]">
+                    <span className="font-mono text-sm font-bold text-[#138808]">
                       Work order issued on submission
                     </span>
                   </div>
@@ -858,37 +1604,42 @@ export default function GrievanceForm({
                     />
                   </div>
 
-                  <p className="text-[15px] text-[#4B5563] leading-relaxed">
-                    {evaluation.aiReasoning}
+                  <p className="text-[15px] text-[#374151] leading-relaxed">
+                    {step2ReasonText}
                   </p>
                   {evaluation?.groundTruthCaseId && (
-                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
+                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]">
                       Master CSV Ground Truth Match: {evaluation.groundTruthCaseId}
                     </p>
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
-                      <span className="text-xs font-mono uppercase text-[#047857] block">
+                      <span className="text-xs font-mono uppercase text-[#138808] block">
                         Category
                       </span>
-                      <span className="font-bold text-[#0B2545]">{evaluation.category}</span>
+                      <span className="font-bold text-[#0B2545]">{step2LocalizedCategory}</span>
                     </div>
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
-                      <span className="text-xs font-mono uppercase text-[#047857] block">
-                          GPS Coordinates
+                      <span className="text-xs font-mono uppercase text-[#138808] block">
+                        GPS &amp; Taluka
                       </span>
                       <span className="font-mono font-semibold text-[#0B2545]">
+                        {selectedTaluka} ·{" "}
                         {deviceCoordinates
-                          ? `${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)}`
-                          : "GPS location not captured"}
+                          ? `${deviceCoordinates.latitude.toFixed(4)}, ${deviceCoordinates.longitude.toFixed(4)}`
+                          : "GPS missing"}
                       </span>
                     </div>
                     <div className="rounded-md bg-white border border-[#A7F3D0] p-3">
-                      <span className="text-xs font-mono uppercase text-[#047857] block">
+                      <span className="text-xs font-mono uppercase text-[#138808] block">
                         Automated ETA
                       </span>
-                      <span className="font-bold text-[#047857]">{evaluation.slaEta}</span>
+                      <span className="font-bold text-[#138808]">
+                        {evaluation.matchedPolicyRule
+                          ? `${evaluation.matchedPolicyRule.slaDays}d SLA`
+                          : evaluation.slaEta}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -910,103 +1661,145 @@ export default function GrievanceForm({
                     The system needs a District officer to review this report
                   </h3>
 
-                  <p className="text-[15px] text-[#4B5563] leading-relaxed">
-                    {evaluation.aiReasoning}
+                  <p className="text-[15px] text-[#374151] leading-relaxed">
+                    {step2ReasonText}
                   </p>
                   {evaluation?.groundTruthCaseId && (
-                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
+                    <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]">
                       Master CSV Ground Truth Match: {evaluation.groundTruthCaseId}
                     </p>
                   )}
 
                   <div className="rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#4B5563]">
-                    This report stays open in the District queue. An officer can request clarification,
-                    assign it to an authority, or take another documented action.
+                    This report stays open in the District queue. An officer can request
+                    clarification, assign it to an authority, or take another documented action.
                   </div>
                 </div>
               )}
 
-              {matchedEvalRule && matchedEvalRule.requiredFields.length > 0 && (
-                <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
-                      Live Policy V{matchedEvalRule.policyVersion} Schema ({matchedEvalRule.categoryName})
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-[#4B5563]">
-                      {matchedEvalRule.departmentName || matchedEvalRule.departmentId} · {matchedEvalRule.slaDays}d SLA
-                    </span>
+              {/* Live DB Required Fields (Rendered Only When Active Policy For Auto-Detected Category Requires Them) */}
+              {evaluation?.matchedPolicyRule &&
+                evaluation.matchedPolicyRule.requiredFields.length > 0 && (
+                  <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#B45309]">
+                        Additional Details Requested ({evaluation.matchedPolicyRule.categoryName})
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-[#4B5563]">
+                        {evaluation.matchedPolicyRule.departmentName ||
+                          evaluation.matchedPolicyRule.departmentId}{" "}
+                        · {evaluation.matchedPolicyRule.slaDays}d SLA
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {evaluation.matchedPolicyRule.requiredFields.map((field) => {
+                        const enumChoices =
+                          field.type === "enum" && field.constraint
+                            ? field.constraint
+                                .split("|")
+                                .map((c) => c.trim())
+                                .filter(Boolean)
+                            : [];
+                        return (
+                          <div key={field.name} className="space-y-1">
+                            <label
+                              htmlFor={`step2-dyn-${field.name}`}
+                              className="block text-xs font-semibold text-[#0B2545]"
+                            >
+                              {field.label}
+                              {field.required && <span className="text-[#B91C1C] ml-0.5">*</span>}
+                            </label>
+                            {field.type === "boolean" ? (
+                              <select
+                                id={`step2-dyn-${field.name}`}
+                                value={customFields[field.name] ?? ""}
+                                onChange={(e) =>
+                                  setCustomFields((prev) => ({
+                                    ...prev,
+                                    [field.name]: e.target.value,
+                                  }))
+                                }
+                                className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+                              >
+                                <option value="">Select Yes / No...</option>
+                                <option value="true">Yes</option>
+                                <option value="false">No</option>
+                              </select>
+                            ) : field.type === "enum" && enumChoices.length > 0 ? (
+                              <select
+                                id={`step2-dyn-${field.name}`}
+                                value={customFields[field.name] ?? ""}
+                                onChange={(e) =>
+                                  setCustomFields((prev) => ({
+                                    ...prev,
+                                    [field.name]: e.target.value,
+                                  }))
+                                }
+                                className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+                              >
+                                <option value="">Select choice...</option>
+                                {enumChoices.map((choice) => (
+                                  <option key={choice} value={choice}>
+                                    {choice}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id={`step2-dyn-${field.name}`}
+                                type={
+                                  field.type === "number" || field.type === "integer"
+                                    ? "number"
+                                    : field.type === "date"
+                                    ? "date"
+                                    : "text"
+                                }
+                                value={customFields[field.name] ?? ""}
+                                onChange={(e) =>
+                                  setCustomFields((prev) => ({
+                                    ...prev,
+                                    [field.name]: e.target.value,
+                                  }))
+                                }
+                                placeholder={
+                                  field.placeholder || `Enter ${field.label.toLowerCase()}...`
+                                }
+                                className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] placeholder:text-[#6B7280] focus:border-[#133B6B] focus:outline-none"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {matchedEvalRule.requiredFields.map((field) => {
-                      const enumChoices =
-                        field.type === "enum" && field.constraint
-                          ? field.constraint.split("|").map((c) => c.trim()).filter(Boolean)
-                          : [];
-                      return (
-                        <div key={field.name} className="space-y-1">
-                          <label
-                            htmlFor={`step2-dyn-${field.name}`}
-                            className="block text-xs font-semibold text-[#0B2545]"
-                          >
-                            {field.label}
-                            {field.required && <span className="text-[#B91C1C] ml-0.5">*</span>}
-                          </label>
-                          {field.type === "boolean" ? (
-                            <select
-                              id={`step2-dyn-${field.name}`}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                            >
-                              <option value="">Select Yes / No...</option>
-                              <option value="true">true (Yes)</option>
-                              <option value="false">false (No)</option>
-                            </select>
-                          ) : field.type === "enum" && enumChoices.length > 0 ? (
-                            <select
-                              id={`step2-dyn-${field.name}`}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none"
-                            >
-                              <option value="">Select choice...</option>
-                              {enumChoices.map((choice) => (
-                                <option key={choice} value={choice}>
-                                  {choice}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              id={`step2-dyn-${field.name}`}
-                              type={field.type === "number" || field.type === "integer" ? "number" : field.type === "date" ? "date" : "text"}
-                              value={customFields[field.name] ?? ""}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({
-                                  ...prev,
-                                  [field.name]: e.target.value,
-                                }))
-                              }
-                              placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}...`}
-                              className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:outline-none"
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
+                )}
+
+              {photoPreviewUrl && (
+                <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3 flex items-center gap-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={photoPreviewUrl}
+                    alt="Attached evidence preview"
+                    width={80}
+                    height={56}
+                    loading="lazy"
+                    className="h-14 w-20 rounded border border-[#D1CCC0] object-cover bg-white"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-[#0B2545]">
+                      Attached Before Photo: {photoMeta?.name || "evidence_before.jpg"}
+                    </div>
+                    <div className="text-[#4B5563]">
+                      Will be linked to this case for Field Verification &amp; Anti-Spoofing.
+                    </div>
                   </div>
                 </div>
               )}
+
+              <TurnstileWidget
+                onTokenChange={setTurnstileToken}
+                resetTrigger={turnstileReset}
+              />
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2DED5]">
                 <button
@@ -1015,23 +1808,23 @@ export default function GrievanceForm({
                   className="inline-flex items-center gap-2 h-11 px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-bold text-[#0B2545] cursor-pointer"
                 >
                   <ArrowLeft size={15} />
-                  Back to Edit
+                  <span>Back to Edit</span>
                 </button>
 
                 {evaluation?.tier === "TYPE_3_INVALID" ? (
                   <button
                     type="button"
-                    onClick={commitGrievance}
+                    onClick={() => void commitGrievance()}
                     disabled={submitting}
                     className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
                   >
                     {submitting ? "Submitting…" : "Submit for District Review"}
                   </button>
                 ) : (
-                  <ClickSpark sparkColor={["#0B2545", "#1D4ED8", "#059669"]} sparkCount={12}>
+                  <ClickSpark sparkColor={["#0B2545", "#133B6B", "#138808"]} sparkCount={12}>
                     <button
                       type="button"
-                      onClick={commitGrievance}
+                      onClick={() => void commitGrievance()}
                       disabled={submitting}
                       className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
                     >
@@ -1050,59 +1843,121 @@ export default function GrievanceForm({
             </div>
           </Step>
 
+          {/* STEP 3: Live Receipt */}
           <Step title="Live Receipt">
             {submittedGrievance && (
               <div className="space-y-5 pt-3">
                 <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] p-6 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 text-base font-bold text-[#047857]">
+                    <span className="inline-flex items-center gap-2 text-base font-bold text-[#138808]">
                       <CheckCircle2 size={18} />
-                      Grievance Logged in Live System Store
+                      Your Complaint Has Been Submitted
                     </span>
-                    <span className="font-mono text-sm font-bold px-3 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#047857]">
+                    <span
+                      data-testid="submitted-reference-number"
+                      className="font-mono text-sm font-bold px-3 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]"
+                    >
                       {submittedGrievance.id}
                     </span>
                   </div>
 
                   <p className="text-[15px] text-[#0B2545] leading-relaxed">
-                    Assigned to{" "}
-                    <strong>
-                      {submittedGrievance.assignedAuthorityName}
-                    </strong>{" "}
-                    {submittedGrievance.assignedRank > 0
-                      ? `(Rank #${submittedGrievance.assignedRank})`
-                      : ""}{" "}
-                    at{" "}
-                    <span className="font-mono font-semibold text-[#1D4ED8]">
-                      {submittedGrievance.latitude.toFixed(4)}° N,{" "}
-                      {submittedGrievance.longitude.toFixed(4)}° E
-                    </span>
-                    . Open <strong>Officer Command</strong> to inspect coordinates or transfer Rank #1 escalations.
+                    Reference number <strong>{submittedGrievance.id}</strong> has been assigned to{" "}
+                    <strong>{submittedGrievance.assignedAuthorityName}</strong>.
+                    {submittedGrievance.alreadyReceived
+                      ? " Your earlier offline submission was already received safely without creating a duplicate."
+                      : " Your device draft and offline queue have been cleared."}
                   </p>
+
+                  {submittedGrievance.beforePhotoUrl && (
+                    <div className="rounded-md border border-[#A7F3D0] bg-white px-3.5 py-2.5 text-xs text-[#138808] space-y-1">
+                      <div className="font-bold">
+                        Before-Repair Baseline Photo Stored Automatically ({submittedGrievance.beforePhotoFilename || "before_photo.jpg"})
+                      </div>
+                      <p className="font-mono text-[11px] text-[#4B5563]">
+                        Stored at {submittedGrievance.beforePhotoUrl}
+                        {submittedGrievance.beforePhotoSha256
+                          ? ` · SHA-256: ${submittedGrievance.beforePhotoSha256.slice(0, 12)}…`
+                          : ""}
+                        {submittedGrievance.beforePhotoLat !== null &&
+                        submittedGrievance.beforePhotoLat !== undefined &&
+                        submittedGrievance.beforePhotoLng !== null &&
+                        submittedGrievance.beforePhotoLng !== undefined
+                          ? ` · GPS ${submittedGrievance.beforePhotoLat.toFixed(4)}°, ${submittedGrievance.beforePhotoLng.toFixed(4)}°`
+                          : ""}
+                      </p>
+                    </div>
+                  )}
+
+                  {submittedGrievance.tasksPreview && submittedGrievance.tasksPreview.length > 0 && (
+                    <div className="rounded-md border border-[#BFDBFE] bg-white p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-bold uppercase text-[#133B6B]">
+                          AI Automatically Split Into {submittedGrievance.tasksPreview.length} Linked Department Tasks
+                        </span>
+                        <span className="font-mono text-[11px] text-[#4B5563]">
+                          READY teams assigned &amp; notified automatically
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {submittedGrievance.tasksPreview.map((task) => (
+                          <div
+                            key={task.taskId}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2DED5] bg-[#F7F5F0] px-2.5 py-1.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono font-bold text-[#0B2545] mr-1.5">
+                                {task.taskId}
+                              </span>
+                              <span className="font-semibold text-[#0B2545]">{task.title}</span>
+                              <span className="font-mono text-[11px] text-[#4B5563] ml-1.5">
+                                ({task.ownerDepartmentId})
+                              </span>
+                            </div>
+                            <span
+                              className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                task.status === "READY"
+                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                                  : "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                              }`}
+                            >
+                              {task.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {(submittedGrievance.isGrouped ||
                     (submittedGrievance.incidentRootGrievanceId &&
-                      submittedGrievance.incidentRootGrievanceId !== submittedGrievance.numericId)) && (
-                      <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-semibold text-[#1D4ED8] space-y-1">
-                        <p>
-                          Linked to Active Incident{" "}
-                          <span className="font-mono font-bold">
-                            {submittedGrievance.rootIncidentId ||
-                              `GRV-${String(submittedGrievance.incidentRootGrievanceId).padStart(6, "0")}`}
-                          </span>{" "}
-                          ({submittedGrievance.linkedReportsCount ?? submittedGrievance.incidentMemberCount ?? 2}{" "}
-                          reports in your area — you will receive all updates individually).
+                      submittedGrievance.incidentRootGrievanceId !==
+                        submittedGrievance.numericId)) && (
+                    <div className="rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-3.5 py-2.5 text-xs font-semibold text-[#133B6B] space-y-1">
+                      <p>
+                        Linked to Active Incident{" "}
+                        <span className="font-mono font-bold">
+                          {submittedGrievance.rootIncidentId ||
+                            `GRV-${String(submittedGrievance.incidentRootGrievanceId).padStart(6, "0")}`}
+                        </span>{" "}
+                        (
+                        {submittedGrievance.linkedReportsCount ??
+                          submittedGrievance.incidentMemberCount ??
+                          2}{" "}
+                        reports in your area — you will receive all updates individually).
+                      </p>
+                      {submittedGrievance.matchMetadata && (
+                        <p className="font-mono text-[11px] text-[#133B6B]">
+                          Similarity:{" "}
+                          {Math.round(submittedGrievance.matchMetadata.semanticScore * 100)}%
+                          {submittedGrievance.matchMetadata.distanceKm !== null
+                            ? ` · ${submittedGrievance.matchMetadata.distanceKm.toFixed(2)} km apart`
+                            : " · Ward-level proximity"}
+                          {` · ${submittedGrievance.matchMetadata.hoursApart.toFixed(1)}h apart`}
                         </p>
-                        {submittedGrievance.matchMetadata && (
-                          <p className="font-mono text-[11px] text-[#1E40AF]">
-                            Similarity: {Math.round(submittedGrievance.matchMetadata.semanticScore * 100)}%
-                            {submittedGrievance.matchMetadata.distanceKm !== null
-                              ? ` · ${submittedGrievance.matchMetadata.distanceKm.toFixed(2)} km apart`
-                              : " · Ward-level proximity"}
-                            {` · ${submittedGrievance.matchMetadata.hoursApart.toFixed(1)}h apart`}
-                          </p>
-                        )}
-                      </div>
-                    )}
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1112,10 +1967,10 @@ export default function GrievanceForm({
                     className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
                   >
                     <RotateCcw size={15} />
-                    Submit Another Grievance
+                    <span>Submit Another Grievance</span>
                   </button>
                   <span className="font-mono text-xs text-[#4B5563]">
-                    Tracker updated below automatically
+                    Synced live with Citizen Dashboard &amp; Officer Command
                   </span>
                 </div>
               </div>

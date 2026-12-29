@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -22,7 +22,8 @@ import SpotlightCard from "@/components/SpotlightCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { extractApiError, isJwtExpired } from "@/lib/api";
+import { extractApiError } from "@/lib/api";
+import { useAuthSession } from "@/lib/auth-session";
 import { uploadJudgeBatchCsv } from "@/lib/grievance-api";
 import type {
   BatchCsvRowResult,
@@ -102,38 +103,19 @@ function decisionPillClasses(row: BatchCsvRowResult): string {
   return "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]";
 }
 
-function subscribeAuthStorage(callback: () => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  window.addEventListener("storage", callback);
-  window.addEventListener("lokvani:unauthorized", callback);
-  return () => {
-    window.removeEventListener("storage", callback);
-    window.removeEventListener("lokvani:unauthorized", callback);
-  };
-}
-
-function readHasValidTokenSnapshot(): boolean {
-  if (typeof window === "undefined") return false;
-  const token = localStorage.getItem("token");
-  return Boolean(token) && !isJwtExpired(token);
-}
-
 export default function JudgeCsvRunner({
   onBatchCompleted,
   onSelectTrace,
   compactHeader = false,
 }: JudgeCsvRunnerProps) {
+  const session = useAuthSession();
+  const hasValidToken = Boolean(session);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState<boolean>(false);
   const [running, setRunning] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [result, setResult] = useState<BatchCsvUploadResponse | null>(null);
-  const hasValidToken = useSyncExternalStore(
-    subscribeAuthStorage,
-    readHasValidTokenSnapshot,
-    () => false
-  );
 
   const acceptFile = (file: File | undefined | null) => {
     if (!file) return;
@@ -150,12 +132,9 @@ export default function JudgeCsvRunner({
   };
 
   const executeBatchFile = async (fileToRun: File) => {
-    if (typeof window !== "undefined") {
-      const token = localStorage.getItem("token");
-      if (!token || isJwtExpired(token)) {
-        setError("Please sign in as an Officer or Citizen first to run batch ingestion.");
-        return;
-      }
+    if (!session) {
+      setError("Please sign in as an Officer or Citizen first to run batch ingestion.");
+      return;
     }
 
     setRunning(true);

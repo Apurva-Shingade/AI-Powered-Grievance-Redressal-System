@@ -62,27 +62,39 @@ function ChartContainer({
   );
 }
 
+const SAFE_CSS_IDENT_RE = /^[A-Za-z0-9_-]+$/;
+const SAFE_CSS_COLOR_RE =
+  /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|lab|lch)\([^;{}<>]+\)|var\(--[A-Za-z0-9_-]+\)|[A-Za-z]{2,32})$/;
+
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(([, c]) => c.theme ?? c.color);
-  if (!colorConfig.length) return null;
+  if (!colorConfig.length || !SAFE_CSS_IDENT_RE.test(id)) return null;
+
+  const rules = Object.entries(THEMES)
+    .map(([theme, prefix]) => {
+      const declarations = colorConfig
+        .map(([key, itemConfig]) => {
+          if (!SAFE_CSS_IDENT_RE.test(key)) return null;
+          const color = (
+            itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ?? itemConfig.color
+          )?.trim();
+          if (!color || !SAFE_CSS_COLOR_RE.test(color)) return null;
+          return `  --color-${key}: ${color};`;
+        })
+        .filter(Boolean)
+        .join("\n");
+      if (!declarations) return null;
+      return `${prefix} [data-chart="${id}"] {\n${declarations}\n}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+
+  if (!rules) return null;
 
   return (
     <style
       dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
-${colorConfig
-  .map(([key, itemConfig]) => {
-    const color = itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ?? itemConfig.color;
-    return color ? `  --color-${key}: ${color};` : null;
-  })
-  .filter(Boolean)
-  .join("\n")}
-}`
-          )
-          .join("\n"),
+        __html: rules,
       }}
     />
   );

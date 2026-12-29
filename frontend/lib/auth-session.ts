@@ -1,6 +1,12 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
+import {
+  clearStoredAuthSessions,
+  logoutSessionApi,
+  parseJwtExpirationMs,
+  SESSION_COOKIE_MARKER,
+} from "@/lib/api";
 
 export type UserRole = "user" | "admin";
 
@@ -13,57 +19,46 @@ export interface AuthSession {
 
 const AUTH_EVENT = "lokvani-auth-changed";
 const KEYS = {
-  token: "token",
+  active: "lokvani_session_active",
+  exp: "lokvani_session_exp",
   role: "role",
   name: "lokvani_user_name",
   email: "lokvani_user_email",
 } as const;
 
 export function migrateLegacyAuthStorage() {
-  // Retained as a no-op hook for callers after all sessions standardized on lokvani_* keys.
-}
-
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  try {
-    const parts = token.split(".");
-    if (parts.length < 2) return null;
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
-    return JSON.parse(atob(padded)) as Record<string, unknown>;
-  } catch {
-    return null;
+  if (typeof window === "undefined") return;
+  const legacyToken = localStorage.getItem("token");
+  if (legacyToken !== null) {
+    localStorage.removeItem("token");
+    if (!localStorage.getItem(KEYS.active)) {
+      clearStoredAuthSessions();
+    }
   }
 }
 
 function getSerializedAuth(): string {
   if (typeof window === "undefined") return "";
   migrateLegacyAuthStorage();
-  const token = localStorage.getItem(KEYS.token);
+  const isActive = localStorage.getItem(KEYS.active) === "1";
   const roleRaw = localStorage.getItem(KEYS.role);
-  if (!token || (roleRaw !== "user" && roleRaw !== "admin")) return "";
-  if (token.startsWith("demo.") || token.startsWith("admin.")) {
-    clearAuthSession();
-    return "";
-  }
+  if (!isActive || (roleRaw !== "user" && roleRaw !== "admin")) return "";
 
-  const payload = decodeJwtPayload(token);
-  const exp = typeof payload?.exp === "number" ? payload.exp : null;
-  if (exp && exp * 1000 < Date.now()) {
-    clearAuthSession();
+  const rawExp = localStorage.getItem(KEYS.exp);
+  const expMs = rawExp ? Number(rawExp) : NaN;
+  if (Number.isFinite(expMs) && expMs <= Date.now()) {
     return "";
   }
 
   const email =
     localStorage.getItem(KEYS.email) ||
-    (typeof payload?.sub === "string" ? payload.sub : "") ||
     (roleRaw === "admin" ? "collector.apex@district.gov.in" : "citizen@example.com");
   const name =
     localStorage.getItem(KEYS.name) ||
-    (typeof payload?.name === "string" ? payload.name : "") ||
     (roleRaw === "admin" ? "District Collector" : "Citizen Resident");
 
   return JSON.stringify({
-    token,
+    token: SESSION_COOKIE_MARKER,
     role: roleRaw,
     name,
     email,
@@ -83,28 +78,30 @@ function subscribeAuth(onStoreChange: () => void) {
 
 export function setAuthSession(session: AuthSession) {
   if (typeof window === "undefined") return;
-  localStorage.setItem(KEYS.token, session.token);
+  const prevEmail = localStorage.getItem(KEYS.email);
+  const prevRole = localStorage.getItem(KEYS.role);
+  if (prevEmail !== session.email || prevRole !== session.role) {
+    localStorage.removeItem("lokvani_grievances_cache_v3");
+    window.dispatchEvent(new Event("lokvani_sim_updated"));
+  }
+  localStorage.removeItem("token");
+  const expMs =
+    parseJwtExpirationMs(session.token) ?? Date.now() + 24 * 60 * 60 * 1000;
+  localStorage.setItem(KEYS.active, "1");
+  localStorage.setItem(KEYS.exp, String(expMs));
   localStorage.setItem(KEYS.role, session.role);
   localStorage.setItem(KEYS.name, session.name);
   localStorage.setItem(KEYS.email, session.email);
   window.dispatchEvent(new Event(AUTH_EVENT));
 }
 
-export function clearAuthSession() {
+export function clearAuthSession(options?: { skipServerLogout?: boolean }) {
   if (typeof window === "undefined") return;
-  localStorage.removeItem(KEYS.token);
-  localStorage.removeItem(KEYS.role);
-  localStorage.removeItem(KEYS.name);
-  localStorage.removeItem(KEYS.email);
-  [
-    "lokvani_admin_authority_id",
-    "lokvani_admin_level",
-    "lokvani_admin_level_label",
-    "lokvani_admin_body_name",
-    "lokvani_admin_role_title",
-    "lokvani_admin_username",
-  ].forEach((key) => localStorage.removeItem(key));
+  clearStoredAuthSessions();
   window.dispatchEvent(new Event(AUTH_EVENT));
+  if (!options?.skipServerLogout) {
+    void logoutSessionApi();
+  }
 }
 
 export function useAuthSession(): AuthSession | null {

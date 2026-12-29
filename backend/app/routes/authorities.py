@@ -76,7 +76,10 @@ def _reassign_active_grievances(
     return len(assigned)
 
 
-@router.get("")
+@router.get(
+    "",
+    dependencies=[Depends(rate_limit("authorities-admin-read", max_requests=90, window_seconds=60))],
+)
 def list_authorities(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
@@ -85,7 +88,11 @@ def list_authorities(
     return [authority_payload(authority) for authority in authorities]
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("authorities-admin-write", max_requests=30, window_seconds=60))],
+)
 def create_authority(
     payload: AuthorityCreate,
     db: Session = Depends(get_db),
@@ -122,7 +129,10 @@ def create_authority(
     return authority_payload(authority)
 
 
-@router.patch("/ranks")
+@router.patch(
+    "/ranks",
+    dependencies=[Depends(rate_limit("authorities-admin-write", max_requests=30, window_seconds=60))],
+)
 def batch_update_authority_ranks(
     payload: AuthorityRankBatchUpdate,
     db: Session = Depends(get_db),
@@ -147,7 +157,10 @@ def batch_update_authority_ranks(
     return [authority_payload(a) for a in updated]
 
 
-@router.put("/{authority_id}")
+@router.put(
+    "/{authority_id}",
+    dependencies=[Depends(rate_limit("authorities-admin-write", max_requests=30, window_seconds=60))],
+)
 def update_authority(
     authority_id: str,
     payload: AuthorityUpdate,
@@ -200,7 +213,10 @@ def update_authority(
     return {**authority_payload(authority), "reassigned_grievances": reassigned_count}
 
 
-@router.delete("/{authority_id}")
+@router.delete(
+    "/{authority_id}",
+    dependencies=[Depends(rate_limit("authorities-admin-write", max_requests=30, window_seconds=60))],
+)
 def deactivate_authority(
     authority_id: str,
     db: Session = Depends(get_db),

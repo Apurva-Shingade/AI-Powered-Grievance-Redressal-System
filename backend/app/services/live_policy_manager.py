@@ -763,13 +763,19 @@ def apply_live_policy_update(
 
                 old_dept = g.department_id or (g.triage.assigned_authority_id if g.triage else None) or "UNASSIGNED"
                 old_deadline = g.sla_deadline or (g.triage.sla_due_at if g.triage else None)
-                base_created_at = g.created_at or datetime.utcnow()
+                base_created_at = g.original_created_at or g.created_at or datetime.utcnow()
                 new_deadline = base_created_at + timedelta(days=spec["sla_days"])
 
                 g.category_id = spec["category_id"]
                 g.department_id = spec["department_id"]
                 g.policy_version_applied = version_int
                 g.sla_deadline = new_deadline
+                if int(getattr(g, "escalation_level", 1) or 1) <= 1 and int(getattr(g, "reopen_count", 0) or 0) == 0:
+                    g.current_sla_deadline = new_deadline
+                    if mapped_auth is not None:
+                        g.current_owner_name = mapped_auth.head_title[:160]
+                        if mapped_auth.contact_email:
+                            g.current_owner_email = mapped_auth.contact_email[:180]
                 missing_fields = _compute_missing_fields(spec["required_fields"], g.custom_fields_json)
                 g.missing_fields_json = missing_fields
                 flag_modified(g, "missing_fields_json")
@@ -957,6 +963,9 @@ def supplement_missing_fields(
 
     grievance.missing_fields_json = remaining
     grievance.invalid_fields_json = invalid_left
+    if grievance.citizen_reply_status in {"AWAITING_REPLY", "REMINDER_SENT", "NEEDS_HUMAN_ATTENTION"}:
+        grievance.citizen_reply_status = "REPLIED"
+        grievance.awaiting_reply_since = None
     flag_modified(grievance, "missing_fields_json")
     flag_modified(grievance, "invalid_fields_json")
 

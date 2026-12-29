@@ -133,7 +133,8 @@ def list_action_logs(
     grievance_id: Optional[str] = Query(default=None),
     tool_name: Optional[str] = Query(default=None),
     result_status: Optional[str] = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -153,9 +154,9 @@ def list_action_logs(
     if result_status and result_status.strip() and result_status.strip().upper() != "ALL":
         query = query.filter(models.AgentActionLog.result_status == result_status.strip().upper())
 
-    rows = query.order_by(models.AgentActionLog.created_at.desc(), models.AgentActionLog.id.desc()).limit(limit * 3).all()
+    rows = query.order_by(models.AgentActionLog.created_at.desc(), models.AgentActionLog.id.desc()).limit((offset + limit) * 3).all()
     scoped_rows = _filter_by_scope(rows, scoped_ids, include_unscoped=False)
-    limited = scoped_rows[:limit]
+    limited = scoped_rows[offset : offset + limit]
     response.headers["X-Total-Count"] = str(len(scoped_rows))
     return [_action_log_payload(row) for row in limited]
 
@@ -170,7 +171,8 @@ def list_notification_logs(
     grievance_id: Optional[str] = Query(default=None),
     channel: Optional[str] = Query(default=None),
     delivery_status: Optional[str] = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -190,9 +192,9 @@ def list_notification_logs(
     if delivery_status and delivery_status.strip() and delivery_status.strip().upper() != "ALL":
         query = query.filter(models.NotificationLog.delivery_status == delivery_status.strip().upper())
 
-    rows = query.order_by(models.NotificationLog.created_at.desc(), models.NotificationLog.id.desc()).limit(limit * 3).all()
+    rows = query.order_by(models.NotificationLog.created_at.desc(), models.NotificationLog.id.desc()).limit((offset + limit) * 3).all()
     scoped_rows = _filter_by_scope(rows, scoped_ids, include_unscoped=False)
-    limited = scoped_rows[:limit]
+    limited = scoped_rows[offset : offset + limit]
     response.headers["X-Total-Count"] = str(len(scoped_rows))
     return [_notification_payload(row) for row in limited]
 
@@ -207,7 +209,8 @@ def list_webhook_deliveries(
     grievance_id: Optional[str] = Query(default=None),
     event_type: Optional[str] = Query(default=None),
     status_filter: Optional[str] = Query(default=None, alias="status"),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -227,9 +230,9 @@ def list_webhook_deliveries(
     if status_filter and status_filter.strip() and status_filter.strip().upper() != "ALL":
         query = query.filter(models.WebhookDelivery.status == status_filter.strip().upper())
 
-    rows = query.order_by(models.WebhookDelivery.created_at.desc(), models.WebhookDelivery.id.desc()).limit(limit * 3).all()
+    rows = query.order_by(models.WebhookDelivery.created_at.desc(), models.WebhookDelivery.id.desc()).limit((offset + limit) * 3).all()
     scoped_rows = _filter_by_scope(rows, scoped_ids, include_unscoped=False)
-    limited = scoped_rows[:limit]
+    limited = scoped_rows[offset : offset + limit]
     response.headers["X-Total-Count"] = str(len(scoped_rows))
     return [_webhook_payload(row) for row in limited]
 

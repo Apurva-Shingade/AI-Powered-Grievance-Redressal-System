@@ -145,6 +145,18 @@ def decompose_grievance_tasks(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _ensure_task_mutation_scope(db: Session, admin: models.User, task_row: models.GrievanceTask) -> None:
+    authority = get_admin_authority(db, admin)
+    if authority.tier_level in {"DISTRICT", "TAHSIL"}:
+        return
+    allowed_dept_ids = authority_to_department_ids(authority.id)
+    if task_row.owner_department_id not in allowed_dept_ids:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Task {task_row.task_id} is owned by department {task_row.owner_department_id}, not {authority.name}.",
+        )
+
+
 @router.patch(
     "/tasks/{task_id}/status",
     response_model=schemas.TaskStatusUpdateResponse,
@@ -165,6 +177,7 @@ def patch_task_status(
         raise HTTPException(status_code=404, detail=f"Task {cleaned_tid} not found")
     grievance = _resolve_grievance(db, str(task_row.grievance_id))
     _ensure_task_access(db, admin, grievance, allow_citizen_read=False)
+    _ensure_task_mutation_scope(db, admin, task_row)
 
     try:
         return update_task_status(
@@ -204,6 +217,7 @@ def post_task_transfer(
         raise HTTPException(status_code=404, detail=f"Task {cleaned_tid} not found")
     grievance = _resolve_grievance(db, str(task_row.grievance_id))
     _ensure_task_access(db, admin, grievance, allow_citizen_read=False)
+    _ensure_task_mutation_scope(db, admin, task_row)
 
     try:
         return transfer_task(

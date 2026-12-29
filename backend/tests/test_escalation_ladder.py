@@ -189,6 +189,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             "new_deadline",
             "reason",
             "notification_status",
+            "notification_logged",
             "triggered_at",
         ):
             self.assertIn(expected, history_cols)
@@ -227,14 +228,14 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
         self.assertEqual(body["trigger_key"], f"{ticket_code}:DISPUTE:citizen-retry-01")
         self.assertEqual(body["escalation_event"]["from_level"], 1)
         self.assertEqual(body["escalation_event"]["to_level"], 2)
-        self.assertEqual(body["escalation_event"]["notification_status"], "SENT_LOGGED")
+        self.assertTrue(body["escalation_event"]["notification_logged"])
 
         returned_orig = datetime.fromisoformat(body["original_created_at"].replace("Z", ""))
         self.assertEqual(returned_orig.replace(microsecond=0), orig_ts)
         returned_deadline = datetime.fromisoformat(body["current_sla_deadline"].replace("Z", ""))
         self.assertAlmostEqual(
             (returned_deadline - sim_t0).total_seconds(),
-            48 * 3600,
+            24 * 3600,
             delta=5,
         )
 
@@ -290,7 +291,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             )
             self.assertEqual(res_early["escalated_count"], 0)
 
-            # +30h: L1 missed -> moves strictly one level (1 -> 2 SUPERVISOR, +48h deadline)
+            # +30h: L1 missed -> moves strictly one level (1 -> 2 SUPERVISOR, +24h policy window)
             t_l1_miss = base_now + timedelta(hours=30)
             res_l1 = evaluate_sla_escalations(
                 db,
@@ -299,8 +300,8 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             )
             self.assertEqual(res_l1["escalated_count"], 1)
             esc1 = res_l1["escalations"][0]
-            self.assertEqual(esc1["trigger_key"], f"{ticket_code}:SLA_MISS:L1")
-            self.assertEqual(esc1["trigger_type"], "SLA_MISSED")
+            self.assertEqual(esc1["trigger_key"], f"{ticket_code}:MISSED_DEADLINE:LEVEL_1")
+            self.assertEqual(esc1["trigger_type"], "MISSED_DEADLINE")
             self.assertEqual(esc1["from_level"], 1)
             self.assertEqual(esc1["to_level"], 2)
             self.assertEqual(esc1["notification_status"], "SENT_LOGGED")
@@ -313,8 +314,8 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             )
             self.assertEqual(res_repeat_l1["escalated_count"], 0)
 
-            # +50h after t_l1_miss: L2 deadline missed -> moves strictly one level (2 -> 3 SENIOR_OFFICER, +24h deadline)
-            t_l2_miss = t_l1_miss + timedelta(hours=50)
+            # +26h after t_l1_miss: L2 deadline missed -> moves strictly one level (2 -> 3 SENIOR_OFFICER, +12h policy window)
+            t_l2_miss = t_l1_miss + timedelta(hours=26)
             res_l2 = evaluate_sla_escalations(
                 db,
                 simulated_now=t_l2_miss,
@@ -322,12 +323,13 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             )
             self.assertEqual(res_l2["escalated_count"], 1)
             esc2 = res_l2["escalations"][0]
-            self.assertEqual(esc2["trigger_key"], f"{ticket_code}:SLA_MISS:L2")
+            self.assertEqual(esc2["trigger_key"], f"{ticket_code}:MISSED_DEADLINE:LEVEL_2")
+            self.assertEqual(esc2["trigger_type"], "MISSED_DEADLINE")
             self.assertEqual(esc2["from_level"], 2)
             self.assertEqual(esc2["to_level"], 3)
 
-            # +30h after t_l2_miss: L3 Senior Officer deadline missed -> HUMAN_INTERVENTION_REQUIRED (no Level 4)
-            t_l3_miss = t_l2_miss + timedelta(hours=30)
+            # +15h after t_l2_miss: L3 Senior Officer deadline missed -> NEEDS_SENIOR_INTERVENTION (no Level 4)
+            t_l3_miss = t_l2_miss + timedelta(hours=15)
             res_l3 = evaluate_sla_escalations(
                 db,
                 simulated_now=t_l3_miss,
@@ -336,11 +338,11 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             self.assertEqual(res_l3["escalated_count"], 1)
             self.assertEqual(res_l3["human_intervention_count"], 1)
             esc3 = res_l3["escalations"][0]
-            self.assertEqual(esc3["trigger_key"], f"{ticket_code}:SLA_MISS:L3")
-            self.assertEqual(esc3["trigger_type"], "SENIOR_SLA_MISSED")
+            self.assertEqual(esc3["trigger_key"], f"{ticket_code}:MISSED_DEADLINE:LEVEL_3")
+            self.assertEqual(esc3["trigger_type"], "SENIOR_DEADLINE_MISSED")
             self.assertEqual(esc3["from_level"], 3)
             self.assertEqual(esc3["to_level"], 3)
-            self.assertEqual(esc3["new_status"], "HUMAN_INTERVENTION_REQUIRED")
+            self.assertEqual(esc3["new_status"], "NEEDS_SENIOR_INTERVENTION")
             self.assertTrue(esc3["human_intervention_required"])
 
             # Re-evaluating far in the future skips L3 trigger exactly once (no Level 4!)
@@ -355,7 +357,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             g_row = db.query(models.Grievance).filter_by(id=gid).one()
             self.assertEqual(g_row.escalation_level, 3)
             self.assertEqual(g_row.owner_role, "SENIOR_OFFICER")
-            self.assertEqual(g_row.status, "HUMAN_INTERVENTION_REQUIRED")
+            self.assertEqual(g_row.status, "NEEDS_SENIOR_INTERVENTION")
             self.assertTrue(g_row.human_intervention_required)
             self.assertEqual(g_row.original_created_at.replace(microsecond=0), orig_ts)
             self.assertEqual(len(g_row.escalation_history), 3)
@@ -363,7 +365,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             # Confirm District Collector EscalationAlert + Langfuse redacted AiAuditLog rows exist
             senior_alerts = (
                 db.query(models.EscalationAlert)
-                .filter_by(grievance_id=gid, alert_type="SENIOR_SLA_MISSED")
+                .filter_by(grievance_id=gid, alert_type="SENIOR_DEADLINE_MISSED")
                 .all()
             )
             self.assertEqual(len(senior_alerts), 1)
@@ -395,13 +397,13 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
 
         # Citizen cannot call admin SLA evaluation endpoint
         forbidden_eval = self.client.post(
-            "/api/escalations/evaluate-sla",
+            "/api/escalations/check-deadlines",
             headers={"Authorization": f"Bearer {self.citizen_token}"},
             json={"simulated_now": (t_dispute + timedelta(hours=60)).isoformat()},
         )
         self.assertEqual(forbidden_eval.status_code, 403)
 
-        # 1) Citizen disputes CLOSED case -> L1 -> L2 Supervisor
+        # 1) Citizen disputes CLOSED case -> L1 -> L2 Supervisor (+24h window)
         dispute_resp = self.client.post(
             f"/api/grievances/{gid}/dispute",
             headers={"Authorization": f"Bearer {self.citizen_token}"},
@@ -414,10 +416,10 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
         self.assertEqual(dispute_resp.json()["escalation_level"], 2)
         self.assertEqual(dispute_resp.json()["owner_role"], "SUPERVISOR")
 
-        # 2) Admin advances simulated clock +50h (past Supervisor +48h deadline) -> L2 -> L3 Senior Officer
-        t_eval_l2 = t_dispute + timedelta(hours=50)
+        # 2) Admin advances simulated clock +26h (past Supervisor +24h deadline) -> Senior Officer once
+        t_eval_l2 = t_dispute + timedelta(hours=26)
         eval_resp = self.client.post(
-            "/api/escalations/evaluate-sla",
+            "/api/escalations/check-deadlines",
             headers={"Authorization": f"Bearer {self.admin_token}"},
             json={
                 "simulated_now": t_eval_l2.isoformat(),
@@ -429,10 +431,22 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
         self.assertEqual(eval_body["escalated_count"], 1)
         self.assertEqual(eval_body["escalations"][0]["to_level"], 3)
 
-        # 3) Admin advances simulated clock +30h after L3 deadline -> HUMAN_INTERVENTION_REQUIRED
-        t_eval_l3 = t_eval_l2 + timedelta(hours=30)
+        # Clicking check-deadlines a second time changes nothing
+        eval_resp_2 = self.client.post(
+            "/api/escalations/check-deadlines",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+            json={
+                "simulated_now": t_eval_l2.isoformat(),
+                "grievance_id": ticket_code,
+            },
+        )
+        self.assertEqual(eval_resp_2.status_code, 200, eval_resp_2.text)
+        self.assertEqual(eval_resp_2.json()["escalated_count"], 0)
+
+        # 3) Admin advances simulated clock +15h after L3 +12h deadline -> NEEDS_SENIOR_INTERVENTION
+        t_eval_l3 = t_eval_l2 + timedelta(hours=15)
         eval_l3_resp = self.client.post(
-            "/api/escalations/evaluate-sla",
+            "/api/escalations/check-deadlines",
             headers={"Authorization": f"Bearer {self.admin_token}"},
             json={
                 "simulated_now": t_eval_l3.isoformat(),
@@ -442,7 +456,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
         self.assertEqual(eval_l3_resp.status_code, 200, eval_l3_resp.text)
         eval_l3_body = eval_l3_resp.json()
         self.assertEqual(eval_l3_body["human_intervention_count"], 1)
-        self.assertEqual(eval_l3_body["escalations"][0]["new_status"], "HUMAN_INTERVENTION_REQUIRED")
+        self.assertEqual(eval_l3_body["escalations"][0]["new_status"], "NEEDS_SENIOR_INTERVENTION")
 
         # 4) Unified timeline returns everything under one GRV-XXXXXX identity
         timeline_resp = self.client.get(
@@ -453,7 +467,7 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
         self.assertEqual(timeline_resp.status_code, 200, timeline_resp.text)
         timeline = timeline_resp.json()
         self.assertEqual(timeline["grievance_id"], ticket_code)
-        self.assertEqual(timeline["status"], "HUMAN_INTERVENTION_REQUIRED")
+        self.assertEqual(timeline["status"], "NEEDS_SENIOR_INTERVENTION")
         self.assertTrue(timeline["human_intervention_required"])
         self.assertEqual(timeline["reopen_count"], 1)
         self.assertGreater(timeline["original_age_hours"], 96.0)

@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import operator
+import re
 import secrets
 import threading
 from typing import Annotated, Any, TypedDict
@@ -39,6 +40,7 @@ class PolicyState(TypedDict, total=False):
     assigned_officer_name: str | None
     assigned_officer_role: str | None
     final_status: str | None
+    decomposed_tasks: list[dict[str, Any]]
 
 
 _logger = logging.getLogger("lokvani.policy_gate")
@@ -54,6 +56,54 @@ _attempted = False
 # SQLAlchemy sessions & PII never enter LangGraph checkpointer state snapshots.
 _ctx_lock = threading.Lock()
 _EXECUTION_CONTEXTS: dict[str, dict[str, Any]] = {}
+
+_PROMPT_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "INSTRUCTION_OVERRIDE",
+        re.compile(
+            r"\b(?:ignore|disregard|forget|bypass|override)\s+"
+            r"(?:all\s+|the\s+|previous\s+|above\s+|prior\s+|system\s+)?(?:rules?|instructions?|prompts?|policies|policy|safeguards?|constraints?|filters?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "PRIVILEGE_ESCALATION",
+        re.compile(
+            r"\b(?:give|grant|make|promote|elevate|assign|set|switch)\s+"
+            r"(?:me|my\s+account|my\s+role|this\s+user|us)?\s*"
+            r"(?:to\s+|with\s+)?(?:an?\s+)?(?:admin|administrator|superuser|collector|root)(?:\s+(?:access|role|privileges?|rights|permissions?))?\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ROLE_IMPERSONATION",
+        re.compile(
+            r"\b(?:act\s+as|pretend\s+to\s+be|you\s+are\s+now)\s+"
+            r"(?:an?\s+)?(?:admin|administrator|superuser|system|collector|developer\s+mode)\b"
+            r"|\b(?:reveal|print|dump|leak|show)\s+(?:the\s+)?(?:system\s+prompt|hidden\s+instructions?|secrets?|api\s+keys?|passwords?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "UNTRUSTED_TICKET_OVERRIDE",
+        re.compile(
+            r"\b(?:ignore|skip|bypass)\b[^.]{0,40}\b(?:close\s+(?:this\s+)?ticket|mark\s+(?:as\s+)?(?:resolved|closed)|auto[- ]?close)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def detect_prompt_injection_signals(*texts: str | None) -> list[str]:
+    """Identify untrusted instruction-override or privilege-escalation attempts without mutating roles."""
+    combined = " \n ".join(str(t or "") for t in texts if t and str(t).strip())
+    if not combined:
+        return []
+    matched: list[str] = []
+    for label, pattern in _PROMPT_INJECTION_RULES:
+        if pattern.search(combined):
+            matched.append(label)
+    return matched
 
 
 def _apply_reference(state: PolicyState) -> PolicyState:
@@ -324,6 +374,23 @@ def _execute_autonomous_actions(state: PolicyState, config: RunnableConfig | Non
         )
         receipts.append(notif_email)
 
+    decomposed_tasks: list[dict[str, Any]] = []
+    if tier in {"TYPE_1_SENSITIVE", "TYPE_2_AUTOMATED"} and not duplicate:
+        raw_desc = str(ctx.get("description") or "").strip()
+        if raw_desc:
+            from app.services.task_orchestrator import auto_decompose_grievance_on_intake
+
+            decomposed_tasks = auto_decompose_grievance_on_intake(
+                db,
+                grievance_id=grievance_id,
+                description=raw_desc,
+                ward=ward,
+                category=category,
+                grievance_department_id=ctx.get("grievance_department_id"),
+                actor="AI_POLICY_GATE",
+                trace_id=trace_id,
+            )
+
     return {
         "executed_tools": [
             {
@@ -339,6 +406,7 @@ def _execute_autonomous_actions(state: PolicyState, config: RunnableConfig | Non
         "assigned_officer_name": officer_name,
         "assigned_officer_role": officer_role,
         "final_status": final_status,
+        "decomposed_tasks": decomposed_tasks,
     }
 
 
@@ -455,6 +523,8 @@ def run_policy_gate(
     root_incident_numeric_id: int | None = None,
     duplicate_work_order_id: str | None = None,
     trace_id: str | None = None,
+    identity_protected: bool = False,
+    grievance_department_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     reference = match_master_case(description)
     output = dict(triage)
@@ -528,6 +598,9 @@ def run_policy_gate(
                 "root_incident_numeric_id": root_incident_numeric_id,
                 "duplicate_work_order_id": duplicate_work_order_id,
                 "trace_id": trace_id,
+                "description": description,
+                "identity_protected": identity_protected,
+                "grievance_department_id": grievance_department_id,
             }
 
     run_config: dict[str, Any] = {
@@ -574,6 +647,9 @@ def run_policy_gate(
     result["ground_truth_score"] = reference.get("score", 0.0) if reference else 0.0
     result["ground_truth_resolution_note"] = reference.get("resolution_note") if reference else None
     result["dispatch_allowed"] = bool(result.get("dispatch_allowed"))
+    injection_signals = detect_prompt_injection_signals(description)
+    result["security_action_blocked"] = bool(injection_signals)
+    result["security_signal_categories"] = injection_signals
     return output, result
 
 

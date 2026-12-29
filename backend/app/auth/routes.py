@@ -1,16 +1,62 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+import logging
+import os
+import secrets
+import smtplib
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
-from app.auth.dependencies import get_admin_authority, get_current_user, require_admin, resolve_user_authority
-from app.auth.schemas import AdminProvision, AdminReassign, TokenResponse, UserLogin, UserRegister, UserResponse
-from app.auth.utils import create_access_token, hash_password, verify_password
-from app.core.resilience import rate_limit
+from app import config
+from app.auth.dependencies import (
+    get_admin_authority,
+    get_current_user,
+    get_optional_current_user,
+    require_admin,
+    resolve_user_authority,
+)
+from app.auth.schemas import (
+    AdminProvision,
+    AdminReassign,
+    EmailOtpRequest,
+    EmailOtpRequestResponse,
+    EmailOtpVerify,
+    EmailOtpVerifyResponse,
+    PasswordChangeRequest,
+    PasswordChangeResponse,
+    TokenResponse,
+    UserLogin,
+    UserRegister,
+    UserResponse,
+)
+from app.auth.utils import (
+    create_access_token,
+    generate_numeric_otp,
+    hash_otp_secret,
+    hash_password,
+    mask_email_address,
+    verify_otp_secret,
+    verify_password,
+)
+from app.core.resilience import _resolve_client_ip, enforce_rate_limit_key, rate_limit
+from app.core.turnstile import verify_turnstile_token
 from app.db.connection import get_db
-from app.db.models import AdminProvisionAudit, Authority, GrievanceAction, SupervisorAlert, User, UserAuthority, UserRole
+from app.db.models import (
+    AdminProvisionAudit,
+    Authority,
+    EmailOtpChallenge,
+    GrievanceAction,
+    SupervisorAlert,
+    User,
+    UserAuthority,
+    UserRole,
+)
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+_auth_logger = logging.getLogger("lokvani.auth")
 
 
 def _user_payload(user: User, db: Session) -> dict:
@@ -30,12 +76,294 @@ def _user_payload(user: User, db: Session) -> dict:
     }
 
 
-def _token_for(user: User, db: Session) -> dict:
+def _cookie_security_params(request: Request | None) -> tuple[bool, str]:
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").lower() if request else ""
+    is_https = bool(
+        config.AUTH_COOKIE_SECURE
+        or (request is not None and request.url.scheme == "https")
+        or forwarded_proto == "https"
+    )
+    samesite = config.AUTH_COOKIE_SAMESITE
+    if not is_https and samesite == "none":
+        samesite = "lax"
+    return is_https, samesite
+
+
+def _attach_session_cookie(response: Response | None, token: str, request: Request | None) -> None:
+    if response is None:
+        return
+    is_https, samesite = _cookie_security_params(request)
+    response.set_cookie(
+        key=config.AUTH_COOKIE_NAME,
+        value=token,
+        max_age=config.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        secure=is_https,
+        samesite=samesite,
+        path="/",
+    )
+
+
+def _token_for(
+    user: User,
+    db: Session,
+    *,
+    response: Response | None = None,
+    request: Request | None = None,
+) -> dict:
     token = create_access_token({"sub": user.email, "role": user.role.value})
+    _attach_session_cookie(response, token, request)
     return {
         "access_token": token,
         "token_type": "bearer",
         "user": _user_payload(user, db),
+    }
+
+
+def _is_local_demo_preview_allowed() -> bool:
+    if config.SMTP_HOST:
+        return False
+    if os.getenv("RENDER") or config.APP_ENV in {"production", "staging"}:
+        return False
+    return True
+
+
+def _deliver_otp_email(*, recipient_email: str, purpose: str, otp_code: str) -> tuple[str, str | None]:
+    subject = (
+        "LokVani Citizen Account Verification Code"
+        if purpose == "SIGNUP"
+        else "LokVani Password Change Verification Code"
+    )
+    action_text = "complete creating your citizen account" if purpose == "SIGNUP" else "confirm your password change"
+    body = (
+        f"Your 6-digit LokVani verification code is: {otp_code}\n\n"
+        f"Enter this code within {config.OTP_EXPIRY_MINUTES} minutes to {action_text}.\n"
+        "If you did not request this code, you can safely ignore this message."
+    )
+    if config.SMTP_HOST:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = config.SMTP_FROM
+        msg["To"] = recipient_email
+        msg.set_content(body)
+        try:
+            with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=8.0) as smtp:
+                if config.SMTP_USE_TLS:
+                    smtp.starttls()
+                if config.SMTP_USER and config.SMTP_PASSWORD:
+                    smtp.login(config.SMTP_USER, config.SMTP_PASSWORD)
+                smtp.send_message(msg)
+            return "SMTP_EMAIL", None
+        except Exception as exc:
+            _auth_logger.warning("otp_smtp_send_failed err=%s", type(exc).__name__)
+            if not config.SIMULATE_NOTIFICATIONS:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Could not deliver the verification email right now. Please try again shortly.",
+                ) from exc
+
+    masked = mask_email_address(recipient_email)
+    _auth_logger.info("SIMULATED_OTP_EMAIL recipient=%s purpose=%s", masked, purpose)
+    preview = otp_code if _is_local_demo_preview_allowed() else None
+    return "SIMULATED_LOCAL", preview
+
+
+def _authorize_otp_purpose(purpose: str, email: str, current_user: User | None) -> None:
+    if purpose == "PASSWORD_CHANGE":
+        if current_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please sign in before requesting a password-change verification code.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if current_user.email.strip().lower() != email.strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only verify your own signed-in email address.",
+            )
+
+
+def _get_active_otp_challenge(db: Session, *, email: str, purpose: str) -> EmailOtpChallenge:
+    challenge = (
+        db.query(EmailOtpChallenge)
+        .filter(
+            EmailOtpChallenge.email == email,
+            EmailOtpChallenge.purpose == purpose,
+            EmailOtpChallenge.consumed_at.is_(None),
+        )
+        .order_by(EmailOtpChallenge.created_at.desc(), EmailOtpChallenge.id.desc())
+        .first()
+    )
+    if challenge is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No active 6-digit verification code found. Request a new code first.",
+        )
+    now = datetime.utcnow()
+    if challenge.expires_at < now:
+        raise HTTPException(
+            status_code=400,
+            detail="Your 6-digit verification code has expired. Request a new code.",
+        )
+    if challenge.attempts >= challenge.max_attempts:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many incorrect code attempts. Request a new 6-digit verification code.",
+        )
+    return challenge
+
+
+def _verify_challenge_code(db: Session, *, challenge: EmailOtpChallenge, otp_code: str) -> None:
+    if not verify_otp_secret(
+        otp_code,
+        challenge.code_hash,
+        context=f"{challenge.email}:{challenge.purpose}",
+    ):
+        challenge.attempts = int(challenge.attempts or 0) + 1
+        remaining = max(0, int(challenge.max_attempts or 5) - challenge.attempts)
+        db.commit()
+        if remaining == 0:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many incorrect code attempts. Request a new 6-digit verification code.",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect 6-digit verification code. {remaining} attempt(s) remaining.",
+        )
+
+
+def _verify_and_consume_otp(
+    db: Session,
+    *,
+    email: str,
+    purpose: str,
+    otp_code: str | None,
+    verification_token: str | None,
+) -> EmailOtpChallenge:
+    challenge = _get_active_otp_challenge(db, email=email, purpose=purpose)
+    now = datetime.utcnow()
+    if verification_token:
+        if challenge.verified_at is None or not verify_otp_secret(
+            verification_token,
+            challenge.verification_token_hash,
+            context=f"token:{challenge.email}:{challenge.purpose}",
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Email verification has expired or is invalid. Verify a new 6-digit code.",
+            )
+    elif otp_code:
+        _verify_challenge_code(db, challenge=challenge, otp_code=otp_code)
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter the 6-digit verification code sent to your email address.",
+        )
+    challenge.verified_at = challenge.verified_at or now
+    challenge.consumed_at = now
+    return challenge
+
+
+@router.post(
+    "/otp/request",
+    response_model=EmailOtpRequestResponse,
+    dependencies=[Depends(rate_limit("auth-otp-request", max_requests=5, window_seconds=60))],
+)
+def request_email_otp(
+    data: EmailOtpRequest,
+    request: Request = None,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "auth-otp-request-acct",
+        f"{client_ip}:{data.email}",
+        max_requests=5,
+        window_seconds=60,
+    )
+    if data.purpose == "SIGNUP":
+        verify_turnstile_token(data.turnstile_token, request=request)
+    _authorize_otp_purpose(data.purpose, data.email, current_user)
+    if data.purpose == "SIGNUP" and db.query(User.id).filter(User.email == data.email).first():
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    now = datetime.utcnow()
+    db.query(EmailOtpChallenge).filter(
+        EmailOtpChallenge.email == data.email,
+        EmailOtpChallenge.purpose == data.purpose,
+        EmailOtpChallenge.consumed_at.is_(None),
+    ).update({EmailOtpChallenge.consumed_at: now}, synchronize_session=False)
+
+    otp_code = generate_numeric_otp(6)
+    expires_at = now + timedelta(minutes=config.OTP_EXPIRY_MINUTES)
+    challenge = EmailOtpChallenge(
+        email=data.email,
+        purpose=data.purpose,
+        code_hash=hash_otp_secret(otp_code, context=f"{data.email}:{data.purpose}"),
+        attempts=0,
+        max_attempts=config.OTP_MAX_ATTEMPTS,
+        expires_at=expires_at,
+    )
+    db.add(challenge)
+    db.flush()
+
+    delivery_mode, demo_preview = _deliver_otp_email(
+        recipient_email=data.email,
+        purpose=data.purpose,
+        otp_code=otp_code,
+    )
+    db.commit()
+
+    masked = mask_email_address(data.email)
+    return {
+        "sent": True,
+        "purpose": data.purpose,
+        "email_masked": masked,
+        "expires_in_seconds": config.OTP_EXPIRY_MINUTES * 60,
+        "delivery_mode": delivery_mode,
+        "message": f"Sent a 6-digit verification code to {masked}.",
+        "demo_otp_preview": demo_preview,
+    }
+
+
+@router.post(
+    "/otp/verify",
+    response_model=EmailOtpVerifyResponse,
+    dependencies=[Depends(rate_limit("auth-otp-verify", max_requests=10, window_seconds=60))],
+)
+def verify_email_otp(
+    data: EmailOtpVerify,
+    request: Request = None,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "auth-otp-verify-acct",
+        f"{client_ip}:{data.email}",
+        max_requests=10,
+        window_seconds=60,
+    )
+    _authorize_otp_purpose(data.purpose, data.email, current_user)
+    challenge = _get_active_otp_challenge(db, email=data.email, purpose=data.purpose)
+    _verify_challenge_code(db, challenge=challenge, otp_code=data.otp_code)
+
+    verification_token = secrets.token_urlsafe(32)
+    now = datetime.utcnow()
+    challenge.verified_at = now
+    challenge.verification_token_hash = hash_otp_secret(
+        verification_token,
+        context=f"token:{challenge.email}:{challenge.purpose}",
+    )
+    db.commit()
+    return {
+        "verified": True,
+        "purpose": data.purpose,
+        "verification_token": verification_token,
+        "expires_at": challenge.expires_at,
+        "message": "6-digit verification code confirmed.",
     }
 
 
@@ -45,9 +373,31 @@ def _token_for(user: User, db: Session) -> dict:
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit("auth-register", max_requests=5, window_seconds=60))],
 )
-def register_user(data: UserRegister, db: Session = Depends(get_db)):
+def register_user(
+    data: UserRegister,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db),
+):
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "auth-register-acct",
+        f"{client_ip}:{data.email}",
+        max_requests=5,
+        window_seconds=60,
+    )
+    verify_turnstile_token(data.turnstile_token, request=request)
     if db.query(User.id).filter(User.email == data.email).first():
         raise HTTPException(status_code=409, detail="Email already registered")
+
+    if config.AUTH_REQUIRE_SIGNUP_OTP:
+        _verify_and_consume_otp(
+            db,
+            email=data.email,
+            purpose="SIGNUP",
+            otp_code=data.otp_code,
+            verification_token=data.otp_verification_token,
+        )
 
     try:
         user = User(
@@ -66,7 +416,51 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=500, detail="Could not create account")
 
-    return _token_for(user, db)
+    return _token_for(user, db, response=response, request=request)
+
+
+@router.post(
+    "/password/change",
+    response_model=PasswordChangeResponse,
+    dependencies=[Depends(rate_limit("auth-password-change", max_requests=8, window_seconds=60))],
+)
+def change_password(
+    data: PasswordChangeRequest,
+    request: Request = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "auth-password-change-user",
+        f"{client_ip}:{current_user.id}",
+        max_requests=8,
+        window_seconds=60,
+    )
+    if not verify_password(data.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect",
+        )
+    if data.new_password == data.current_password:
+        raise HTTPException(
+            status_code=400,
+            detail="Choose a new password that is different from your current password.",
+        )
+
+    _verify_and_consume_otp(
+        db,
+        email=current_user.email.strip().lower(),
+        purpose="PASSWORD_CHANGE",
+        otp_code=data.otp_code,
+        verification_token=data.otp_verification_token,
+    )
+    current_user.password_hash = hash_password(data.new_password)
+    db.commit()
+    return {
+        "updated": True,
+        "message": "Your password has been updated cleanly.",
+    }
 
 
 @router.post(
@@ -74,7 +468,20 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
     response_model=TokenResponse,
     dependencies=[Depends(rate_limit("auth-login", max_requests=10, window_seconds=60))],
 )
-def login_user(data: UserLogin, db: Session = Depends(get_db)):
+def login_user(
+    data: UserLogin,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db),
+):
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "auth-login-acct",
+        f"{client_ip}:{data.email}",
+        max_requests=10,
+        window_seconds=60,
+    )
+    verify_turnstile_token(data.turnstile_token, request=request)
     user = (
         db.query(User)
         .options(joinedload(User.authority_assignment).joinedload(UserAuthority.authority))
@@ -87,7 +494,21 @@ def login_user(data: UserLogin, db: Session = Depends(get_db)):
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return _token_for(user, db)
+    return _token_for(user, db, response=response, request=request)
+
+
+@router.post("/logout")
+def logout_user(request: Request = None, response: Response = None):
+    if response is not None:
+        is_https, samesite = _cookie_security_params(request)
+        response.delete_cookie(
+            key=config.AUTH_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            secure=is_https,
+            samesite=samesite,
+        )
+    return {"logged_out": True}
 
 
 @router.get("/me", response_model=UserResponse)
@@ -131,7 +552,10 @@ def _authority_admin_payload(user: User, assignment: UserAuthority | None) -> di
     }
 
 
-@router.get("/admins/targets")
+@router.get(
+    "/admins/targets",
+    dependencies=[Depends(rate_limit("auth-admin-read", max_requests=60, window_seconds=60))],
+)
 def get_admin_provision_targets(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
@@ -148,7 +572,10 @@ def get_admin_provision_targets(
     ]
 
 
-@router.get("/admins")
+@router.get(
+    "/admins",
+    dependencies=[Depends(rate_limit("auth-admin-read", max_requests=60, window_seconds=60))],
+)
 def list_provisioned_admins(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
@@ -177,7 +604,11 @@ def list_provisioned_admins(
     return [_authority_admin_payload(user, assignment) for user, assignment in rows]
 
 
-@router.post("/admins", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/admins",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("auth-admin-write", max_requests=20, window_seconds=60))],
+)
 def provision_admin(
     data: AdminProvision,
     db: Session = Depends(get_db),
@@ -217,7 +648,10 @@ def provision_admin(
         raise HTTPException(status_code=500, detail="Could not provision administrator")
 
 
-@router.get("/admins/audit")
+@router.get(
+    "/admins/audit",
+    dependencies=[Depends(rate_limit("auth-admin-read", max_requests=60, window_seconds=60))],
+)
 def list_admin_provision_audit(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
@@ -263,7 +697,10 @@ def list_admin_provision_audit(
     ]
 
 
-@router.patch("/admins/{user_id}")
+@router.patch(
+    "/admins/{user_id}",
+    dependencies=[Depends(rate_limit("auth-admin-write", max_requests=20, window_seconds=60))],
+)
 def reassign_provisioned_admin(
     user_id: int,
     data: AdminReassign,
@@ -302,7 +739,10 @@ def reassign_provisioned_admin(
     return _authority_admin_payload(user, current_assignment)
 
 
-@router.delete("/admins/{user_id}")
+@router.delete(
+    "/admins/{user_id}",
+    dependencies=[Depends(rate_limit("auth-admin-write", max_requests=20, window_seconds=60))],
+)
 def revoke_provisioned_admin(
     user_id: int,
     db: Session = Depends(get_db),

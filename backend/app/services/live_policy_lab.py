@@ -1184,7 +1184,7 @@ def activate_policy_snapshot(
             if not cid or cid not in snapshot.categories:
                 continue
 
-            base_created = _naive_utc(g.created_at) or now_utc
+            base_created = _naive_utc(g.original_created_at or g.created_at) or now_utc
             taluka = (g.taluka or (g.triage.ward if g.triage else None) or g.region or "").strip()
             eval_res = evaluate_case_under_snapshot(
                 snapshot,
@@ -1213,6 +1213,13 @@ def activate_policy_snapshot(
             g.department_id = eff_dept_id
             g.policy_version_applied = snapshot.version_int
             g.sla_deadline = new_deadline
+            if int(getattr(g, "escalation_level", 1) or 1) <= 1 and int(getattr(g, "reopen_count", 0) or 0) == 0:
+                g.current_sla_deadline = new_deadline
+                g.current_owner_name = eval_res["duty_officer"][:160]
+                if dept_obj.contact_email_demo:
+                    g.current_owner_email = dept_obj.contact_email_demo[:180]
+                elif mapped_auth is not None and mapped_auth.contact_email:
+                    g.current_owner_email = mapped_auth.contact_email[:180]
             g.overdue_flagged = bool(g.overdue_flagged or is_overdue)
             g.identity_protected = bool(eval_res["identity_protected"])
             g.human_review_required = bool(eval_res["human_review_required"])
@@ -1813,7 +1820,7 @@ def reset_to_v1_baseline(
             rule_v1 = v1_rules_by_cid.get(cid)
             if rule_v1 is None:
                 continue
-            base_created = _naive_utc(g.created_at) or now_utc
+            base_created = _naive_utc(g.original_created_at or g.created_at) or now_utc
             new_deadline = base_created + timedelta(days=int(rule_v1.sla_days))
             is_overdue = new_deadline < now_utc
             id_prot = bool(rule_v1.sensitive or rule_v1.identity_hiding)
@@ -1828,6 +1835,12 @@ def reset_to_v1_baseline(
             g.department_id = rule_v1.department_id
             g.policy_version_applied = 1
             g.sla_deadline = new_deadline
+            if int(getattr(g, "escalation_level", 1) or 1) <= 1 and int(getattr(g, "reopen_count", 0) or 0) == 0:
+                g.current_sla_deadline = new_deadline
+                if rule_v1.default_assignee:
+                    g.current_owner_name = rule_v1.default_assignee[:160]
+                if mapped_auth is not None and mapped_auth.contact_email:
+                    g.current_owner_email = mapped_auth.contact_email[:180]
             g.overdue_flagged = bool(g.overdue_flagged or is_overdue)
             g.identity_protected = id_prot
             g.human_review_required = hr_req

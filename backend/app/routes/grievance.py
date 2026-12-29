@@ -1,24 +1,31 @@
 from datetime import datetime, timedelta
+import base64
 import csv
 import hashlib
 import io
+import json
 import logging
 import secrets
 import time
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
+from pydantic import ValidationError
+from sqlalchemy import and_, exists, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
-from app.core.resilience import rate_limit
+from app.core.resilience import _resolve_client_ip, enforce_rate_limit_key, rate_limit
+from app.core.turnstile import verify_turnstile_token
 from app.db import models, schemas
 from app.db.connection import SessionLocal, get_db
 from app.services.analytics_service import invalidate_analytics_cache
 from app.services.escalation_engine import ensure_grievance_escalation_defaults
 from app.services.authority_service import get_cached_public_authorities
 from app.services.case_memory_service import find_precedents, index_case, index_incident, sanitize_case_text
+from app.services.field_verification import analyze_citizen_before_photo
 from app.services.gemini_service import generate_solution
 from app.services.geocode_service import get_location
 from app.services.incident_service import (
@@ -50,10 +57,15 @@ from app.services.observability_service import (
     record_ai_audit_log,
     stable_trace_id,
 )
-from app.services.policy_gate import run_policy_gate
+from app.services.policy_gate import detect_prompt_injection_signals, run_policy_gate
 from app.services.sla_predictor import evaluate_sla_risks
-from app.services.task_orchestrator import ParentClosureBlockedError, assert_parent_can_close
-from app.services.triage_service import classify_grievance
+from app.services.task_orchestrator import (
+    ParentClosureBlockedError,
+    assert_parent_can_close,
+    authority_to_department_ids,
+    department_to_authority_id,
+)
+from app.services.triage_service import classify_grievance, detect_language
 from app.services.webhook_service import deliver_pending_webhooks, enqueue_webhook, scan_sla_prebreaches
 
 
@@ -81,6 +93,7 @@ STATUS_VALUES = {
     "CLARIFICATION_NEEDED",
     "REOPENED_ESCALATED",
     "HUMAN_INTERVENTION_REQUIRED",
+    "NEEDS_SENIOR_INTERVENTION",
 }
 
 
@@ -181,7 +194,12 @@ def _event_payload(event: models.GrievanceEvent, incident_code: Optional[str]) -
     }
 
 
-def _grievance_payload(grievance: models.Grievance) -> dict:
+def _grievance_payload(
+    grievance: models.Grievance,
+    *,
+    already_received: bool = False,
+    mask_identity: bool = False,
+) -> dict:
     triage = grievance.triage
     authority = triage.authority if triage else None
     transfers = []
@@ -248,11 +266,14 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
     policy_details = (policy_action.details or {}) if policy_action else {}
     tasks = list(grievance.tasks or [])
     required_tasks = [t for t in tasks if t.is_required]
+    safe_description = (
+        sanitize_case_text(grievance.description) if mask_identity else grievance.description
+    )
     return {
         "id": grievance.id,
         "grievance_id": ticket_code,
         "ticket_id": ticket_code,
-        "description": grievance.description,
+        "description": safe_description,
         "category": grievance.category,
         "priority": grievance.priority,
         "region": grievance.region,
@@ -331,7 +352,65 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "current_sla_deadline": grievance.current_sla_deadline or (triage.sla_due_at if triage else None),
         "human_intervention_required": bool(grievance.human_intervention_required),
         "reopen_count": int(grievance.reopen_count or 0),
+        "client_request_id": None if mask_identity else grievance.client_request_id,
+        "already_received": already_received,
+        "citizen_reply_status": grievance.citizen_reply_status or "NONE",
+        "awaiting_reply_since": grievance.awaiting_reply_since,
+        "reminder_count": int(grievance.reminder_count or 0),
+        "before_photo_url": grievance.before_photo_url,
+        "before_photo_filename": grievance.before_photo_filename,
+        "before_photo_sha256": grievance.before_photo_sha256,
+        "before_photo_phash": grievance.before_photo_phash,
+        "before_photo_lat": grievance.before_photo_lat,
+        "before_photo_lng": grievance.before_photo_lng,
+        "before_photo_timestamp": grievance.before_photo_timestamp,
+        "tasks": [
+            {
+                "task_id": t.task_id,
+                "title": t.title,
+                "owner_department_id": t.owner_department_id,
+                "owner_authority_id": department_to_authority_id(t.owner_department_id),
+                "status": t.status,
+                "deadline": t.deadline,
+                "depends_on_task_ids": list(t.depends_on_task_ids or []),
+                "assigned_senior_officer": t.assigned_senior_officer,
+            }
+            for t in tasks
+        ],
     }
+
+
+def _deduplicate_by_client_request_id(
+    db: Session,
+    *,
+    client_request_id: Optional[str],
+    current_user: models.User,
+) -> Optional[models.Grievance]:
+    """Return existing grievance when a client retries the same submission ID, logging a safe audit note."""
+    cleaned_id = (client_request_id or "").strip()[:80]
+    if not cleaned_id:
+        return None
+    existing = _grievance_query(db).filter(models.Grievance.client_request_id == cleaned_id).first()
+    if existing is None:
+        return None
+    if existing.user_id != current_user.id:
+        raise HTTPException(
+            status_code=409,
+            detail="This submission reference was already used by another account.",
+        )
+    ticket_code = format_ticket_code(existing.id)
+    logger.info("OFFLINE_RETRY_DEDUPLICATED ticket=%s client_request_id=%s", ticket_code, cleaned_id)
+    safe_actor = "PROTECTED_CITIZEN" if existing.identity_protected else current_user.email
+    _record_action(
+        db,
+        existing.id,
+        safe_actor,
+        "OFFLINE_RETRY_DEDUPLICATED",
+        {"client_request_id": cleaned_id, "ticket_id": ticket_code},
+        None if existing.identity_protected else current_user.id,
+    )
+    db.commit()
+    return _get_grievance(db, existing.id)
 
 
 def _resolve_grievance_numeric_id(grievance_ref: str) -> int:
@@ -359,6 +438,13 @@ def _ensure_owner_or_admin(grievance: models.Grievance, user: models.User) -> No
         raise HTTPException(status_code=404, detail="Grievance not found")
 
 
+def _should_mask_identity(grievance: models.Grievance, user: models.User, db: Session) -> bool:
+    if not grievance.identity_protected or user.role != models.UserRole.admin:
+        return False
+    authority = get_admin_authority(db, user)
+    return authority.tier_level != "DISTRICT"
+
+
 def _ensure_admin_scope(grievance: models.Grievance, admin: models.User, db: Session) -> models.Authority:
     authority = get_admin_authority(db, admin)
     if authority.tier_level == "DISTRICT":
@@ -371,9 +457,14 @@ def _ensure_admin_scope(grievance: models.Grievance, admin: models.User, db: Ses
             models.Authority.tier_level == "LOCAL_BODY",
         ).all()
         allowed_ids.update(child_id for (child_id,) in children)
-    if assigned_id not in allowed_ids:
-        raise HTTPException(status_code=404, detail="Grievance not found")
-    return authority
+    if assigned_id in allowed_ids:
+        return authority
+    allowed_dept_ids: set[str] = set()
+    for auth_id in allowed_ids:
+        allowed_dept_ids.update(authority_to_department_ids(auth_id))
+    if any(task.owner_department_id in allowed_dept_ids for task in (grievance.tasks or [])):
+        return authority
+    raise HTTPException(status_code=404, detail="Grievance not found")
 
 
 def _deliver_pending_webhooks_bg() -> None:
@@ -449,6 +540,19 @@ def _apply_csv_category_hint(
     triage["category"] = hint[:100]
 
 
+def _decode_base64_photo(raw_b64: str) -> bytes:
+    cleaned = raw_b64.strip()
+    if "," in cleaned and cleaned[:40].lower().startswith("data:image/"):
+        cleaned = cleaned.split(",", 1)[1]
+    try:
+        return base64.b64decode(cleaned, validate=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Attached before photo payload is not valid base64 image data.",
+        ) from exc
+
+
 def _process_grievance_submission(
     db: Session,
     *,
@@ -456,9 +560,23 @@ def _process_grievance_submission(
     current_user: models.User,
     authorities: list[dict] | None = None,
     category_hint: Optional[str] = None,
+    before_photo_bytes: Optional[bytes] = None,
+    before_photo_filename: Optional[str] = None,
 ) -> tuple[models.Grievance, dict]:
     """Execute the full Triage -> 72h/1km Cluster -> 3-Tier Policy Gate -> RAG -> Observability pipeline."""
     authorities_list = authorities if authorities is not None else get_cached_public_authorities(db)
+    effective_language = detect_language(payload.description, payload.language)
+    raw_photo_bytes = before_photo_bytes
+    if raw_photo_bytes is None and payload.before_photo_base64:
+        raw_photo_bytes = _decode_base64_photo(payload.before_photo_base64)
+    before_photo_meta = (
+        analyze_citizen_before_photo(
+            raw_photo_bytes,
+            filename=before_photo_filename or payload.before_photo_filename,
+        )
+        if raw_photo_bytes is not None
+        else None
+    )
     triage_description = payload.normalized_description or payload.description
     t_intent_started = time.perf_counter()
     triage = classify_grievance(
@@ -642,12 +760,37 @@ def _process_grievance_submission(
         policy_escalation_level=0,
         escalation_triggers_json=[],
         overdue_flagged=False,
+        client_request_id=payload.client_request_id,
+        citizen_reply_status="NONE",
+        reminder_count=0,
+        before_photo_sha256=before_photo_meta["sha256"] if before_photo_meta else None,
+        before_photo_phash=before_photo_meta["phash_packed"] if before_photo_meta else None,
+        before_photo_bytes=before_photo_meta["preview_bytes"] if before_photo_meta else None,
+        before_photo_mime=before_photo_meta["preview_mime"] if before_photo_meta else None,
+        before_photo_filename=before_photo_meta["filename"] if before_photo_meta else None,
+        before_photo_lat=(
+            before_photo_meta["exif_lat"]
+            if before_photo_meta and before_photo_meta["exif_lat"] is not None
+            else (float(latitude) if before_photo_meta and latitude is not None else None)
+        ),
+        before_photo_lng=(
+            before_photo_meta["exif_lng"]
+            if before_photo_meta and before_photo_meta["exif_lng"] is not None
+            else (float(longitude) if before_photo_meta and longitude is not None else None)
+        ),
+        before_photo_timestamp=(
+            (before_photo_meta["exif_timestamp"] or now_utc)
+            if before_photo_meta
+            else None
+        ),
     )
 
     try:
         db.add(grievance)
         db.flush()
         ticket_id = format_ticket_code(grievance.id)
+        if before_photo_meta is not None:
+            grievance.before_photo_url = f"/grievance/{grievance.id}/before-photo"
         t_attach_started = time.perf_counter()
         incident_membership, incident_root, root_incident = attach_to_root_incident(
             db,
@@ -688,7 +831,7 @@ def _process_grievance_submission(
                 else triage["slaEta"]
             ),
             source=payload.source,
-            language=payload.language,
+            language=effective_language,
             ward=payload.ward,
             landmark=effective_landmark,
             pin_code=payload.pin_code,
@@ -707,7 +850,7 @@ def _process_grievance_submission(
                 triage,
                 description=triage_description,
                 authorities=authorities_list,
-                language=payload.language,
+                language=effective_language,
                 session_id=payload.session_id or f"submit-{secrets.token_hex(24)}",
                 duplicate=bool(duplicate),
                 matched_factors=duplicate.get("factors") if duplicate else None,
@@ -721,6 +864,8 @@ def _process_grievance_submission(
                 root_incident_numeric_id=root_incident.id,
                 duplicate_work_order_id=dup_work_order_id,
                 trace_id=telemetry.get("trace_id"),
+                identity_protected=identity_protected,
+                grievance_department_id=grievance.department_id,
             )
         gate_total_ms = round((time.perf_counter() - t_gate_started) * 1000.0, 2)
 
@@ -842,6 +987,35 @@ def _process_grievance_submission(
                 },
             ),
         ]
+        if before_photo_meta is not None:
+            actions.append(
+                models.GrievanceAction(
+                    grievance_id=grievance.id,
+                    actor="PROTECTED_CITIZEN" if identity_protected else current_user.email,
+                    actor_user_id=None if identity_protected else current_user.id,
+                    action="BEFORE_PHOTO_ATTACHED",
+                    details={
+                        "before_photo_url": grievance.before_photo_url,
+                        "sha256": before_photo_meta["sha256"],
+                        "has_exif_gps": before_photo_meta["exif_lat"] is not None,
+                    },
+                )
+            )
+            db.add(
+                models.GrievanceEvent(
+                    grievance_id=grievance.id,
+                    root_incident_id=root_incident.id,
+                    event_type="BEFORE_PHOTO_ATTACHED",
+                    actor="PROTECTED_CITIZEN" if identity_protected else current_user.email,
+                    previous_status=status_value,
+                    new_status=status_value,
+                    message="Citizen attached before-repair evidence photo for Field Verification & Anti-Spoofing.",
+                    event_metadata={
+                        "before_photo_url": grievance.before_photo_url,
+                        "sha256": before_photo_meta["sha256"],
+                    },
+                )
+            )
         if triage["tier"] != "TYPE_2_AUTOMATED":
             actions.append(
                 models.GrievanceAction(
@@ -958,6 +1132,61 @@ def _process_grievance_submission(
             if precedents
             else "Queried mock_grievance_history & live ChromaDB; no historical precedent above threshold."
         )
+        decomposed_tasks = policy_result.get("decomposed_tasks") or []
+        injection_signals = detect_prompt_injection_signals(
+            payload.description,
+            payload.normalized_description,
+        ) or list(policy_result.get("security_signal_categories") or [])
+        if injection_signals:
+            db.add(
+                models.GrievanceAction(
+                    grievance_id=grievance.id,
+                    actor="AI_SECURITY_GUARD",
+                    action="SECURITY_ACTION_BLOCKED",
+                    details={
+                        "blocked_actions": ["privilege_escalation", "instruction_override"],
+                        "signal_categories": injection_signals,
+                        "least_privilege_enforced": True,
+                        "user_role_preserved": current_user.role.value,
+                        "trace_id": effective_trace_id,
+                    },
+                )
+            )
+            db.add(
+                models.GrievanceEvent(
+                    grievance_id=grievance.id,
+                    root_incident_id=root_incident.id,
+                    event_type="SECURITY_ACTION_BLOCKED",
+                    actor="AI_SECURITY_GUARD",
+                    previous_status=status_value,
+                    new_status=status_value,
+                    message=(
+                        "Untrusted instruction or privilege-escalation text inside the complaint was blocked "
+                        "by the least-privilege policy guard; civic grievance was routed normally."
+                    ),
+                    event_metadata={
+                        "signal_categories": injection_signals,
+                        "least_privilege_enforced": True,
+                    },
+                )
+            )
+            logger.warning(
+                "SECURITY_ACTION_BLOCKED ticket=%s signals=%s role=%s",
+                ticket_id,
+                ",".join(injection_signals),
+                current_user.role.value,
+            )
+
+        decomposed_clause = (
+            f" Auto-decomposed into {len(decomposed_tasks)} linked department task(s)."
+            if decomposed_tasks
+            else ""
+        )
+        security_clause = (
+            " SECURITY_ACTION_BLOCKED: untrusted instruction/privilege override rejected (user role unchanged)."
+            if injection_signals
+            else ""
+        )
         node_spans = [
             {
                 "node": "extract_intent",
@@ -988,16 +1217,16 @@ def _process_grievance_submission(
                 "node": "3_tier_policy_gate",
                 "duration_ms": gate_only_ms,
                 "status": trace_badge,
-                "summary": f"LangGraph policy gate evaluated {policy_tier_norm} -> decision {trace_decision}.",
+                "summary": f"LangGraph policy gate evaluated {policy_tier_norm} -> decision {trace_decision}.{decomposed_clause}{security_clause}",
             },
             {
                 "node": "tool_dispatch",
                 "duration_ms": tool_dispatch_ms,
                 "status": "FAILED" if tool_failed else "SUCCESS",
                 "summary": (
-                    f"Executed {len(tool_names_used)} backend tool(s): {', '.join(tool_names_used)}."
+                    f"Executed {len(tool_names_used)} backend tool(s): {', '.join(tool_names_used)}.{decomposed_clause}"
                     if tool_names_used
-                    else "Policy held without external dispatch."
+                    else f"Policy held without external dispatch.{decomposed_clause}"
                 ),
             },
         ]
@@ -1014,12 +1243,28 @@ def _process_grievance_submission(
             is_public_trace=bool(telemetry.get("is_public")),
             redacted_summary=(
                 f"{policy_tier_norm} processed for {triage['category']} in {ward_display} -> {trace_decision}"
+                + (" · SECURITY_ACTION_BLOCKED" if injection_signals else "")
             ),
             known_names=[current_user.name],
         )
 
         db.commit()
         grievance = _get_grievance(db, grievance.id)
+    except IntegrityError:
+        db.rollback()
+        if payload.client_request_id:
+            dedup = _deduplicate_by_client_request_id(
+                db,
+                client_request_id=payload.client_request_id,
+                current_user=current_user,
+            )
+            if dedup is not None:
+                return dedup, {
+                    "grievance_id": format_ticket_code(dedup.id),
+                    "authority_id": dedup.triage.assigned_authority_id if dedup.triage else None,
+                    "already_received": True,
+                }
+        raise
     except HTTPException:
         db.rollback()
         raise
@@ -1082,11 +1327,30 @@ def _process_grievance_submission(
 def submit_grievance(
     payload: schemas.GrievanceCreate,
     background_tasks: BackgroundTasks,
+    request: Request = None,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
+    response: Response = None,
 ):
     if current_user.role != models.UserRole.user:
         raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
+    client_ip = _resolve_client_ip(request) if request is not None else "direct"
+    enforce_rate_limit_key(
+        "grievance-submit-user",
+        f"{client_ip}:{current_user.id}",
+        max_requests=20,
+        window_seconds=60,
+    )
+    verify_turnstile_token(payload.turnstile_token, request=request)
+    existing = _deduplicate_by_client_request_id(
+        db,
+        client_request_id=payload.client_request_id,
+        current_user=current_user,
+    )
+    if existing is not None:
+        if response is not None:
+            response.status_code = status.HTTP_200_OK
+        return _grievance_payload(existing, already_received=True)
     try:
         grievance, run_meta = _process_grievance_submission(
             db,
@@ -1097,13 +1361,158 @@ def submit_grievance(
         raise
     except Exception:
         raise HTTPException(status_code=500, detail="Could not submit grievance")
+    if run_meta.get("already_received"):
+        if response is not None:
+            response.status_code = status.HTTP_200_OK
+        return _grievance_payload(grievance, already_received=True)
     background_tasks.add_task(
         _post_mutation_dispatch,
         "SUBMITTED",
         run_meta["grievance_id"],
         run_meta["authority_id"],
     )
-    return _grievance_payload(grievance)
+    return _grievance_payload(grievance, already_received=False)
+
+
+@router.post(
+    "/submit-with-photo",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
+@grievances_router.post(
+    "/grievances/with-photo",
+    response_model=schemas.GrievanceResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("grievance-submit", max_requests=15, window_seconds=60))],
+)
+async def submit_grievance_with_photo(
+    background_tasks: BackgroundTasks,
+    request: Request,
+    description: str = Form(...),
+    normalized_description: Optional[str] = Form(default=None),
+    ward: Optional[str] = Form(default=None),
+    landmark: Optional[str] = Form(default=None),
+    pin_code: Optional[str] = Form(default=None),
+    region: Optional[str] = Form(default=None),
+    latitude: Optional[float] = Form(default=None),
+    longitude: Optional[float] = Form(default=None),
+    source: str = Form(default="Web Portal"),
+    language: str = Form(default="en"),
+    session_id: Optional[str] = Form(default=None),
+    category_id: Optional[str] = Form(default=None),
+    taluka: Optional[str] = Form(default=None),
+    custom_fields_json: Optional[str] = Form(default=None),
+    client_request_id: Optional[str] = Form(default=None),
+    turnstile_token: Optional[str] = Form(default=None),
+    before_photo: Optional[UploadFile] = File(default=None),
+    evidence_photo: Optional[UploadFile] = File(default=None),
+    current_user: models.User = Depends(get_current_user),
+    response: Response = None,
+):
+    """Multipart grievance submission handler attaching citizen evidence as baseline before_photo."""
+    if current_user.role != models.UserRole.user:
+        raise HTTPException(status_code=403, detail="Citizen account required to submit a grievance")
+    client_ip = _resolve_client_ip(request)
+    enforce_rate_limit_key(
+        "grievance-submit-user",
+        f"{client_ip}:{current_user.id}",
+        max_requests=20,
+        window_seconds=60,
+    )
+    verify_turnstile_token(turnstile_token, request=request)
+
+    parsed_custom_fields: dict = {}
+    if custom_fields_json and custom_fields_json.strip():
+        try:
+            loaded = json.loads(custom_fields_json)
+            if isinstance(loaded, dict):
+                parsed_custom_fields = loaded
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="custom_fields_json must be a valid JSON object") from exc
+
+    upload = evidence_photo or before_photo
+    photo_bytes = (await upload.read()) if upload is not None else None
+    photo_filename = upload.filename if upload is not None else None
+
+    try:
+        payload = schemas.GrievanceCreate(
+            description=description,
+            normalized_description=normalized_description,
+            ward=ward,
+            landmark=landmark,
+            pin_code=pin_code,
+            region=region,
+            latitude=latitude,
+            longitude=longitude,
+            source="Voice Dictation" if source == "Voice Dictation" else "Web Portal",
+            language=language if language in {"en", "hi", "mr"} else "en",
+            session_id=session_id if session_id and len(session_id.strip()) >= 8 else None,
+            category_id=category_id or None,
+            taluka=taluka or None,
+            custom_fields=parsed_custom_fields,
+            client_request_id=client_request_id,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
+    user_id = current_user.id
+
+    def _run_sync() -> tuple[dict, dict]:
+        with SessionLocal() as work_db:
+            user_obj = work_db.query(models.User).filter(models.User.id == user_id).first()
+            if not user_obj:
+                raise HTTPException(status_code=401, detail="Authenticated user record not found")
+            existing = _deduplicate_by_client_request_id(
+                work_db,
+                client_request_id=payload.client_request_id,
+                current_user=user_obj,
+            )
+            if existing is not None:
+                return _grievance_payload(existing, already_received=True), {"already_received": True}
+            g, meta = _process_grievance_submission(
+                work_db,
+                payload=payload,
+                current_user=user_obj,
+                before_photo_bytes=photo_bytes,
+                before_photo_filename=photo_filename,
+            )
+            return _grievance_payload(g, already_received=bool(meta.get("already_received"))), meta
+
+    response_payload, run_meta = await run_in_threadpool(_run_sync)
+    if run_meta.get("already_received"):
+        if response is not None:
+            response.status_code = status.HTTP_200_OK
+        return response_payload
+    background_tasks.add_task(
+        _post_mutation_dispatch,
+        "SUBMITTED",
+        run_meta["grievance_id"],
+        run_meta["authority_id"],
+    )
+    return response_payload
+
+
+@router.get("/{grievance_ref}/before-photo")
+@grievances_router.get("/api/grievances/{grievance_ref}/before-photo")
+def fetch_grievance_before_photo(
+    grievance_ref: str,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    numeric_id = _resolve_grievance_numeric_id(grievance_ref)
+    grievance = _get_grievance(db, numeric_id)
+    if current_user.role == models.UserRole.admin:
+        _ensure_admin_scope(grievance, current_user, db)
+    else:
+        _ensure_owner_or_admin(grievance, current_user)
+    if not grievance.before_photo_bytes:
+        raise HTTPException(status_code=404, detail="No before photo attached to this grievance")
+    return Response(
+        content=grievance.before_photo_bytes,
+        media_type=grievance.before_photo_mime or "image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.post(
@@ -1302,10 +1711,14 @@ async def batch_csv_intake(
     )
 
 
-@router.get("/my-grievances", response_model=list[schemas.GrievanceResponse])
+@router.get(
+    "/my-grievances",
+    response_model=list[schemas.GrievanceResponse],
+    dependencies=[Depends(rate_limit("grievance-read", max_requests=90, window_seconds=60))],
+)
 def get_my_grievances(
     response: Response,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
@@ -1319,13 +1732,17 @@ def get_my_grievances(
         .limit(limit)
         .all()
     )
-    return [_grievance_payload(item) for item in grievances]
+    return [_grievance_payload(item, mask_identity=(item.identity_protected and authority.tier_level != "DISTRICT")) for item in grievances]
 
 
-@router.get("/all", response_model=list[schemas.GrievanceResponse])
+@router.get(
+    "/all",
+    response_model=list[schemas.GrievanceResponse],
+    dependencies=[Depends(rate_limit("grievance-admin-read", max_requests=90, window_seconds=60))],
+)
 def get_all_grievances(
     response: Response,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
@@ -1334,12 +1751,20 @@ def get_all_grievances(
     query = _grievance_query(db)
     count_query = db.query(models.Grievance.id)
     if authority.tier_level == "LOCAL_BODY":
-        query = query.join(models.GrievanceTriage).filter(
-            models.GrievanceTriage.assigned_authority_id == authority.id
-        )
-        count_query = count_query.join(models.GrievanceTriage).filter(
-            models.GrievanceTriage.assigned_authority_id == authority.id
-        )
+        dept_ids = list(authority_to_department_ids(authority.id))
+        scope_cond = models.GrievanceTriage.assigned_authority_id == authority.id
+        if dept_ids:
+            scope_cond = or_(
+                scope_cond,
+                exists().where(
+                    and_(
+                        models.GrievanceTask.grievance_id == models.Grievance.id,
+                        models.GrievanceTask.owner_department_id.in_(dept_ids),
+                    )
+                ),
+            )
+        query = query.join(models.GrievanceTriage).filter(scope_cond)
+        count_query = count_query.join(models.GrievanceTriage).filter(scope_cond)
     elif authority.tier_level == "TAHSIL":
         child_ids = [
             child_id
@@ -1349,12 +1774,22 @@ def get_all_grievances(
             ).all()
         ]
         allowed_ids = [authority.id, *child_ids]
-        query = query.join(models.GrievanceTriage).filter(
-            models.GrievanceTriage.assigned_authority_id.in_(allowed_ids)
-        )
-        count_query = count_query.join(models.GrievanceTriage).filter(
-            models.GrievanceTriage.assigned_authority_id.in_(allowed_ids)
-        )
+        dept_ids: set[str] = set()
+        for aid in allowed_ids:
+            dept_ids.update(authority_to_department_ids(aid))
+        scope_cond = models.GrievanceTriage.assigned_authority_id.in_(allowed_ids)
+        if dept_ids:
+            scope_cond = or_(
+                scope_cond,
+                exists().where(
+                    and_(
+                        models.GrievanceTask.grievance_id == models.Grievance.id,
+                        models.GrievanceTask.owner_department_id.in_(list(dept_ids)),
+                    )
+                ),
+            )
+        query = query.join(models.GrievanceTriage).filter(scope_cond)
+        count_query = count_query.join(models.GrievanceTriage).filter(scope_cond)
     response.headers["X-Total-Count"] = str(count_query.count())
     grievances = (
         query.order_by(models.Grievance.created_at.desc())
@@ -1362,7 +1797,7 @@ def get_all_grievances(
         .limit(limit)
         .all()
     )
-    return [_grievance_payload(item) for item in grievances]
+    return [_grievance_payload(item, mask_identity=(item.identity_protected and authority.tier_level != "DISTRICT")) for item in grievances]
 
 
 def _sla_alert_payload(alert: models.SupervisorAlert) -> dict:
@@ -1389,7 +1824,11 @@ def _sla_alert_payload(alert: models.SupervisorAlert) -> dict:
     }
 
 
-@router.get("/sla-alerts", response_model=list[schemas.SupervisorAlertResponse])
+@router.get(
+    "/sla-alerts",
+    response_model=list[schemas.SupervisorAlertResponse],
+    dependencies=[Depends(rate_limit("sla-alerts-read", max_requests=60, window_seconds=60))],
+)
 def list_sla_alerts(
     limit: int = Query(default=100, ge=1, le=300),
     db: Session = Depends(get_db),
@@ -1419,7 +1858,10 @@ def list_sla_alerts(
     return [_sla_alert_payload(alert) for alert in rows]
 
 
-@router.post("/sla-alerts/scan")
+@router.post(
+    "/sla-alerts/scan",
+    dependencies=[Depends(rate_limit("sla-alerts-scan", max_requests=10, window_seconds=60))],
+)
 def trigger_sla_scan(
     db: Session = Depends(get_db),
     _admin: models.User = Depends(require_admin),
@@ -1429,7 +1871,11 @@ def trigger_sla_scan(
     return {"alerts_created": alerts_created, "webhooks_delivered": webhooks_delivered}
 
 
-@router.patch("/sla-alerts/{alert_id}/acknowledge", response_model=schemas.SupervisorAlertResponse)
+@router.patch(
+    "/sla-alerts/{alert_id}/acknowledge",
+    response_model=schemas.SupervisorAlertResponse,
+    dependencies=[Depends(rate_limit("sla-alerts-write", max_requests=30, window_seconds=60))],
+)
 def acknowledge_sla_alert(
     alert_id: int,
     db: Session = Depends(get_db),
@@ -1462,7 +1908,11 @@ def acknowledge_sla_alert(
     return _sla_alert_payload(alert)
 
 
-@router.get("/{grievance_id}", response_model=schemas.GrievanceResponse)
+@router.get(
+    "/{grievance_id}",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-read", max_requests=90, window_seconds=60))],
+)
 def get_grievance(
     grievance_id: int,
     db: Session = Depends(get_db),
@@ -1473,10 +1923,14 @@ def get_grievance(
         _ensure_admin_scope(grievance, current_user, db)
     else:
         _ensure_owner_or_admin(grievance, current_user)
-    return _grievance_payload(grievance)
+    return _grievance_payload(grievance, mask_identity=_should_mask_identity(grievance, current_user, db))
 
 
-@router.get("/{grievance_id}/actions", response_model=list[schemas.ActionResponse])
+@router.get(
+    "/{grievance_id}/actions",
+    response_model=list[schemas.ActionResponse],
+    dependencies=[Depends(rate_limit("grievance-read", max_requests=90, window_seconds=60))],
+)
 def get_grievance_actions(
     grievance_id: int,
     db: Session = Depends(get_db),
@@ -1490,7 +1944,11 @@ def get_grievance_actions(
     return grievance.actions
 
 
-@router.get("/{grievance_id}/events", response_model=list[schemas.GrievanceEventResponse])
+@router.get(
+    "/{grievance_id}/events",
+    response_model=list[schemas.GrievanceEventResponse],
+    dependencies=[Depends(rate_limit("grievance-read", max_requests=90, window_seconds=60))],
+)
 def get_grievance_events(
     grievance_id: int,
     db: Session = Depends(get_db),
@@ -1506,7 +1964,11 @@ def get_grievance_events(
     return [_event_payload(ev, incident_code) for ev in (grievance.events or [])]
 
 
-@router.put("/{grievance_id}/status", response_model=schemas.GrievanceResponse)
+@router.put(
+    "/{grievance_id}/status",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-admin-write", max_requests=40, window_seconds=60))],
+)
 def update_grievance_status(
     grievance_id: int,
     background_tasks: BackgroundTasks,
@@ -1565,6 +2027,7 @@ def update_grievance_status(
         if triage:
             if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
                 grievance.human_intervention_required = False
+                grievance.awaiting_reply_since = None
                 triage.resolved_at = triage.resolved_at or datetime.utcnow()
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"
@@ -1627,7 +2090,11 @@ def update_grievance_status(
     return _grievance_payload(grievance)
 
 
-@router.post("/{grievance_id}/transfer", response_model=schemas.GrievanceResponse)
+@router.post(
+    "/{grievance_id}/transfer",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-admin-write", max_requests=30, window_seconds=60))],
+)
 def transfer_grievance(
     grievance_id: int,
     payload: schemas.TransferCreate,
@@ -1726,7 +2193,11 @@ def transfer_grievance(
     return _grievance_payload(grievance)
 
 
-@router.patch("/{grievance_id}/checklist/{item_key}", response_model=schemas.GrievanceResponse)
+@router.patch(
+    "/{grievance_id}/checklist/{item_key}",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-admin-write", max_requests=60, window_seconds=60))],
+)
 def update_checklist_item(
     grievance_id: int,
     item_key: str,
@@ -1761,7 +2232,11 @@ def update_checklist_item(
     return _grievance_payload(grievance)
 
 
-@router.post("/{grievance_id}/reopen", response_model=schemas.GrievanceResponse)
+@router.post(
+    "/{grievance_id}/reopen",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-citizen-write", max_requests=10, window_seconds=60))],
+)
 def reopen_grievance(
     grievance_id: int,
     background_tasks: BackgroundTasks,
@@ -1830,8 +2305,16 @@ def reopen_grievance(
     return _grievance_payload(grievance)
 
 
-@router.patch("/{grievance_ref}/supplement", response_model=schemas.GrievanceResponse)
-@grievances_router.patch("/api/grievances/{grievance_ref}/supplement", response_model=schemas.GrievanceResponse)
+@router.patch(
+    "/{grievance_ref}/supplement",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-write", max_requests=30, window_seconds=60))],
+)
+@grievances_router.patch(
+    "/api/grievances/{grievance_ref}/supplement",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-write", max_requests=30, window_seconds=60))],
+)
 def supplement_grievance_fields(
     grievance_ref: str,
     payload: schemas.SupplementFieldsRequest,

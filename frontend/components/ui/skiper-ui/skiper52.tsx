@@ -12,27 +12,27 @@ import { cn } from "@/lib/utils";
 const Skiper52 = () => {
   const images = [
     {
-      src: "/pexels-dibakar-roy-2432543-26202097.jpg",
+      src: "/pexels-dibakar-roy-2432543-26202097.webp",
       alt: "Drainage & road response",
       code: "# 01",
     },
     {
-      src: "/pexels-tomfisk-5526877.jpg",
+      src: "/pexels-tomfisk-5526877.webp",
       alt: "Water pollution audit",
       code: "# 02",
     },
     {
-      src: "/pexels-francesco-ungaro-9953451.jpg",
+      src: "/pexels-francesco-ungaro-9953451.webp",
       alt: "Streetlight repair",
       code: "# 03",
     },
     {
-      src: "/pexels-sametcolakoglu-12894972.jpg",
+      src: "/pexels-sametcolakoglu-12894972.webp",
       alt: "Transit bottleneck audit",
       code: "# 04",
     },
     {
-      src: "/pexels-tieugiang007-35298887.jpg",
+      src: "/pexels-tieugiang007-35298887.webp",
       alt: "Emissions monitoring",
       code: "# 05",
     },
@@ -82,8 +82,13 @@ const HoverExpand_001 = ({
               onClick={() => setActiveImage(index)}
               onHoverStart={() => setActiveImage(index)}
             >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={image.src}
+                width={1200}
+                height={800}
+                loading="lazy"
+                decoding="async"
                 className="h-full w-full object-cover"
                 alt={image.alt}
               />

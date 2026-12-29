@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import ssl
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -9,6 +10,13 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from app.config import DATABASE_URL
 
 _db_logger = logging.getLogger("lokvani.db")
+_SAFE_SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+
+def _safe_sql_ident(name: str) -> str:
+    if not _SAFE_SQL_IDENT_RE.fullmatch(name):
+        raise ValueError(f"Unsafe SQL identifier rejected: {name!r}")
+    return name
 
 
 def _pg8000_url_and_args(raw_url: str) -> tuple[str, dict]:
@@ -111,6 +119,19 @@ def _ensure_schema_columns() -> None:
             ("current_sla_deadline", "TIMESTAMP"),
             ("human_intervention_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
             ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("client_request_id", "VARCHAR(80)"),
+            ("citizen_reply_status", "VARCHAR(40) NOT NULL DEFAULT 'NONE'"),
+            ("awaiting_reply_since", "TIMESTAMP"),
+            ("reminder_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("before_photo_url", "VARCHAR(500)"),
+            ("before_photo_sha256", "VARCHAR(64)"),
+            ("before_photo_phash", "VARCHAR(64)"),
+            ("before_photo_bytes", "BYTEA" if "postgresql" in DATABASE_URL else "BLOB"),
+            ("before_photo_mime", "VARCHAR(64)"),
+            ("before_photo_filename", "VARCHAR(220)"),
+            ("before_photo_lat", "FLOAT"),
+            ("before_photo_lng", "FLOAT"),
+            ("before_photo_timestamp", "TIMESTAMP"),
         ),
         "category_policy_rules": (
             ("subcategory", "VARCHAR(220)"),
@@ -141,6 +162,9 @@ def _ensure_schema_columns() -> None:
             ("assigned_officer_name", "VARCHAR(160)"),
             ("assigned_officer_role", "VARCHAR(160)"),
         ),
+        "escalation_history": (
+            ("notification_logged", "BOOLEAN NOT NULL DEFAULT TRUE"),
+        ),
         "mock_grievance_history": (
             ("grievance_id", "VARCHAR(32)"),
             ("complaint_text", "TEXT"),
@@ -165,12 +189,14 @@ def _ensure_schema_columns() -> None:
     }
     with engine.begin() as conn:
         for table_name, required_cols in table_columns.items():
-            if not inspector.has_table(table_name):
+            safe_table = _safe_sql_ident(table_name)
+            if not inspector.has_table(safe_table):
                 continue
-            existing = {col["name"] for col in inspector.get_columns(table_name)}
+            existing = {col["name"] for col in inspector.get_columns(safe_table)}
             for col_name, col_ddl in required_cols:
-                if col_name not in existing:
-                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+                safe_col = _safe_sql_ident(col_name)
+                if safe_col not in existing:
+                    conn.execute(text(f"ALTER TABLE {safe_table} ADD COLUMN {safe_col} {col_ddl}"))
         conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_grievance_triage_assigned_authority_id "
@@ -226,6 +252,11 @@ def _ensure_schema_columns() -> None:
             )
         )
         for table_name, index_name, cols, unique in (
+            ("grievances", "ix_grievances_user_created", ("user_id", "created_at"), False),
+            ("grievances", "ix_grievances_dept_status_created", ("department_id", "status", "created_at"), False),
+            ("grievance_triage", "ix_grievance_triage_auth_resolved", ("assigned_authority_id", "resolved_at"), False),
+            ("grievance_tasks", "ix_grievance_tasks_dept_status", ("owner_department_id", "status"), False),
+            ("escalation_alerts", "ix_escalation_alerts_auth_ack_created", ("authority_id", "acknowledged_at", "created_at"), False),
             ("grievances", "ix_grievances_status_created", ("status", "created_at"), False),
             ("root_incidents", "ix_root_incidents_status_updated", ("status", "updated_at"), False),
             ("grievance_events", "ix_grievance_events_incident_created", ("root_incident_id", "created_at"), False),
@@ -237,6 +268,8 @@ def _ensure_schema_columns() -> None:
             ("grievances", "ix_grievances_category_id", ("category_id",), False),
             ("grievances", "ix_grievances_department_id", ("department_id",), False),
             ("grievances", "ix_grievances_escalation_level", ("escalation_level", "human_intervention_required"), False),
+            ("grievances", "ix_grievances_client_request_id", ("client_request_id",), True),
+            ("grievances", "ix_grievances_citizen_reply_status", ("citizen_reply_status", "awaiting_reply_since"), False),
             ("grievances", "ix_grievances_taluka", ("taluka",), False),
             ("grievances", "ix_grievances_escalation_due", ("escalation_timer_due_at",), False),
             ("policy_versions", "ix_policy_versions_version_status", ("version", "status"), False),
@@ -249,15 +282,21 @@ def _ensure_schema_columns() -> None:
             ("task_transfer_history", "ix_task_transfer_history_task_time", ("task_id", "transferred_at"), False),
             ("task_transfer_history", "ix_task_transfer_history_grievance_time", ("grievance_id", "transferred_at"), False),
             ("hotspot_inspections", "ix_hotspot_inspections_locality", ("locality", "status"), False),
+            ("hotspot_reviews", "ix_hotspot_reviews_decision_at", ("decision", "reviewed_at"), False),
             ("escalation_history", "ix_escalation_history_trigger_key", ("trigger_key",), True),
             ("escalation_history", "ix_escalation_history_grievance", ("grievance_id", "triggered_at"), False),
+            ("email_otp_challenges", "ix_email_otp_email_purpose_created", ("email", "purpose", "created_at"), False),
+            ("email_otp_challenges", "ix_email_otp_verif_token_hash", ("verification_token_hash",), False),
         ):
-            if not inspector.has_table(table_name):
+            safe_table = _safe_sql_ident(table_name)
+            safe_index = _safe_sql_ident(index_name)
+            safe_cols = [_safe_sql_ident(col) for col in cols]
+            if not inspector.has_table(safe_table):
                 continue
-            refreshed_cols = {col["name"] for col in inspect(conn).get_columns(table_name)}
-            if all(col in refreshed_cols for col in cols):
+            refreshed_cols = {col["name"] for col in inspect(conn).get_columns(safe_table)}
+            if all(col in refreshed_cols for col in safe_cols):
                 kw = "UNIQUE INDEX" if unique else "INDEX"
-                conn.execute(text(f"CREATE {kw} IF NOT EXISTS {index_name} ON {table_name} ({', '.join(cols)})"))
+                conn.execute(text(f"CREATE {kw} IF NOT EXISTS {safe_index} ON {safe_table} ({', '.join(safe_cols)})"))
         if inspector.has_table("grievances"):
             g_cols = {col["name"] for col in inspect(conn).get_columns("grievances")}
             if "created_at" in g_cols and "original_created_at" in g_cols:

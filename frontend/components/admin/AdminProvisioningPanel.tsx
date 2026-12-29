@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { KeyRound, Trash2, UserPlus } from "lucide-react";
 
+import { formatCivicDate } from "@/lib/grievance-store";
 import api, { extractApiError } from "@/lib/api";
 import { useAdminSession } from "@/lib/admin-auth";
 
@@ -216,7 +217,7 @@ export default function AdminProvisioningPanel() {
                   <strong className="text-[#0B2545]">{entry.actor_email || "System"}</strong> assigned{" "}
                   <strong className="text-[#0B2545]">{entry.target_email || "Officer"}</strong> → {entry.authority_name || entry.authority_id}
                 </span>
-                <span className="font-mono text-[11px] text-[#71717A]">{new Date(entry.created_at).toLocaleString()}</span>
+                <span className="font-mono text-[11px] text-[#71717A]">{formatCivicDate(entry.created_at)}</span>
               </div>
             ))}
           </div>

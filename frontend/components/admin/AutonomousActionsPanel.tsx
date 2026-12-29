@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -19,6 +19,7 @@ import {
 import ClickSpark from "@/components/ClickSpark";
 import CountUp from "@/components/CountUp";
 import SpotlightCard from "@/components/SpotlightCard";
+import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
 import {
   fetchActionNotifications,
@@ -104,6 +105,8 @@ export default function AutonomousActionsPanel({
   const [toolFilter, setToolFilter] = useState<string>("ALL");
   const [channelFilter, setChannelFilter] = useState<string>("ALL");
   const [ticketSearch, setTicketSearch] = useState<string>("");
+  const debouncedTicketSearch = useDebounce(ticketSearch, 300);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const [customWebhookUrl, setCustomWebhookUrl] = useState<string>("");
   const [testEventType, setTestEventType] = useState<string>("lokvani.webhook.test");
@@ -113,29 +116,37 @@ export default function AutonomousActionsPanel({
   const [error, setError] = useState<string>("");
 
   const loadAll = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setError("");
     const [sumRes, logRes, notifRes, hookRes] = await Promise.all([
-      fetchActionSummary(),
+      fetchActionSummary({ signal: controller.signal }),
       fetchAgentActionLogs({
-        grievanceId: ticketSearch,
+        grievanceId: debouncedTicketSearch,
         toolName: toolFilter,
-        limit: 60,
+        limit: 25,
+        signal: controller.signal,
       }),
       fetchActionNotifications({
-        grievanceId: ticketSearch,
+        grievanceId: debouncedTicketSearch,
         channel: channelFilter,
-        limit: 50,
+        limit: 25,
+        signal: controller.signal,
       }),
       fetchWebhookDeliveries({
-        grievanceId: ticketSearch,
-        limit: 40,
+        grievanceId: debouncedTicketSearch,
+        limit: 25,
+        signal: controller.signal,
       }),
     ]);
+    if (controller.signal.aborted) return;
     setSummary(sumRes);
     setLogs(logRes);
     setNotifications(notifRes);
     setWebhooks(hookRes);
-  }, [channelFilter, ticketSearch, toolFilter]);
+  }, [channelFilter, debouncedTicketSearch, toolFilter]);
 
   useEffect(() => {
     let active = true;
@@ -143,6 +154,9 @@ export default function AutonomousActionsPanel({
       if (!active) return;
       loadAll()
         .catch((cause) => {
+          if ((cause as { name?: string })?.name === "AbortError" || (cause as { code?: string })?.code === "ERR_CANCELED") {
+            return;
+          }
           if (active) {
             setError(extractApiError(cause, "Could not load autonomous tool execution logs."));
           }
@@ -153,6 +167,7 @@ export default function AutonomousActionsPanel({
     });
     return () => {
       active = false;
+      abortControllerRef.current?.abort();
     };
   }, [loadAll]);
 
@@ -413,6 +428,14 @@ export default function AutonomousActionsPanel({
                 </div>
               );
             })}
+
+            {loading && logs.length === 0 && (
+              <div className="space-y-2.5" aria-label="Loading autonomous logs">
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="h-24 animate-pulse rounded-lg border border-[#E2DED5] bg-[#F7F5F0]" />
+                ))}
+              </div>
+            )}
 
             {!loading && logs.length === 0 && (
               <div className="rounded-md border border-dashed border-[#D1CCC0] p-8 text-center text-sm text-[#4B5563]">

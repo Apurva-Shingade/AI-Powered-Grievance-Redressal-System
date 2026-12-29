@@ -26,6 +26,7 @@ from app.services.field_verification import (
     verification_to_payload,
 )
 from app.services.incident_service import format_ticket_code
+from app.services.task_orchestrator import ParentClosureBlockedError
 
 
 router = APIRouter(tags=["Field Verification & Anti-Spoofing"])
@@ -160,14 +161,17 @@ def human_review_verification(
     """Sole human reviewer gate to approve repair closure (`CLOSED`) or request clearer evidence."""
     verification = _resolve_verification(db, verification_ref)
     _ensure_admin_scope(verification.grievance, admin, db)
-    updated = review_repair_verification(
-        db,
-        verification=verification,
-        human_decision=payload.human_decision,
-        reviewer_note=payload.reviewer_note,
-        reviewer_email=admin.email,
-        reviewer_user_id=admin.id,
-    )
+    try:
+        updated = review_repair_verification(
+            db,
+            verification=verification,
+            human_decision=payload.human_decision,
+            reviewer_note=payload.reviewer_note,
+            reviewer_email=admin.email,
+            reviewer_user_id=admin.id,
+        )
+    except ParentClosureBlockedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     invalidate_analytics_cache()
     ticket_code = format_ticket_code(updated.grievance_id)
     authority_id = (

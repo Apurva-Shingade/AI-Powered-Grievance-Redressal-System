@@ -135,6 +135,11 @@ def dispute_grievance_resolution(
     response_model=schemas.EvaluateSlaEscalationsResponse,
     dependencies=[Depends(rate_limit("escalations-evaluate", max_requests=30, window_seconds=60))],
 )
+@router.post(
+    "/escalations/check-deadlines",
+    response_model=schemas.EvaluateSlaEscalationsResponse,
+    dependencies=[Depends(rate_limit("escalations-evaluate", max_requests=30, window_seconds=60))],
+)
 def evaluate_sla_escalation_ladder(
     payload: Optional[schemas.EvaluateSlaEscalationsRequest] = Body(default=None),
     db: Session = Depends(get_db),

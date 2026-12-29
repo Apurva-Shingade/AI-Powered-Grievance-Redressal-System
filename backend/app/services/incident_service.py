@@ -28,6 +28,7 @@ ACTIVE_STATUSES = {
     "CLARIFICATION_NEEDED",
     "REOPENED_ESCALATED",
     "HUMAN_INTERVENTION_REQUIRED",
+    "NEEDS_SENIOR_INTERVENTION",
 }
 ACTIVE_INCIDENT_STATUSES = {"OPEN", "IN_PROGRESS", "ESCALATED"}
 _GENERIC_LOCALITIES = {"unknown", "current gps location", "nanded"}
@@ -112,8 +113,8 @@ def map_status_for_incident_fanout(raw_status: str) -> tuple[str, str]:
         return "IN_PROGRESS", "Transferred"
     if upper == "REOPENED_ESCALATED":
         return "ESCALATED", "REOPENED_ESCALATED"
-    if upper == "HUMAN_INTERVENTION_REQUIRED":
-        return "ESCALATED", "HUMAN_INTERVENTION_REQUIRED"
+    if upper in {"HUMAN_INTERVENTION_REQUIRED", "NEEDS_SENIOR_INTERVENTION"}:
+        return "ESCALATED", upper
     raise ValueError(f"Unsupported status: {raw_status}")
 
 
@@ -381,11 +382,27 @@ def propagate_incident_status(
     if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"} and not note:
         if any(g.triage and g.triage.tier == "TYPE_1_SENSITIVE" for g in linked_grievances):
             raise ValueError("A human resolution note is required to resolve a sensitive grievance")
-    if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
-        from app.services.task_orchestrator import assert_parent_can_close
+    if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"} and linked_grievances:
+        from app.services.task_orchestrator import ParentClosureBlockedError
 
-        for linked in linked_grievances:
-            assert_parent_can_close(db, linked.id)
+        linked_ids = [g.id for g in linked_grievances]
+        incomplete_rows = (
+            db.query(models.GrievanceTask)
+            .filter(
+                models.GrievanceTask.grievance_id.in_(linked_ids),
+                models.GrievanceTask.is_required.is_(True),
+                models.GrievanceTask.status != "COMPLETED",
+            )
+            .order_by(models.GrievanceTask.task_id.asc())
+            .all()
+        )
+        if incomplete_rows:
+            first_blocker = incomplete_rows[0]
+            ticket_lbl = format_ticket_code(first_blocker.grievance_id)
+            raise ParentClosureBlockedError(
+                f"Cannot close {ticket_lbl}: required child task {first_blocker.task_id} "
+                f"({first_blocker.title}) is still {first_blocker.status}."
+            )
 
     incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
     now = datetime.utcnow()
@@ -401,6 +418,7 @@ def propagate_incident_status(
         if triage:
             if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
                 grievance.human_intervention_required = False
+                grievance.awaiting_reply_since = None
                 triage.resolved_at = triage.resolved_at or now
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"

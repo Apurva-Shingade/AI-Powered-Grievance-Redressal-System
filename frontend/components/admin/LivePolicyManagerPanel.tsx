@@ -17,6 +17,7 @@ import {
   Upload,
 } from "lucide-react";
 
+import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
 import { useAdminSession } from "@/lib/admin-auth";
 import {
@@ -124,6 +125,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(PRESET_V2, null, 2));
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [ruleSearch, setRuleSearch] = useState("");
+  const debouncedRuleSearch = useDebounce(ruleSearch, 300);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
 
@@ -178,7 +180,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   }, [sessionToken, loadAll, previewTaluka]);
 
   const sortedRules = useMemo(() => {
-    const query = ruleSearch.trim().toLowerCase();
+    const query = debouncedRuleSearch.trim().toLowerCase();
     const list = [...(activePolicy?.rules ?? [])];
     list.sort((a, b) => {
       if (b.policyVersion !== a.policyVersion) return b.policyVersion - a.policyVersion;
@@ -195,7 +197,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         r.departmentId.toLowerCase().includes(query) ||
         (r.departmentName || "").toLowerCase().includes(query)
     );
-  }, [activePolicy, ruleSearch]);
+  }, [activePolicy, debouncedRuleSearch]);
 
   const handleActivateSnapshot = async (versionTag: "V1" | "V2" | "V3" | "V4") => {
     if (!isDistrict || applying) return;
@@ -953,7 +955,23 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2DED5]">
-              {sortedRules.slice(0, 30).map((rule) => (
+              {sortedRules.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-xs text-[#4B5563]">
+                    <div className="space-y-2">
+                      <p>No policy rules match &ldquo;{ruleSearch}&rdquo;.</p>
+                      <button
+                        type="button"
+                        onClick={() => setRuleSearch("")}
+                        className="inline-flex h-8 items-center rounded border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-xs font-semibold text-[#0B2545] hover:bg-[#EFECE6] cursor-pointer"
+                      >
+                        Reset Rule Search
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                sortedRules.slice(0, 30).map((rule) => (
                 <tr key={rule.categoryId} className="hover:bg-[#F7F5F0]">
                   <td className="py-2.5 px-3">
                     <span className="font-mono font-bold text-[#1D4ED8] mr-1.5">{rule.categoryId}</span>
@@ -1004,7 +1022,8 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                     </span>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

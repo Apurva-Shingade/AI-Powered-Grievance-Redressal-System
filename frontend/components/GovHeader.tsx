@@ -187,6 +187,8 @@ export default function GovHeader() {
             <img
               src="/images/emblem-india.svg"
               alt="State Emblem of India with Satyamev Jayate"
+              width={56}
+              height={64}
               className="h-14 w-12 sm:h-16 sm:w-14 shrink-0 object-contain"
             />
             <div className="min-w-0 space-y-0.5">

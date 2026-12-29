@@ -2,7 +2,7 @@ from datetime import datetime
 import re
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
@@ -134,19 +134,26 @@ def _incident_payload(
 
 @router.get("", response_model=list[schemas.RootIncidentResponse])
 def list_incidents(
+    response: Response,
     status_filter: Optional[str] = Query(default=None, alias="status"),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=25, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
     authority = get_admin_authority(db, admin)
     query = _incident_query(db)
+    count_query = db.query(models.RootIncident.id)
     if status_filter:
-        query = query.filter(models.RootIncident.status == status_filter.strip().upper())
+        clean_st = status_filter.strip().upper()
+        query = query.filter(models.RootIncident.status == clean_st)
+        count_query = count_query.filter(models.RootIncident.status == clean_st)
 
     if authority.tier_level == "LOCAL_BODY":
         query = query.join(models.Grievance, models.Grievance.id == models.RootIncident.root_grievance_id).join(
+            models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id
+        ).filter(models.GrievanceTriage.assigned_authority_id == authority.id)
+        count_query = count_query.join(models.Grievance, models.Grievance.id == models.RootIncident.root_grievance_id).join(
             models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id
         ).filter(models.GrievanceTriage.assigned_authority_id == authority.id)
     elif authority.tier_level == "TAHSIL":
@@ -161,6 +168,11 @@ def list_incidents(
         query = query.join(models.Grievance, models.Grievance.id == models.RootIncident.root_grievance_id).join(
             models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id
         ).filter(models.GrievanceTriage.assigned_authority_id.in_(allowed_ids))
+        count_query = count_query.join(models.Grievance, models.Grievance.id == models.RootIncident.root_grievance_id).join(
+            models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id
+        ).filter(models.GrievanceTriage.assigned_authority_id.in_(allowed_ids))
+
+    response.headers["X-Total-Count"] = str(count_query.count())
 
     rows = (
         query.order_by(models.RootIncident.updated_at.desc(), models.RootIncident.id.desc())

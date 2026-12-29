@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, History } from "lucide-react";
 
 import api, { extractApiError } from "@/lib/api";
+import { formatCivicDate } from "@/lib/grievance-store";
 
 interface AuditAction {
   id: number;
@@ -95,7 +96,7 @@ export default function OfficerAuditPanel({ grievanceId }: { grievanceId: number
                     </div>
                   )}
                 </div>
-                <time className="shrink-0 font-mono text-[#71717A]">{new Date(action.created_at).toLocaleString()}</time>
+                <time className="shrink-0 font-mono text-[#71717A]">{formatCivicDate(action.created_at)}</time>
               </li>
             );
           })}

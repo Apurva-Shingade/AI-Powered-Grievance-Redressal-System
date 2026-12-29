@@ -15,6 +15,8 @@ import {
   type LegacyColumnDef,
 } from "@tanstack/react-table/legacy";
 import { ArrowUpDown, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { formatCivicDateShort } from "@/lib/grievance-store";
+import { useDebounce } from "@/hooks/use-debounce";
 import {
   Table,
   TableBody,
@@ -51,7 +53,8 @@ export default function GrievanceDataTable({
 }: GrievanceDataTableProps) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
-  const [globalFilter, setGlobalFilter] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const debouncedGlobalFilter = useDebounce(searchInput, 300);
   const [statusFilter, setStatusFilter] = useState("All");
   const [priorityFilter, setPriorityFilter] = useState("All");
 
@@ -186,7 +189,7 @@ export default function GrievanceDataTable({
         ),
         cell: ({ row }) => (
           <span className="font-mono text-xs text-[#525860]">
-            {row.original.created_at ? new Date(row.original.created_at).toLocaleDateString() : "—"}
+            {row.original.created_at ? formatCivicDateShort(row.original.created_at) : "—"}
           </span>
         ),
       },
@@ -217,11 +220,11 @@ export default function GrievanceDataTable({
     state: {
       sorting,
       columnFilters,
-      globalFilter,
+      globalFilter: debouncedGlobalFilter,
     },
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
-    onGlobalFilterChange: setGlobalFilter,
+    onGlobalFilterChange: setSearchInput,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getSortedRowModel: getSortedRowModel(),
@@ -229,12 +232,12 @@ export default function GrievanceDataTable({
     initialState: {
       pagination: {
         pageIndex: 0,
-        pageSize: 8,
+        pageSize: 20,
       },
     },
   });
 
-  const hasFilters = globalFilter || statusFilter !== "All" || priorityFilter !== "All";
+  const hasFilters = searchInput || statusFilter !== "All" || priorityFilter !== "All";
 
   return (
     <div className="space-y-4">
@@ -244,8 +247,8 @@ export default function GrievanceDataTable({
             <Search className="absolute left-2.5 top-2.5 size-4 text-[#525860]" />
             <input
               placeholder="Search ID, description, area, category..."
-              value={globalFilter}
-              onChange={(e) => setGlobalFilter(e.target.value)}
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
               className="w-full h-9 pl-8 pr-3 rounded-[4px] border border-[#CBC7BC] bg-[#FAF9F6] text-xs text-[#14171A] focus:border-[#154D3E] focus:bg-white focus:outline-none"
             />
           </div>
@@ -278,7 +281,7 @@ export default function GrievanceDataTable({
             <button
               type="button"
               onClick={() => {
-                setGlobalFilter("");
+                setSearchInput("");
                 setStatusFilter("All");
                 setPriorityFilter("All");
               }}
@@ -294,7 +297,7 @@ export default function GrievanceDataTable({
         </span>
       </div>
 
-      <div className="rounded-[4px] border border-[#DCD9D0] bg-white overflow-hidden">
+      <div className="rounded-[4px] border border-[#DCD9D0] bg-white overflow-x-auto">
         <Table>
           <TableHeader className="bg-[#FAF9F6]">
             {table.getHeaderGroups().map((headerGroup) => (
@@ -322,8 +325,23 @@ export default function GrievanceDataTable({
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center text-xs text-[#525860]">
-                  No matching grievances found.
+                <TableCell colSpan={columns.length} className="h-28 text-center text-xs text-[#525860]">
+                  <div className="space-y-2">
+                    <p>No matching grievances found.</p>
+                    {hasFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchInput("");
+                          setStatusFilter("All");
+                          setPriorityFilter("All");
+                        }}
+                        className="inline-flex h-7 items-center rounded border border-[#CBC7BC] bg-[#FAF9F6] px-2.5 text-xs font-semibold text-[#14171A] hover:bg-[#ECEAE3] cursor-pointer"
+                      >
+                        Clear Filters
+                      </button>
+                    )}
+                  </div>
                 </TableCell>
               </TableRow>
             )}

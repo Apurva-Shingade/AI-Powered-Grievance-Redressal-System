@@ -51,6 +51,8 @@ export function isJwtExpired(token: string | null | undefined): boolean {
   return expMs <= Date.now() + 5_000;
 }
 
+export const SESSION_COOKIE_MARKER = "httponly-cookie";
+
 export function clearStoredAuthSessions(): void {
   if (typeof window === "undefined") return;
   [
@@ -58,6 +60,8 @@ export function clearStoredAuthSessions(): void {
     "role",
     "name",
     "email",
+    "lokvani_session_active",
+    "lokvani_session_exp",
     "lokvani_user_name",
     "lokvani_user_email",
     "lokvani_admin_authority_id",
@@ -66,7 +70,18 @@ export function clearStoredAuthSessions(): void {
     "lokvani_admin_body_name",
     "lokvani_admin_role_title",
     "lokvani_admin_username",
+    "lokvani_grievances_cache_v3",
   ].forEach((key) => localStorage.removeItem(key));
+  window.dispatchEvent(new Event("lokvani_sim_updated"));
+}
+
+export async function logoutSessionApi(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    await api.post("/auth/logout", {}, { timeout: 10_000 });
+  } catch {
+    // Best-effort cookie invalidation; client metadata is cleared unconditionally.
+  }
 }
 
 export const API_BASE_URL = (
@@ -78,17 +93,21 @@ export const API_BASE_URL = (
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 60_000,
+  withCredentials: true,
 });
 
 api.interceptors.request.use((config) => {
   if (typeof window !== "undefined") {
-    const token = localStorage.getItem("token");
-    if (token) {
-      if (isJwtExpired(token)) {
+    config.headers["X-Requested-With"] = "XMLHttpRequest";
+    if (localStorage.getItem("token")) {
+      localStorage.removeItem("token");
+    }
+    const rawExp = localStorage.getItem("lokvani_session_exp");
+    if (rawExp) {
+      const expMs = Number(rawExp);
+      if (Number.isFinite(expMs) && expMs <= Date.now() + 5_000) {
         clearStoredAuthSessions();
         window.dispatchEvent(new Event("lokvani:unauthorized"));
-      } else {
-        config.headers.Authorization = `Bearer ${token}`;
       }
     }
   }
@@ -243,6 +262,79 @@ export function extractApiError(error: unknown, fallback: string): string {
   }
 
   return fallback;
+}
+
+export type EmailOtpPurpose = "SIGNUP" | "PASSWORD_CHANGE";
+
+export interface EmailOtpRequestResult {
+  sent: boolean;
+  purpose: EmailOtpPurpose;
+  email_masked: string;
+  expires_in_seconds: number;
+  delivery_mode: "SMTP_EMAIL" | "SIMULATED_LOCAL";
+  message: string;
+  demo_otp_preview?: string | null;
+}
+
+export interface EmailOtpVerifyResult {
+  verified: boolean;
+  purpose: EmailOtpPurpose;
+  verification_token: string;
+  expires_at: string;
+  message: string;
+}
+
+export async function requestEmailOtpApi(
+  email: string,
+  purpose: EmailOtpPurpose,
+  turnstileToken?: string | null,
+): Promise<EmailOtpRequestResult> {
+  const res = await api.post<EmailOtpRequestResult>(
+    "/auth/otp/request",
+    {
+      email: email.trim().toLowerCase(),
+      purpose,
+      ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+    },
+    { timeout: 45_000 },
+  );
+  return res.data;
+}
+
+export async function verifyEmailOtpApi(
+  email: string,
+  purpose: EmailOtpPurpose,
+  otpCode: string,
+): Promise<EmailOtpVerifyResult> {
+  const res = await api.post<EmailOtpVerifyResult>(
+    "/auth/otp/verify",
+    {
+      email: email.trim().toLowerCase(),
+      purpose,
+      otp_code: otpCode.trim(),
+    },
+    { timeout: 45_000 },
+  );
+  return res.data;
+}
+
+export async function changePasswordApi(payload: {
+  currentPassword: string;
+  newPassword: string;
+  otpCode?: string;
+  otpVerificationToken?: string;
+}): Promise<{ updated: boolean; message: string }> {
+  const res = await api.post<{ updated: boolean; message: string }>(
+    "/auth/password/change",
+    {
+      current_password: payload.currentPassword,
+      new_password: payload.newPassword,
+      otp_code: payload.otpCode?.trim() || undefined,
+      otp_verification_token: payload.otpVerificationToken || undefined,
+    },
+    { timeout: 45_000 },
+  );
+  return res.data;
 }
 
 export default api;

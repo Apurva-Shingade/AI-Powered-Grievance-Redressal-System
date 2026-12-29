@@ -14,9 +14,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
   UserCheck,
-  Wrench,
   X,
 } from "lucide-react";
 
@@ -151,27 +149,6 @@ export default function LinkedTasksPanel({
       active = false;
     };
   }, [grievanceId]);
-
-  const handleDecompose = async (preset: "auto" | "burst_pipe_demo") => {
-    if (busyKey) return;
-    setBusyKey(`decompose:${preset}`);
-    setError("");
-    setBannerNotice("");
-    try {
-      const next = await decomposeGrievanceTasks(grievanceId, { preset });
-      setBundle(next);
-      onTasksChanged?.(next);
-      setBannerNotice(
-        `Created ${next.summary.totalTasks} linked task(s): ${next.summary.readyTasks} READY, ${next.summary.blockedTasks} BLOCKED.`
-      );
-    } catch (cause) {
-      setError(
-        extractApiError(cause, "Could not decompose grievance into linked tasks.")
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
 
   const handleAddCustomTask = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -535,32 +512,13 @@ export default function LinkedTasksPanel({
             <span>Loading linked tasks…</span>
           </div>
         ) : tasks.length === 0 ? (
-          <div className="rounded-md border border-dashed border-[#D4D4D8] bg-[#FAFAFA] p-5 text-center space-y-3">
-            <p className="text-xs sm:text-sm text-[#52525B]">
-              No linked department child tasks yet. Decompose this grievance to coordinate parallel and dependent department workflows.
+          <div className="rounded-md border border-dashed border-[#D4D4D8] bg-[#FAFAFA] p-4 text-center space-y-1.5">
+            <p className="text-xs sm:text-sm font-semibold text-[#18181B]">
+              Single-department complaint — no multi-department split required during AI intake.
             </p>
-            {mode === "admin" && (
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleDecompose("burst_pipe_demo")}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#18181B] px-3.5 text-xs font-bold text-white hover:bg-[#27272A] disabled:opacity-50 cursor-pointer"
-                >
-                  <Wrench size={13} />
-                  <span>Load Burst Pipe + Road + Streetlight Demo</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(busyKey)}
-                  onClick={() => void handleDecompose("auto")}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 text-xs font-bold text-[#1D4ED8] hover:bg-[#DBEAFE] disabled:opacity-50 cursor-pointer"
-                >
-                  <Sparkles size={13} />
-                  <span>Auto-Decompose from Grievance</span>
-                </button>
-              </div>
-            )}
+            <p className="text-xs text-[#52525B]">
+              When a citizen submits a complaint spanning multiple departments, Gemini 2.5 Flash &amp; LangGraph automatically create linked READY/BLOCKED department tasks on submission.
+            </p>
           </div>
         ) : (
           <div className="space-y-3">
