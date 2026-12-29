@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   ArrowDown,
@@ -17,6 +18,7 @@ import {
   ClipboardCheck,
   Crown,
   Edit3,
+  FileCode2,
   FileSpreadsheet,
   GitMerge,
   Layers,
@@ -39,6 +41,8 @@ import {
 import OfficerKpiGrid from "@/components/admin/OfficerKpiGrid";
 import AdminProvisioningPanel from "@/components/admin/AdminProvisioningPanel";
 import OfficerAuditPanel from "@/components/admin/OfficerAuditPanel";
+import FieldVerificationPanel from "@/components/admin/FieldVerificationPanel";
+import LivePolicyManagerPanel from "@/components/admin/LivePolicyManagerPanel";
 import PolicyReadinessPanel from "@/components/admin/PolicyReadinessPanel";
 import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
 import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
@@ -65,7 +69,7 @@ import {
 const AdminGrievanceMap = dynamic(() => import("@/components/AdminGrievanceMap"), {
   ssr: false,
   loading: () => (
-    <div className="h-[320px] flex items-center justify-center rounded-md border border-[#E4E4E7] bg-[#FAFAFA] font-mono text-xs text-[#52525B]">
+    <div className="h-[320px] flex items-center justify-center rounded-md border border-[#E2DED5] bg-[#F7F5F0] font-mono text-xs text-[#4B5563]">
       Loading GIS map…
     </div>
   ),
@@ -74,7 +78,7 @@ const AdminGrievanceMap = dynamic(() => import("@/components/AdminGrievanceMap")
 const AdminAnalyticsPanel = dynamic(() => import("@/components/AdminAnalyticsPanel"), {
   ssr: false,
   loading: () => (
-    <div className="h-[320px] flex items-center justify-center rounded-lg border border-[#E4E4E7] bg-white font-mono text-xs text-[#52525B]">
+    <div className="h-[320px] flex items-center justify-center rounded-lg border border-[#E2DED5] bg-white font-mono text-xs text-[#4B5563]">
       Loading forecast analytics…
     </div>
   ),
@@ -90,7 +94,7 @@ import {
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
-export type CommandTabKey = "queue" | "escalations" | "actions" | "judge-csv" | "hierarchy" | "map" | "analytics";
+export type CommandTabKey = "queue" | "escalations" | "actions" | "judge-csv" | "live-policy" | "hierarchy" | "map" | "analytics";
 
 interface AdminCommandWorkspaceProps {
   initialTab?: CommandTabKey;
@@ -116,11 +120,47 @@ const QUEUE_PAGE_SIZE = 15;
 export default function AdminCommandWorkspace({
   initialTab = "queue",
 }: AdminCommandWorkspaceProps) {
+  const pathname = usePathname();
+  const router = useRouter();
   const session = useAdminSession();
   const grievances = useGrievancesStore();
   const authorities = useAuthoritiesStore();
 
-  const [activeTab, setActiveTab] = useState<CommandTabKey>(initialTab);
+  const [tabOverride, setTabOverride] = useState<{ path: string; tab: CommandTabKey } | null>(
+    null
+  );
+  const activeTab =
+    tabOverride && tabOverride.path === pathname ? tabOverride.tab : initialTab;
+
+  useEffect(() => {
+    const onAdminNavTab = (event: Event) => {
+      const custom = event as CustomEvent<{ tab?: CommandTabKey }>;
+      if (custom.detail?.tab) {
+        setTabOverride({ path: pathname, tab: custom.detail.tab });
+      }
+    };
+    window.addEventListener("lokvani:admin-nav-tab", onAdminNavTab);
+    return () => window.removeEventListener("lokvani:admin-nav-tab", onAdminNavTab);
+  }, [pathname]);
+
+  const handleSelectWorkspaceTab = useCallback(
+    (tab: CommandTabKey) => {
+      const routeMap: Partial<Record<CommandTabKey, string>> = {
+        queue: "/admin",
+        "live-policy": "/admin/policy-lab",
+        map: "/admin/map",
+        analytics: "/admin/analytics",
+      };
+      const targetRoute = routeMap[tab];
+      if (targetRoute && pathname !== targetRoute) {
+        setTabOverride(null);
+        router.push(targetRoute);
+      } else {
+        setTabOverride({ path: pathname, tab });
+      }
+    },
+    [pathname, router]
+  );
   const [tierFilter, setTierFilter] = useState<"ALL" | GrievanceTier>("ALL");
   const [tahsilScope, setTahsilScope] = useState<"OWN_QUEUE" | "LOCAL_BODIES">("OWN_QUEUE");
   const [searchQuery, setSearchQuery] = useState("");
@@ -220,13 +260,18 @@ export default function AdminCommandWorkspace({
     const type2 = scopedGrievances.filter((g) => g.tier === "TYPE_2_AUTOMATED");
     const type3 = scopedGrievances.filter((g) => g.tier === "TYPE_3_INVALID");
     const activeEscalated = scopedGrievances.filter(
-      (g) => g.tier === "TYPE_1_SENSITIVE" && g.status !== "Resolved" && g.status !== "RESOLVED"
+      (g) =>
+        g.tier === "TYPE_1_SENSITIVE" &&
+        g.status !== "Resolved" &&
+        g.status !== "RESOLVED" &&
+        g.status !== "CLOSED"
     ).length;
     const actionable = type1.length + type2.length;
     const resolvedOrHandled = scopedGrievances.filter(
       (g) =>
         g.status === "Resolved" ||
         g.status === "RESOLVED" ||
+        g.status === "CLOSED" ||
         g.status === "Transferred" ||
         g.status === "ASSIGNED" ||
         g.status === "AI Auto-Dispatched" ||
@@ -542,6 +587,7 @@ export default function AdminCommandWorkspace({
         g.status === "Pending" ||
         g.status === "OPEN" ||
         g.status === "HUMAN_REVIEW" ||
+        g.status === "HUMAN_VERIFICATION_REQUIRED" ||
         g.status === "CLARIFICATION_NEEDED" ||
         g.status === "Escalated to Rank #1"
     ).length;
@@ -554,7 +600,7 @@ export default function AdminCommandWorkspace({
         g.status === "In Progress"
     ).length;
     const resolved = scopedGrievances.filter(
-      (g) => g.status === "Resolved" || g.status === "RESOLVED"
+      (g) => g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED"
     ).length;
     return { pending, inProgress, resolved, total: scopedGrievances.length };
   }, [scopedGrievances]);
@@ -571,6 +617,7 @@ export default function AdminCommandWorkspace({
     tierLevel === "LOCAL_BODY"
       ? ([
           { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
+          { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -582,6 +629,7 @@ export default function AdminCommandWorkspace({
             label: tierLevel === "DISTRICT" ? "Live Escalations & Transfer" : "Tahsil Dispatch Queue",
             icon: Layers,
           },
+          { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -598,7 +646,7 @@ export default function AdminCommandWorkspace({
         </div>
       )}
       {/* Role-Scoped Admin Command Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E4E4E7] pb-5">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E2DED5] pb-5">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
@@ -611,10 +659,10 @@ export default function AdminCommandWorkspace({
               </span>
             )}
           </div>
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#18181B]">
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#0B2545]">
             {session?.bodyName ?? "District Collectorate Apex"}
           </h1>
-          <p className="text-sm sm:text-base text-[#52525B]">
+          <p className="text-sm sm:text-base text-[#4B5563]">
             {tierLevel === "DISTRICT"
               ? "Review all human-intervention grievances across town, verify exact Leaflet GPS origin & dates, and route tickets to Tahsil or directly to Local Bodies."
               : tierLevel === "TAHSIL"
@@ -627,7 +675,7 @@ export default function AdminCommandWorkspace({
           type="button"
           onClick={handleResetDemo}
           disabled={refreshing}
-          className="self-start lg:self-end inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] cursor-pointer shrink-0"
+          className="self-start lg:self-end inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-semibold text-[#0B2545] cursor-pointer shrink-0"
         >
           <RotateCcw size={14} />
           {refreshing ? "Refreshing…" : "Refresh Live Data"}
@@ -647,7 +695,7 @@ export default function AdminCommandWorkspace({
         <ElectricBorder
           theme="light"
           color="#DC2626"
-          glowColor="#18181B"
+          glowColor="#0B2545"
           borderRadius={8}
           thickness={1.5}
           intensity={0.4}
@@ -667,7 +715,7 @@ export default function AdminCommandWorkspace({
                     {metrics.activeEscalated} Active
                   </span>
                 </div>
-                <p className="text-sm sm:text-[15px] text-[#52525B] mt-1">
+                <p className="text-sm sm:text-[15px] text-[#4B5563] mt-1">
                   {tierLevel === "DISTRICT"
                     ? "High-sensitivity problems require District Collectorate inspection and transfer to Tahsil or a specialized Local Body."
                     : "Escalated ward problems at Tahsil tier await dispatch to Civil Hospital, Fire Brigade, Water Board, Sanitation, PWD, or MSEDCL."}
@@ -678,10 +726,10 @@ export default function AdminCommandWorkspace({
             <button
               type="button"
               onClick={() => {
-                setActiveTab("queue");
+                handleSelectWorkspaceTab("queue");
                 setTierFilter("TYPE_1_SENSITIVE");
               }}
-              className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
+              className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
             >
               <ShieldAlert size={15} />
               Inspect Critical Queue
@@ -692,7 +740,7 @@ export default function AdminCommandWorkspace({
 
       {/* Workspace Tab Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F4F4F5] border border-[#E4E4E7] p-1.5 w-fit">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#EFECE6] border border-[#E2DED5] p-1.5 w-fit">
           {tabOptions.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
@@ -700,11 +748,11 @@ export default function AdminCommandWorkspace({
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => handleSelectWorkspaceTab(tab.key)}
                 className={`inline-flex items-center gap-2 px-4 py-2 rounded-md text-sm font-bold transition-colors cursor-pointer ${
                   active
-                    ? "bg-[#18181B] text-white"
-                    : "text-[#52525B] hover:text-[#18181B] hover:bg-white"
+                    ? "bg-[#0B2545] text-white"
+                    : "text-[#4B5563] hover:text-[#0B2545] hover:bg-white"
                 }`}
               >
                 <Icon size={15} />
@@ -715,14 +763,14 @@ export default function AdminCommandWorkspace({
         </div>
 
         {tierLevel === "TAHSIL" && (
-          <div className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white p-1">
+          <div className="flex items-center gap-1 rounded-lg border border-[#E2DED5] bg-white p-1">
             <button
               type="button"
               onClick={() => setTahsilScope("OWN_QUEUE")}
               className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
                 tahsilScope === "OWN_QUEUE"
                   ? "bg-[#1D4ED8] text-white"
-                  : "text-[#52525B] hover:bg-[#F4F4F5]"
+                  : "text-[#4B5563] hover:bg-[#EFECE6]"
               }`}
             >
               Assigned to Tahsil ({grievances.filter((g) => g.assignedAuthorityId === session?.authorityId).length})
@@ -733,7 +781,7 @@ export default function AdminCommandWorkspace({
               className={`px-3 py-1.5 rounded-md text-xs font-bold cursor-pointer ${
                 tahsilScope === "LOCAL_BODIES"
                   ? "bg-[#1D4ED8] text-white"
-                  : "text-[#52525B] hover:bg-[#F4F4F5]"
+                  : "text-[#4B5563] hover:bg-[#EFECE6]"
               }`}
             >
               Monitor Town Local Bodies
@@ -744,8 +792,8 @@ export default function AdminCommandWorkspace({
 
       {activeTab === "queue" && (
         <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E4E4E7] p-4 shadow-xs">
-            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E2DED5] p-4 shadow-xs">
+            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
               {(
                 [
                   { key: "ALL", label: `All (${scopedGrievances.length})` },
@@ -765,8 +813,8 @@ export default function AdminCommandWorkspace({
                   }}
                   className={`px-3 py-2 rounded-sm text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer ${
                     tierFilter === chip.key
-                      ? "bg-[#18181B] text-white"
-                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                      ? "bg-[#0B2545] text-white"
+                      : "text-[#4B5563] hover:bg-white hover:text-[#0B2545]"
                   }`}
                 >
                   {chip.label}
@@ -775,7 +823,7 @@ export default function AdminCommandWorkspace({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-between lg:justify-end">
-              <div className="inline-flex items-center gap-1 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
+              <div className="inline-flex items-center gap-1 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -785,7 +833,7 @@ export default function AdminCommandWorkspace({
                   className={`px-2.5 py-1.5 rounded-sm text-xs font-semibold cursor-pointer ${
                     groupByIncident
                       ? "bg-[#1D4ED8] text-white"
-                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                      : "text-[#4B5563] hover:bg-white hover:text-[#0B2545]"
                   }`}
                 >
                   Grouped Incidents
@@ -799,7 +847,7 @@ export default function AdminCommandWorkspace({
                   className={`px-2.5 py-1.5 rounded-sm text-xs font-semibold cursor-pointer ${
                     !groupByIncident
                       ? "bg-[#1D4ED8] text-white"
-                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                      : "text-[#4B5563] hover:bg-white hover:text-[#0B2545]"
                   }`}
                 >
                   All Tickets ({filteredGrievances.length})
@@ -807,7 +855,7 @@ export default function AdminCommandWorkspace({
               </div>
 
               <div className="relative w-full sm:w-72">
-                <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#52525B]" />
+                <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#4B5563]" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -816,7 +864,7 @@ export default function AdminCommandWorkspace({
                     setQueuePage(0);
                   }}
                   placeholder="Search INC/GRV ID, ward, PIN..."
-                  className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                  className="w-full h-10 pl-10 pr-3.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545] placeholder:text-[#71717A] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -832,18 +880,18 @@ export default function AdminCommandWorkspace({
               return (
                 <div
                   key={entry.key}
-                  className="rounded-lg bg-white border border-[#E4E4E7] p-5 hover:border-[#D4D4D8] transition-colors shadow-xs space-y-3"
+                  className="rounded-lg bg-white border border-[#E2DED5] p-5 hover:border-[#D1CCC0] transition-colors shadow-xs space-y-3"
                 >
                   <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         {entry.rootIncidentId && (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-md border border-[#E4E4E7] bg-[#F4F4F5] text-[#18181B]">
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-md border border-[#E2DED5] bg-[#EFECE6] text-[#0B2545]">
                             <GitMerge size={12} className="text-[#1D4ED8]" />
                             {entry.rootIncidentId}
                           </span>
                         )}
-                        <span className="font-mono text-sm font-extrabold text-[#18181B]">
+                        <span className="font-mono text-sm font-extrabold text-[#0B2545]">
                           {g.id}
                         </span>
                         <span
@@ -855,7 +903,7 @@ export default function AdminCommandWorkspace({
                         </span>
                         <span className="text-sm font-semibold text-[#1D4ED8]">{g.category}</span>
                         {g.assignedRank > 0 && (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold px-2.5 py-0.5 rounded-md bg-[#F4F4F5] text-[#18181B] border border-[#E4E4E7]">
+                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold px-2.5 py-0.5 rounded-md bg-[#EFECE6] text-[#0B2545] border border-[#E2DED5]">
                             {g.assignedRank === 1 && <Crown size={12} className="text-[#B91C1C]" />}
                             Rank #{g.assignedRank} · {g.assignedAuthorityName}
                           </span>
@@ -865,7 +913,7 @@ export default function AdminCommandWorkspace({
                             className={`inline-flex items-center gap-1 font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
                               g.status === "Resolved"
                                 ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
-                                : "bg-[#FAFAFA] text-[#52525B] border-[#E4E4E7]"
+                                : "bg-[#F7F5F0] text-[#4B5563] border-[#E2DED5]"
                             }`}
                           >
                             <ClipboardCheck size={12} />
@@ -900,9 +948,9 @@ export default function AdminCommandWorkspace({
                         )}
                       </div>
 
-                      <h3 className="text-base sm:text-lg font-bold text-[#18181B]">{g.title}</h3>
+                      <h3 className="text-base sm:text-lg font-bold text-[#0B2545]">{g.title}</h3>
 
-                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-[#52525B]">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-[#4B5563]">
                         <span className="inline-flex items-center gap-1.5">
                           <MapPin size={14} className="text-[#1D4ED8]" />
                           {g.ward} · PIN {g.pinCode}
@@ -989,7 +1037,7 @@ export default function AdminCommandWorkspace({
                           className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
                             g.status === "Resolved"
                               ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
-                              : "border-[#D4D4D8] bg-white text-[#18181B] hover:border-[#047857] hover:text-[#047857]"
+                              : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#047857] hover:text-[#047857]"
                           }`}
                         >
                           <CheckCircle2 size={15} />
@@ -1004,7 +1052,7 @@ export default function AdminCommandWorkspace({
                           onChange={(e) =>
                             handleStatusChange(g.id, e.target.value as GrievanceStatus)
                           }
-                          className="h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-xs sm:text-sm font-semibold text-[#18181B] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+                          className="h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-xs sm:text-sm font-semibold text-[#0B2545] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
                         >
                           {ALL_STATUSES.map((st) => (
                             <option key={st} value={st}>
@@ -1020,7 +1068,7 @@ export default function AdminCommandWorkspace({
                           setInspectedId(g.id);
                           setResolutionNoteDraft(g.resolutionNote ?? "");
                         }}
-                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
                       >
                         <Navigation size={14} />
                         <span>
@@ -1059,13 +1107,13 @@ export default function AdminCommandWorkspace({
                         {entry.members.map((member) => (
                           <div
                             key={member.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E4E4E7] bg-white px-3 py-2 text-xs"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2DED5] bg-white px-3 py-2 text-xs"
                           >
                             <div className="flex flex-wrap items-center gap-2 min-w-0">
-                              <span className="font-mono font-bold text-[#18181B]">
+                              <span className="font-mono font-bold text-[#0B2545]">
                                 {member.id}
                               </span>
-                              <span className="font-mono text-[11px] text-[#52525B]">
+                              <span className="font-mono text-[11px] text-[#4B5563]">
                                 {member.numericId === member.incidentRootGrievanceId
                                   ? "Root Report"
                                   : typeof member.matchMetadata?.semanticScore === "number"
@@ -1081,7 +1129,7 @@ export default function AdminCommandWorkspace({
                                     : "Ward match"}
                                 </span>
                               )}
-                              <span className="text-[#52525B] truncate max-w-sm">
+                              <span className="text-[#4B5563] truncate max-w-sm">
                                 {member.description}
                               </span>
                             </div>
@@ -1102,24 +1150,24 @@ export default function AdminCommandWorkspace({
                   )}
 
                   {/* Full Dates & Status Strip */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#F4F4F5] text-xs">
-                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-[#EFECE6] text-xs">
+                    <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] px-3 py-1.5">
                       <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                         Filed Date
                       </span>
-                      <span className="font-semibold text-[#18181B]">
+                      <span className="font-semibold text-[#0B2545]">
                         {formatCivicDate(g.createdAt)}
                       </span>
                     </div>
-                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                    <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] px-3 py-1.5">
                       <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                         Transferred Date
                       </span>
-                      <span className="font-semibold text-[#18181B]">
+                      <span className="font-semibold text-[#0B2545]">
                         {g.transferredAt ? formatCivicDate(g.transferredAt) : "Direct Assignment"}
                       </span>
                     </div>
-                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                    <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] px-3 py-1.5">
                       <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                         SLA Due Date
                       </span>
@@ -1127,13 +1175,13 @@ export default function AdminCommandWorkspace({
                         {g.slaDueAt ? formatCivicDate(g.slaDueAt) : g.slaEta}
                       </span>
                     </div>
-                    <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] px-3 py-1.5">
+                    <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] px-3 py-1.5">
                       <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                         Resolved Date
                       </span>
                       <span
                         className={`font-semibold ${
-                          g.resolvedAt ? "text-[#047857]" : "text-[#52525B]"
+                          g.resolvedAt ? "text-[#047857]" : "text-[#4B5563]"
                         }`}
                       >
                         {g.resolvedAt ? formatCivicDate(g.resolvedAt) : "Not Solved Yet"}
@@ -1145,12 +1193,12 @@ export default function AdminCommandWorkspace({
             })}
 
             {queueEntries.length === 0 && (
-              <div className="rounded-lg border border-[#E4E4E7] bg-white p-10 text-center text-base text-[#52525B]">
+              <div className="rounded-lg border border-[#E2DED5] bg-white p-10 text-center text-base text-[#4B5563]">
                 No grievances assigned to this view right now.
               </div>
             )}
             {queueEntries.length > QUEUE_PAGE_SIZE && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4E4E7] bg-white px-4 py-3 text-xs font-mono text-[#52525B]">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2DED5] bg-white px-4 py-3 text-xs font-mono text-[#4B5563]">
                 <span>
                   Showing {safeQueuePage * QUEUE_PAGE_SIZE + 1}–
                   {Math.min((safeQueuePage + 1) * QUEUE_PAGE_SIZE, queueEntries.length)} of{" "}
@@ -1162,7 +1210,7 @@ export default function AdminCommandWorkspace({
                     type="button"
                     disabled={safeQueuePage === 0}
                     onClick={() => setQueuePage((p) => Math.max(0, p - 1))}
-                    className="h-8 px-3 rounded-md border border-[#D4D4D8] bg-white text-[#18181B] font-semibold disabled:opacity-40 cursor-pointer"
+                    className="h-8 px-3 rounded-md border border-[#D1CCC0] bg-white text-[#0B2545] font-semibold disabled:opacity-40 cursor-pointer"
                   >
                     Prev
                   </button>
@@ -1170,7 +1218,7 @@ export default function AdminCommandWorkspace({
                     type="button"
                     disabled={safeQueuePage >= queuePageCount - 1}
                     onClick={() => setQueuePage((p) => Math.min(queuePageCount - 1, p + 1))}
-                    className="h-8 px-3 rounded-md border border-[#D4D4D8] bg-white text-[#18181B] font-semibold disabled:opacity-40 cursor-pointer"
+                    className="h-8 px-3 rounded-md border border-[#D1CCC0] bg-white text-[#0B2545] font-semibold disabled:opacity-40 cursor-pointer"
                   >
                     Next
                   </button>
@@ -1217,6 +1265,14 @@ export default function AdminCommandWorkspace({
         />
       )}
 
+      {activeTab === "live-policy" && (
+        <LivePolicyManagerPanel
+          onPolicyApplied={() => {
+            void refreshBackend();
+          }}
+        />
+      )}
+
       {activeTab === "hierarchy" && tierLevel !== "LOCAL_BODY" && (
         <div className="space-y-6">
           <PolicyReadinessPanel authorities={authorities} />
@@ -1225,14 +1281,14 @@ export default function AdminCommandWorkspace({
             theme="light"
             spotlightColor="#1D4ED8"
             intensity={0.05}
-            className="!rounded-lg !p-6 border border-[#E4E4E7] !bg-white !shadow-xs"
+            className="!rounded-lg !p-6 border border-[#E2DED5] !bg-white !shadow-xs"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h2 className="text-xl font-extrabold text-[#18181B]">
+                <h2 className="text-xl font-extrabold text-[#0B2545]">
                   3-Tier Administrative Hierarchy & Body Readiness
                 </h2>
-                <p className="text-sm sm:text-base text-[#52525B] mt-1">
+                <p className="text-sm sm:text-base text-[#4B5563] mt-1">
                   Level 1 (District Apex) routes to Level 2 (Tahsil) or directly to the 6 Level 3 Local Government Bodies (Hospital Management, Fire Brigade, Water Supply, Sanitation, PWD Roads, and MSEDCL Electrical).
                 </p>
               </div>
@@ -1243,7 +1299,7 @@ export default function AdminCommandWorkspace({
                     setNewAuth((prev) => ({ ...prev, rank: authorities.length + 1 }));
                     setShowAddAuthority((v) => !v);
                   }}
-                  className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
+                  className="shrink-0 inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
                 >
                   <Plus size={16} />
                   <span>{showAddAuthority ? "Close Form" : "Add Local Body"}</span>
@@ -1254,10 +1310,10 @@ export default function AdminCommandWorkspace({
             {showAddAuthority && tierLevel === "DISTRICT" && (
               <form
                 onSubmit={handleAddAuthority}
-                className="mt-6 pt-6 border-t border-[#E4E4E7] grid grid-cols-1 md:grid-cols-3 gap-4"
+                className="mt-6 pt-6 border-t border-[#E2DED5] grid grid-cols-1 md:grid-cols-3 gap-4"
               >
                 <div>
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                     Body Name *
                   </label>
                   <input
@@ -1266,11 +1322,11 @@ export default function AdminCommandWorkspace({
                     placeholder="e.g. Municipal Parks & Arboriculture"
                     value={newAuth.name}
                     onChange={(e) => setNewAuth({ ...newAuth, name: e.target.value })}
-                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
+                    className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                     Department Scope *
                   </label>
                   <input
@@ -1279,11 +1335,11 @@ export default function AdminCommandWorkspace({
                     placeholder="e.g. Urban Canopy & Public Gardens"
                     value={newAuth.department}
                     onChange={(e) => setNewAuth({ ...newAuth, department: e.target.value })}
-                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
+                    className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                     Jurisdiction
                   </label>
                   <input
@@ -1291,11 +1347,11 @@ export default function AdminCommandWorkspace({
                     placeholder="e.g. All 24 Municipal Wards"
                     value={newAuth.jurisdiction}
                     onChange={(e) => setNewAuth({ ...newAuth, jurisdiction: e.target.value })}
-                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
+                    className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                     Head Officer Title
                   </label>
                   <input
@@ -1303,11 +1359,11 @@ export default function AdminCommandWorkspace({
                     placeholder="e.g. Garden Superintendent"
                     value={newAuth.headTitle}
                     onChange={(e) => setNewAuth({ ...newAuth, headTitle: e.target.value })}
-                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
+                    className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                  <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                     Official Email
                   </label>
                   <input
@@ -1315,12 +1371,12 @@ export default function AdminCommandWorkspace({
                     placeholder="parks.body@nanded.gov.in"
                     value={newAuth.contactEmail}
                     onChange={(e) => setNewAuth({ ...newAuth, contactEmail: e.target.value })}
-                    className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B]"
+                    className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545]"
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                       Rank (≥ 3)
                     </label>
                     <input
@@ -1329,11 +1385,11 @@ export default function AdminCommandWorkspace({
                       max={authorities.length + 1}
                       value={newAuth.rank}
                       onChange={(e) => setNewAuth({ ...newAuth, rank: Number(e.target.value) })}
-                      className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] font-mono text-sm text-[#18181B]"
+                      className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] font-mono text-sm text-[#0B2545]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#52525B] mb-1.5">
+                    <label className="block text-xs font-mono font-bold uppercase tracking-wider text-[#4B5563] mb-1.5">
                       SLA Hours
                     </label>
                     <input
@@ -1341,14 +1397,14 @@ export default function AdminCommandWorkspace({
                       min={1}
                       value={newAuth.slaHours}
                       onChange={(e) => setNewAuth({ ...newAuth, slaHours: Number(e.target.value) })}
-                      className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] font-mono text-sm text-[#18181B]"
+                      className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] font-mono text-sm text-[#0B2545]"
                     />
                   </div>
                 </div>
                 <div className="md:col-span-3 flex justify-end pt-1">
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-2 h-10 px-5 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer"
+                    className="inline-flex items-center gap-2 h-10 px-5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer"
                   >
                     <Save size={14} />
                     Save to Authorities DB
@@ -1377,36 +1433,36 @@ export default function AdminCommandWorkspace({
                       : auth.tierLevel === "TAHSIL"
                       ? "bg-[#EFF6FF] border-[#BFDBFE] border-l-4 border-l-[#1D4ED8]"
                       : auth.active
-                      ? "bg-white border-[#E4E4E7]"
-                      : "bg-[#F4F4F5] border-[#E4E4E7] opacity-75"
+                      ? "bg-white border-[#E2DED5]"
+                      : "bg-[#EFECE6] border-[#E2DED5] opacity-75"
                   }`}
                 >
                   {isEditing ? (
                     <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                       <div>
-                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
+                        <label className="block text-xs font-mono uppercase text-[#4B5563] mb-1">
                           Authority Name
                         </label>
                         <input
                           type="text"
                           value={editDraft.name}
                           onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
-                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold"
+                          className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-sm font-semibold"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
+                        <label className="block text-xs font-mono uppercase text-[#4B5563] mb-1">
                           Department
                         </label>
                         <input
                           type="text"
                           value={editDraft.department}
                           onChange={(e) => setEditDraft({ ...editDraft, department: e.target.value })}
-                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm"
+                          className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-sm"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-mono uppercase text-[#52525B] mb-1">
+                        <label className="block text-xs font-mono uppercase text-[#4B5563] mb-1">
                           Equipment / Queue Status
                         </label>
                         <input
@@ -1415,7 +1471,7 @@ export default function AdminCommandWorkspace({
                           onChange={(e) =>
                             setEditDraft({ ...editDraft, equipmentStatus: e.target.value })
                           }
-                          className="w-full h-10 px-3 rounded-md border border-[#D4D4D8] bg-white text-sm"
+                          className="w-full h-10 px-3 rounded-md border border-[#D1CCC0] bg-white text-sm"
                         />
                       </div>
                       <div className="flex items-center gap-2 justify-end">
@@ -1426,12 +1482,12 @@ export default function AdminCommandWorkspace({
                           onChange={(e) =>
                             setEditDraft({ ...editDraft, slaHours: Number(e.target.value) || 24 })
                           }
-                          className="w-20 h-10 px-2.5 rounded-md border border-[#D4D4D8] bg-white font-mono text-sm"
+                          className="w-20 h-10 px-2.5 rounded-md border border-[#D1CCC0] bg-white font-mono text-sm"
                         />
                         <button
                           type="button"
                           onClick={handleSaveEdit}
-                          className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#18181B] text-white text-sm font-bold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#0B2545] text-white text-sm font-bold cursor-pointer"
                         >
                           <Save size={14} />
                           Save
@@ -1442,7 +1498,7 @@ export default function AdminCommandWorkspace({
                             setEditingAuthId(null);
                             setEditDraft(null);
                           }}
-                          className="h-10 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-sm font-semibold cursor-pointer"
+                          className="h-10 px-3.5 rounded-md border border-[#D1CCC0] bg-white text-sm font-semibold cursor-pointer"
                         >
                           Cancel
                         </button>
@@ -1454,10 +1510,10 @@ export default function AdminCommandWorkspace({
                         <div
                           className={`flex h-12 w-14 shrink-0 flex-col items-center justify-center rounded-md font-mono font-extrabold ${
                             auth.tierLevel === "DISTRICT"
-                              ? "bg-[#18181B] text-white"
+                              ? "bg-[#0B2545] text-white"
                               : auth.tierLevel === "TAHSIL"
                               ? "bg-[#1D4ED8] text-white"
-                              : "bg-[#F4F4F5] text-[#18181B] border border-[#E4E4E7]"
+                              : "bg-[#EFECE6] text-[#0B2545] border border-[#E2DED5]"
                           }`}
                         >
                           <span className="text-[10px] uppercase opacity-80">Rank</span>
@@ -1466,18 +1522,18 @@ export default function AdminCommandWorkspace({
 
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base sm:text-lg font-bold text-[#18181B]">
+                            <h3 className="text-base sm:text-lg font-bold text-[#0B2545]">
                               {auth.name}
                             </h3>
                             <span
                               className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
                                 auth.tierLevel === "DISTRICT"
-                                  ? "bg-[#18181B] text-white border-[#18181B]"
+                                  ? "bg-[#0B2545] text-white border-[#0B2545]"
                                   : auth.tierLevel === "TAHSIL"
                                   ? "bg-[#1D4ED8] text-white border-[#1D4ED8]"
                                   : auth.active
                                   ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
-                                  : "bg-[#F4F4F5] text-[#52525B] border-[#D4D4D8]"
+                                  : "bg-[#EFECE6] text-[#4B5563] border-[#D1CCC0]"
                               }`}
                             >
                               {auth.tierLevel === "DISTRICT"
@@ -1488,13 +1544,13 @@ export default function AdminCommandWorkspace({
                                 ? "LEVEL 3 · ACTIVE"
                                 : "PAUSED"}
                             </span>
-                            <span className="font-mono text-xs font-semibold text-[#52525B]">
+                            <span className="font-mono text-xs font-semibold text-[#4B5563]">
                               {assignedCount} pending • {solvedCount} solved • {auth.slaHours}h SLA
                             </span>
                           </div>
 
-                          <p className="text-sm text-[#52525B]">
-                            <strong className="text-[#18181B]">{auth.department}</strong> —{" "}
+                          <p className="text-sm text-[#4B5563]">
+                            <strong className="text-[#0B2545]">{auth.department}</strong> —{" "}
                             {auth.jurisdiction}
                           </p>
                           <p className="font-mono text-xs text-[#1D4ED8]">
@@ -1518,7 +1574,7 @@ export default function AdminCommandWorkspace({
                                 disabled={idx <= 1}
                                 onClick={() => handleMoveRank(auth.id, "up")}
                                 title="Promote Rank"
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] disabled:opacity-35 cursor-pointer"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545] disabled:opacity-35 cursor-pointer"
                               >
                                 <ArrowUp size={15} />
                               </button>
@@ -1527,14 +1583,14 @@ export default function AdminCommandWorkspace({
                                 disabled={idx >= authorities.length - 1}
                                 onClick={() => handleMoveRank(auth.id, "down")}
                                 title="Lower Rank"
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-[#18181B] disabled:opacity-35 cursor-pointer"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545] disabled:opacity-35 cursor-pointer"
                               >
                                 <ArrowDown size={15} />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleToggleActive(auth.id)}
-                                className="h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-semibold text-[#18181B] cursor-pointer"
+                                className="h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-semibold text-[#0B2545] cursor-pointer"
                               >
                                 {auth.active ? "Pause" : "Activate"}
                               </button>
@@ -1546,7 +1602,7 @@ export default function AdminCommandWorkspace({
                               setEditingAuthId(auth.id);
                               setEditDraft({ ...auth });
                             }}
-                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:border-[#1D4ED8] text-sm font-semibold text-[#18181B] cursor-pointer"
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:border-[#1D4ED8] text-sm font-semibold text-[#0B2545] cursor-pointer"
                           >
                             <Edit3 size={13} />
                             Edit
@@ -1573,13 +1629,13 @@ export default function AdminCommandWorkspace({
       )}
 
       {activeTab === "map" && (
-        <div className="rounded-lg bg-white border border-[#E4E4E7] p-6 space-y-4 shadow-xs">
+        <div className="rounded-lg bg-white border border-[#E2DED5] p-6 space-y-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-xl font-extrabold text-[#18181B]">
+              <h2 className="text-xl font-extrabold text-[#0B2545]">
                 Leaflet Exact Origin Map ({session?.bodyName ?? "District"})
               </h2>
-              <p className="text-sm text-[#52525B]">
+              <p className="text-sm text-[#4B5563]">
                 Live GPS pins & ward clusters scoped to grievances accessible by your tier
               </p>
             </div>
@@ -1611,13 +1667,13 @@ export default function AdminCommandWorkspace({
           role="dialog"
           aria-modal="true"
           aria-labelledby="inspector-title"
-          className="fixed inset-0 z-50 bg-[#18181B]/55 flex items-center justify-end p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-[#0B2545]/55 flex items-center justify-end p-0 sm:p-4"
         >
-          <div className="w-full max-w-2xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-lg bg-white border border-[#E4E4E7] flex flex-col overflow-hidden shadow-lg">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E7] px-4 sm:px-6 py-4 bg-[#FAFAFA]">
+          <div className="w-full max-w-3xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-lg bg-white border border-[#E2DED5] flex flex-col overflow-hidden shadow-lg">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2DED5] px-4 sm:px-6 py-4 bg-[#F7F5F0]">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm font-extrabold text-[#18181B]">
+                  <span className="font-mono text-sm font-extrabold text-[#0B2545]">
                     {inspected.id}
                   </span>
                   <span
@@ -1627,11 +1683,11 @@ export default function AdminCommandWorkspace({
                   >
                     {inspected.tierLabel}
                   </span>
-                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E4E4E7] text-[#18181B]">
+                  <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E2DED5] text-[#0B2545]">
                     {inspected.status}
                   </span>
                 </div>
-                <h2 id="inspector-title" className="text-lg font-extrabold text-[#18181B] mt-1">
+                <h2 id="inspector-title" className="text-lg font-extrabold text-[#0B2545] mt-1">
                   Exact Location, Timeline & Execution Checklist
                 </h2>
               </div>
@@ -1639,7 +1695,7 @@ export default function AdminCommandWorkspace({
                 type="button"
                 onClick={() => setInspectedId(null)}
                 aria-label="Close inspector"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D4D4D8] bg-white text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D1CCC0] bg-white text-[#4B5563] hover:text-[#0B2545] cursor-pointer"
               >
                 <X size={17} />
               </button>
@@ -1650,7 +1706,7 @@ export default function AdminCommandWorkspace({
                 <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
                   Citizen Submission ({inspected.source} · {inspected.language.toUpperCase()})
                 </span>
-                <p className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 text-[15px] text-[#18181B] leading-relaxed">
+                <p className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 text-[15px] text-[#0B2545] leading-relaxed">
                   {inspected.description}
                 </p>
                 {(inspected.isGrouped ||
@@ -1685,13 +1741,13 @@ export default function AdminCommandWorkspace({
                   <p className="text-xs font-semibold text-[#047857]">Master CSV ground truth: {inspected.groundTruthCaseId}</p>
                 )}
                 {(inspected.precedentCount ?? 0) > 0 && (
-                  <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 space-y-1.5">
+                  <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3 space-y-1.5">
                     <div className="text-xs font-bold text-[#1D4ED8]">
                       ChromaDB Case Memory: {inspected.precedentCount} resolved precedent{inspected.precedentCount === 1 ? "" : "s"} applied
                     </div>
                     {(inspected.precedentMatches || []).map((match, idx) => (
-                      <div key={`${match.ticket_id || "gt"}-${idx}`} className="text-xs text-[#52525B]">
-                        <strong className="font-mono text-[#18181B]">{match.ticket_id || "Master CSV"}</strong>
+                      <div key={`${match.ticket_id || "gt"}-${idx}`} className="text-xs text-[#4B5563]">
+                        <strong className="font-mono text-[#0B2545]">{match.ticket_id || "Master CSV"}</strong>
                         {typeof match.similarity === "number" ? ` (${Math.round(match.similarity * 100)}%)` : ""}:{" "}
                         {match.resolution_note || "Resolved"}
                       </div>
@@ -1702,32 +1758,39 @@ export default function AdminCommandWorkspace({
 
               <OfficerAuditPanel grievanceId={inspected.numericId} />
 
+              <FieldVerificationPanel
+                grievance={inspected}
+                onVerificationChanged={() => {
+                  void refreshBackend();
+                }}
+              />
+
               {/* Timeline & Dates Card */}
-              <div className="rounded-lg border border-[#E4E4E7] bg-white p-4 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+              <div className="rounded-lg border border-[#E2DED5] bg-white p-4 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
                   <CalendarClock size={15} className="text-[#1D4ED8]" />
                   <span>Grievance Timeline & SLA Dates</span>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
                     <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                       Filed
                     </span>
-                    <span className="font-semibold text-[#18181B]">
+                    <span className="font-semibold text-[#0B2545]">
                       {formatCivicDate(inspected.createdAt)}
                     </span>
                   </div>
-                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
                     <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                       Transferred
                     </span>
-                    <span className="font-semibold text-[#18181B]">
+                    <span className="font-semibold text-[#0B2545]">
                       {inspected.transferredAt
                         ? formatCivicDate(inspected.transferredAt)
                         : "Direct Route"}
                     </span>
                   </div>
-                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
                     <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                       SLA Due
                     </span>
@@ -1735,13 +1798,13 @@ export default function AdminCommandWorkspace({
                       {inspected.slaDueAt ? formatCivicDate(inspected.slaDueAt) : inspected.slaEta}
                     </span>
                   </div>
-                  <div className="rounded-md bg-[#FAFAFA] border border-[#E4E4E7] p-2.5">
+                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
                     <span className="font-mono text-[10px] uppercase text-[#71717A] block">
                       Resolved
                     </span>
                     <span
                       className={`font-semibold ${
-                        inspected.resolvedAt ? "text-[#047857]" : "text-[#52525B]"
+                        inspected.resolvedAt ? "text-[#047857]" : "text-[#4B5563]"
                       }`}
                     >
                       {inspected.resolvedAt
@@ -1755,7 +1818,7 @@ export default function AdminCommandWorkspace({
               {/* Exact Location & Leaflet Origin Map */}
               <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-5 space-y-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
                     <MapPin size={15} className="text-[#1D4ED8]" />
                     Exact Origin & Leaflet GPS Coordinates
                   </span>
@@ -1765,29 +1828,29 @@ export default function AdminCommandWorkspace({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
-                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
-                    <span className="text-xs font-mono uppercase text-[#52525B] block">
+                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
+                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
                       Municipal Ward
                     </span>
-                    <span className="font-bold text-[#18181B]">{inspected.ward}</span>
+                    <span className="font-bold text-[#0B2545]">{inspected.ward}</span>
                   </div>
-                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
-                    <span className="text-xs font-mono uppercase text-[#52525B] block">
+                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
+                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
                       Landmark
                     </span>
-                    <span className="font-semibold text-[#18181B]">{inspected.landmark}</span>
+                    <span className="font-semibold text-[#0B2545]">{inspected.landmark}</span>
                   </div>
-                  <div className="rounded-md bg-white border border-[#E4E4E7] p-3">
-                    <span className="text-xs font-mono uppercase text-[#52525B] block">
+                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
+                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
                       PIN Code
                     </span>
-                    <span className="font-mono font-bold text-[#18181B]">
+                    <span className="font-mono font-bold text-[#0B2545]">
                       {inspected.pinCode}
                     </span>
                   </div>
                 </div>
 
-                <div className="overflow-hidden rounded-md border border-[#E4E4E7]">
+                <div className="overflow-hidden rounded-md border border-[#E2DED5]">
                   <AdminGrievanceMap
                     grievances={[
                       {
@@ -1808,9 +1871,9 @@ export default function AdminCommandWorkspace({
 
               {/* Interactive Problem Resolution Checklist */}
               {inspected.tier !== "TYPE_3_INVALID" && (
-                <div className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-3">
+                <div className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#18181B]">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
                       <ClipboardCheck size={16} className="text-[#047857]" />
                       Field Resolution Checklist
                     </span>
@@ -1835,8 +1898,8 @@ export default function AdminCommandWorkspace({
                         onClick={() => handleChecklistToggle(inspected.id, item.id, !item.completed)}
                         className={`w-full flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
                           item.completed
-                            ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#18181B]"
-                            : "bg-[#FAFAFA] border-[#E4E4E7] text-[#52525B] hover:bg-white"
+                            ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#0B2545]"
+                            : "bg-[#F7F5F0] border-[#E2DED5] text-[#4B5563] hover:bg-white"
                         }`}
                       >
                         <span className="flex items-center gap-2.5 text-sm font-medium">
@@ -1862,7 +1925,7 @@ export default function AdminCommandWorkspace({
                       value={resolutionNoteDraft}
                       onChange={(e) => setResolutionNoteDraft(e.target.value)}
                       placeholder="Add field verification or equipment resolution note..."
-                      className="flex-1 h-10 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] text-sm text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                      className="flex-1 h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1873,7 +1936,7 @@ export default function AdminCommandWorkspace({
                       )}
                       className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold cursor-pointer ${
                         inspected.status === "Resolved"
-                          ? "border border-[#D4D4D8] bg-white text-[#18181B] hover:bg-[#F4F4F5]"
+                          ? "border border-[#D1CCC0] bg-white text-[#0B2545] hover:bg-[#EFECE6]"
                           : "bg-[#047857] hover:bg-[#065F46] text-white"
                       }`}
                     >
@@ -1894,9 +1957,9 @@ export default function AdminCommandWorkspace({
                 </div>
               )}
 
-              <div className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-2.5">
+              <div className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-2.5">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#18181B]">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B2545]">
                     <Bot size={15} className="text-[#1D4ED8]" />
                     AI Triage Reasoning
                   </span>
@@ -1904,18 +1967,18 @@ export default function AdminCommandWorkspace({
                     {inspected.confidence}% Confidence
                   </span>
                 </div>
-                <p className="text-[14px] text-[#52525B] leading-relaxed">
+                <p className="text-[14px] text-[#4B5563] leading-relaxed">
                   {inspected.aiReasoning}
                 </p>
-                <div className="pt-3 border-t border-[#E4E4E7] text-[14px] text-[#18181B] whitespace-pre-line leading-relaxed">
+                <div className="pt-3 border-t border-[#E2DED5] text-[14px] text-[#0B2545] whitespace-pre-line leading-relaxed">
                   <strong className="text-[#1D4ED8] block mb-1">Generated Action Plan:</strong>
                   {inspected.actionPlan}
                 </div>
               </div>
 
-              <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-5 space-y-3">
+              <div className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#18181B]">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B2545]">
                     <Building2 size={15} className="text-[#1D4ED8]" />
                     Assigned Authority:{" "}
                     {inspected.assignedRank > 0
@@ -1927,7 +1990,7 @@ export default function AdminCommandWorkspace({
 
                 {tierLevel !== "LOCAL_BODY" && inspected.assignedAuthorityId === session?.authorityId && inspected.status !== "Resolved" && (
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                    <label className="text-sm font-bold text-[#18181B] shrink-0">
+                    <label className="text-sm font-bold text-[#0B2545] shrink-0">
                       {tierLevel === "DISTRICT"
                         ? "District Transfer Control:"
                         : "Tahsil Dispatch Control:"}
@@ -1963,14 +2026,14 @@ export default function AdminCommandWorkspace({
                 )}
 
                 {inspected.transferHistory.length > 0 && (
-                  <div className="space-y-2 pt-3 border-t border-[#E4E4E7]">
+                  <div className="space-y-2 pt-3 border-t border-[#E2DED5]">
                     <span className="font-mono text-xs font-bold uppercase text-[#1D4ED8]">
                       Transfer Audit History
                     </span>
                     {inspected.transferHistory.map((tr, i) => (
                       <div
                         key={i}
-                        className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] p-3 text-sm text-[#18181B]"
+                        className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] p-3 text-sm text-[#0B2545]"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-[#047857]">
                           <span className="inline-flex items-center gap-1.5">
@@ -1981,7 +2044,7 @@ export default function AdminCommandWorkspace({
                           </span>
                           <span className="font-mono text-[11px]">{formatCivicDate(tr.at)}</span>
                         </div>
-                        <p className="text-xs text-[#52525B] mt-1">{tr.note}</p>
+                        <p className="text-xs text-[#4B5563] mt-1">{tr.note}</p>
                       </div>
                     ))}
                   </div>

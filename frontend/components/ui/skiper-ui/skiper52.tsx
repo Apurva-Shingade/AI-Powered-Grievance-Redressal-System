@@ -39,7 +39,7 @@ const Skiper52 = () => {
   ];
 
   return (
-    <div className="flex h-full w-full items-center justify-center overflow-hidden bg-[#F8FAFC]">
+    <div className="flex h-full w-full items-center justify-center overflow-hidden bg-[#F7F5F0]">
       <HoverExpand_001 images={images} />
     </div>
   );
@@ -73,7 +73,7 @@ const HoverExpand_001 = ({
             <motion.div
               key={index}
               layout
-              className="relative cursor-pointer overflow-hidden rounded-lg border border-[#E4E4E7] min-w-0"
+              className="relative cursor-pointer overflow-hidden rounded-lg border border-[#E2DED5] min-w-0"
               style={{
                 flexGrow: isActive ? 4.5 : 1,
                 flexBasis: 0,
@@ -93,7 +93,7 @@ const HoverExpand_001 = ({
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: 8 }}
-                    className="absolute inset-x-0 bottom-0 bg-[#18181B] px-4 py-3 flex flex-col justify-end"
+                    className="absolute inset-x-0 bottom-0 bg-[#0B2545] px-4 py-3 flex flex-col justify-end"
                   >
                     <p className="caption-4 font-mono uppercase tracking-wider text-[#93C5FD]">
                       {image.code}

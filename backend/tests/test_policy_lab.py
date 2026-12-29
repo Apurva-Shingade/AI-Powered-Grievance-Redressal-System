@@ -1,0 +1,502 @@
+"""Tests for HackFusion 4.0 Live Policy Update Lab (V2..V4 CSV snapshots, invalid_V3, 24k cases, evidence & escalation)."""
+
+from __future__ import annotations
+
+import atexit
+from datetime import datetime, timedelta
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+_TEMP_DIR = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+_TEST_DB_PATH = Path(_TEMP_DIR.name) / "lokvani_policy_lab_test.db"
+os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
+os.environ.setdefault("JWT_SECRET", "test-only-lokvani-policy-lab-secret-32b")
+
+from fastapi.testclient import TestClient  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+import io  # noqa: E402
+
+from app import config  # noqa: E402
+from app.auth import utils as auth_utils  # noqa: E402
+from app.core.resilience import reset_all_rate_limiters  # noqa: E402
+from app.db import models  # noqa: E402
+from app.db.connection import SessionLocal, engine, initialize_database  # noqa: E402
+from app.main import app  # noqa: E402
+from app.services import field_verification  # noqa: E402
+from app.services.authority_service import seed_default_authorities  # noqa: E402
+from app.services.live_policy_lab import advance_case_escalation, run_escalation_sweep  # noqa: E402
+from app.services.live_policy_manager import seed_policy_catalog_if_empty  # noqa: E402
+from scripts.verify_policy_cases import verify_invalid_v3_files, verify_snapshot_cases  # noqa: E402
+
+atexit.register(engine.dispose)
+
+
+def _sample_jpeg_bytes() -> bytes:
+    img = Image.new("RGB", (200, 150), (42, 46, 54))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([15, 20, 185, 130], fill=(90, 95, 105), outline=(240, 240, 240), width=3)
+    draw.line([0, 75, 200, 75], fill=(250, 200, 40), width=4)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+class LivePolicyLabTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        initialize_database()
+        with SessionLocal() as db:
+            seed_default_authorities(db)
+            seed_policy_catalog_if_empty(db)
+            # Seed 3 sentinel history rows ensuring Lab activations never delete/overwrite mock_grievance_history
+            for i in range(1, 4):
+                db.add(
+                    models.MockGrievanceHistory(
+                        grievance_id=f"HIST-SENTINEL-{i:03d}",
+                        category_id="C001",
+                        category="Roads and Infrastructure",
+                        department_id="D001",
+                        department="Public Works Department",
+                        ward="Nanded",
+                        sla_hours=120,
+                        resolution_hours=48.0,
+                        breached=False,
+                    )
+                )
+
+            cls.citizen = models.User(
+                name="Meena Shinde",
+                email="meena.lab@example.test",
+                password_hash=auth_utils.hash_password("CitizenLab#2026"),
+                role=models.UserRole.user,
+            )
+            cls.district_admin = models.User(
+                name="District Collector",
+                email="collector.lab@nanded.gov.in",
+                password_hash=auth_utils.hash_password("DistrictLab#2026"),
+                role=models.UserRole.admin,
+            )
+            db.add_all([cls.citizen, cls.district_admin])
+            db.flush()
+            db.add(
+                models.UserAuthority(
+                    user_id=cls.district_admin.id,
+                    authority_id="auth-district-collector",
+                )
+            )
+            db.commit()
+            for u in (cls.citizen, cls.district_admin):
+                db.refresh(u)
+
+            cls.citizen_token = auth_utils.create_access_token(
+                {"sub": cls.citizen.email, "role": "user", "uid": cls.citizen.id}
+            )
+            cls.district_token = auth_utils.create_access_token(
+                {"sub": cls.district_admin.email, "role": "admin", "uid": cls.district_admin.id}
+            )
+        cls.state: dict[str, object] = {}
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        engine.dispose()
+        try:
+            _TEMP_DIR.cleanup()
+        except OSError:
+            pass
+
+    def setUp(self) -> None:
+        reset_all_rate_limiters()
+
+    def _headers(self, token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_01_v2_snapshot_activation_local_rules_and_c001_nanded(self) -> None:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            # Create open C001 Nanded pothole case + open C001 Hadgaon case + closed C001 case under V1
+            r_nanded = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Large pothole on Nanded main station road.",
+                    "ward": "Nanded",
+                    "taluka": "Nanded",
+                    "category_id": "C001",
+                    "latitude": 19.1628,
+                    "longitude": 77.3112,
+                    "language": "en",
+                    "source": "Web Portal",
+                },
+            )
+            self.assertEqual(r_nanded.status_code, 201, r_nanded.text)
+            c001_nanded = r_nanded.json()
+            self.assertEqual(c001_nanded["department_id"], "D001")
+            self.assertIsNotNone(c001_nanded["work_order_id"])
+
+            r_hadgaon = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Deep road pothole near Hadgaon bus stand.",
+                    "ward": "Hadgaon",
+                    "taluka": "Hadgaon",
+                    "category_id": "C001",
+                    "latitude": 19.4900,
+                    "longitude": 77.6600,
+                    "language": "en",
+                    "source": "Web Portal",
+                },
+            )
+            self.assertEqual(r_hadgaon.status_code, 201, r_hadgaon.text)
+            c001_hadgaon = r_hadgaon.json()
+
+            # Activate official V2 snapshot (4 CSVs)
+            v2_res = client.post(
+                "/api/policy/lab/activate/V2",
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(v2_res.status_code, 200, v2_res.text)
+            v2_body = v2_res.json()
+            self.assertEqual(v2_body["status"], "APPLIED")
+            self.assertEqual(v2_body["version_tag"], "V2")
+            self.assertEqual(v2_body["departments_count"], 28)
+            self.assertEqual(v2_body["categories_count"], 40)
+            self.assertEqual(v2_body["local_rules_count"], 160)
+            self.assertEqual(v2_body["fields_count"], 4)
+
+            # Verify C001 Nanded re-evaluated -> Road Inspection Cell (D021), 4d SLA, landmark missing, same WO
+            n_now = client.get(f"/grievance/{c001_nanded['id']}", headers=self._headers(self.citizen_token)).json()
+            self.assertEqual(n_now["grievance_id"], c001_nanded["grievance_id"])
+            self.assertEqual(n_now["work_order_id"], c001_nanded["work_order_id"])
+            self.assertEqual(n_now["department_id"], "D021")
+            self.assertEqual(n_now["assigned_authority_id"], "auth-dept-d021")
+            self.assertEqual(n_now["policy_version_applied"], 2)
+            self.assertEqual([f["name"] for f in n_now["missing_fields_json"]], ["landmark"])
+
+            # Verify C001 Hadgaon local rule -> D001, 3d SLA, require_review=True
+            h_now = client.get(f"/grievance/{c001_hadgaon['id']}", headers=self._headers(self.citizen_token)).json()
+            self.assertEqual(h_now["department_id"], "D001")
+            self.assertEqual(h_now["assigned_authority_id"], "auth-pwd")
+            self.assertTrue(h_now["human_review_required"])
+            self.assertIn("Public Works Department - Duty Officer", h_now["assigned_officer_name"])
+
+            self.state["nanded_c001_id"] = c001_nanded["id"]
+            self.state["nanded_c001_wo"] = c001_nanded["work_order_id"]
+
+    def test_02_invalid_v3_files_rejected_atomically_leaving_v2_active(self) -> None:
+        v3_dir = config.POLICY_UPDATES_DIR / "V3"
+        inv_dir = config.POLICY_UPDATES_DIR / "invalid_V3"
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            expected_errors = {
+                "duplicate_id.csv": ("row 51", "Duplicate category_id"),
+                "unknown_department.csv": ("row 8", "D999"),
+                "unknown_field.csv": ("row 7", "floor_number"),
+                "unsafe_closure.csv": ("row 17", "auto_resolution_allowed=True"),
+            }
+            for bad_name, (row_marker, cause_marker) in expected_errors.items():
+                res = client.post(
+                    "/api/policy/lab/upload",
+                    headers=self._headers(self.district_token),
+                    data={"version_tag": "V3"},
+                    files={
+                        "department_directory": ("department_directory.csv", (v3_dir / "department_directory.csv").read_bytes(), "text/csv"),
+                        "grievance_category_master": ("grievance_category_master.csv", (inv_dir / bad_name).read_bytes(), "text/csv"),
+                        "local_rules": ("local_rules.csv", (v3_dir / "local_rules.csv").read_bytes(), "text/csv"),
+                        "fields": ("fields.csv", (v3_dir / "fields.csv").read_bytes(), "text/csv"),
+                    },
+                )
+                self.assertEqual(res.status_code, 400, f"Expected 400 for {bad_name}, got {res.text}")
+                detail = res.json()["detail"]
+                self.assertIn(row_marker, detail)
+                self.assertIn(cause_marker, detail)
+
+            active_now = client.get("/api/policy/active").json()
+            self.assertEqual(active_now["version_tag"], "V2")
+            self.assertEqual(len(active_now["rules"]), 40)
+            hist = client.get("/api/policy/history", headers=self._headers(self.district_token)).json()
+            rejected = [row for row in hist if row["status"] == "REJECTED"]
+            self.assertGreaterEqual(len(rejected), 4)
+
+    def test_03_valid_v3_idempotent_reapply_and_evidence_mode_rules(self) -> None:
+        vision_ok = {
+            "available": True,
+            "visual_change_summary": "Advisory: Repair visible.",
+            "scene_consistent": True,
+            "repair_visible": True,
+            "image_unclear_or_obstructed": False,
+            "clarity_note": "",
+        }
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            patch.object(field_verification, "_compare_with_gemini_vision", return_value=vision_ok),
+            TestClient(app) as client,
+        ):
+            v3_res = client.post("/api/policy/lab/activate/V3", headers=self._headers(self.district_token))
+            self.assertEqual(v3_res.status_code, 200, v3_res.text)
+            self.assertEqual(v3_res.json()["categories_count"], 50)
+            self.assertEqual(v3_res.json()["local_rules_count"], 200)
+
+            # Idempotent re-apply creates 0 duplicate work orders / cases
+            nanded_id = int(self.state["nanded_c001_id"])  # type: ignore[arg-type]
+            events_before = client.get(f"/grievance/{nanded_id}/events", headers=self._headers(self.citizen_token)).json()
+            reapply = client.post("/api/policy/lab/activate/V3", headers=self._headers(self.district_token))
+            self.assertEqual(reapply.status_code, 200)
+            self.assertEqual(reapply.json()["status"], "ALREADY_APPLIED")
+            self.assertTrue(reapply.json()["idempotent_skip"])
+            events_after = client.get(f"/grievance/{nanded_id}/events", headers=self._headers(self.citizen_token)).json()
+            self.assertEqual(len(events_after), len(events_before))
+
+            # C001 has evidence_mode=before_after: uploading after_photo without before_photo -> NEEDS_MORE_EVIDENCE
+            verify_no_before = client.post(
+                f"/api/grievances/{nanded_id}/verify-repair",
+                headers=self._headers(self.district_token),
+                files={"after_photo": ("after.jpg", _sample_jpeg_bytes(), "image/jpeg")},
+            )
+            self.assertEqual(verify_no_before.status_code, 201, verify_no_before.text)
+            self.assertEqual(verify_no_before.json()["verdict"], "NEEDS_MORE_EVIDENCE")
+            self.assertTrue(
+                any("before_after" in sig for sig in verify_no_before.json()["uncertain_signals_json"])
+            )
+
+            # C004 has evidence_mode=officer_note: closing without note fails with 400
+            r_c004 = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Irregular morning water supply in Nanded lane 3.",
+                    "ward": "Nanded",
+                    "taluka": "Nanded",
+                    "category_id": "C004",
+                    "custom_fields": {"impact": "district", "affected_sites": 280},
+                    "latitude": 19.1628,
+                    "longitude": 77.3112,
+                    "language": "en",
+                    "source": "Web Portal",
+                },
+            )
+            self.assertEqual(r_c004.status_code, 201, r_c004.text)
+            c004_id = r_c004.json()["id"]
+            self.state["c004_id"] = c004_id
+
+            bad_close = client.put(
+                f"/grievance/{c004_id}/status",
+                headers=self._headers(self.district_token),
+                json={"status": "Resolved"},
+            )
+            self.assertEqual(bad_close.status_code, 400)
+            self.assertIn("officer_note", bad_close.json()["detail"])
+
+            # Create C002 footpath ticket under V3 with affected_sites=280 (valid in 1..500, will exceed V4 1..100)
+            r_c002 = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Damaged footpath slabs across Nanded commercial street.",
+                    "ward": "Nanded",
+                    "taluka": "Nanded",
+                    "category_id": "C002",
+                    "custom_fields": {"affected_sites": 280, "access_blocked": False},
+                    "latitude": 19.1635,
+                    "longitude": 77.3125,
+                    "language": "en",
+                    "source": "Web Portal",
+                },
+            )
+            self.assertEqual(r_c002.status_code, 201, r_c002.text)
+            self.state["c002_id"] = r_c002.json()["id"]
+
+    def test_04_v4_narrowed_ranges_protected_masking_and_single_trigger_escalations(self) -> None:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            v4_res = client.post("/api/policy/lab/activate/V4", headers=self._headers(self.district_token))
+            self.assertEqual(v4_res.status_code, 200, v4_res.text)
+            v4_body = v4_res.json()
+            self.assertEqual(v4_body["categories_count"], 60)
+            self.assertEqual(v4_body["local_rules_count"], 240)
+            self.assertEqual(v4_body["fields_count"], 8)
+
+            # Open C002 ticket had affected_sites=280 (valid in V3 1..500, out of V4 1..100 range!) -> flagged invalid without erasing data
+            c002_id = int(self.state["c002_id"])  # type: ignore[arg-type]
+            c002_now = client.get(f"/grievance/{c002_id}", headers=self._headers(self.citizen_token)).json()
+            self.assertEqual(c002_now["custom_fields_json"]["affected_sites"], 280)
+            self.assertEqual(c002_now["invalid_fields_json"][0]["name"], "affected_sites")
+
+            # Submitting out-of-range integer on supplement fails cleanly; submitting 42 + days_seen clears both
+            bad_supp = client.patch(
+                f"/api/grievances/{c002_id}/supplement",
+                headers=self._headers(self.citizen_token),
+                json={"custom_fields": {"affected_sites": 150}},
+            )
+            self.assertEqual(bad_supp.status_code, 400)
+            ok_supp = client.patch(
+                f"/api/grievances/{c002_id}/supplement",
+                headers=self._headers(self.citizen_token),
+                json={"custom_fields": {"affected_sites": 42, "days_seen": 10}},
+            )
+            self.assertEqual(ok_supp.status_code, 200, ok_supp.text)
+            self.assertEqual(ok_supp.json()["invalid_fields_json"], [])
+
+            # Protected category C017 masks identity and forces human review
+            r_prot = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Women safety harassment concern near Nanded bus depot.",
+                    "ward": "Nanded",
+                    "taluka": "Nanded",
+                    "category_id": "C017",
+                    "latitude": 19.1600,
+                    "longitude": 77.3100,
+                    "language": "en",
+                    "source": "Web Portal",
+                },
+            )
+            self.assertEqual(r_prot.status_code, 201, r_prot.text)
+            prot = r_prot.json()
+            self.assertTrue(prot["identity_protected"])
+            self.assertTrue(prot["human_review_required"])
+            actions = client.get(f"/grievance/{prot['id']}/actions", headers=self._headers(self.citizen_token)).json()
+            submitted_act = next(a for a in actions if a["action"] == "GRIEVANCE_SUBMITTED")
+            self.assertEqual(submitted_act["actor"], "PROTECTED_CITIZEN")
+            self.assertTrue(all("meena.lab@example.test" not in str(a) for a in actions))
+
+            traces = client.get("/api/observability/traces", params={"limit": 50}).json()["traces"]
+            prot_trace = next(t for t in traces if t["grievance_id"] == prot["grievance_id"])
+            self.assertNotIn("meena.lab@example.test", prot_trace["redacted_summary"])
+            self.assertNotIn("Meena Shinde", prot_trace["redacted_summary"])
+
+            # Single-trigger escalation progression: 0 -> 1 (12h) -> 2 (6h) -> overdue_flagged without resetting created_at
+            nanded_id = int(self.state["nanded_c001_id"])  # type: ignore[arg-type]
+            with SessionLocal() as db:
+                row = db.query(models.Grievance).filter(models.Grievance.id == nanded_id).first()
+                assert row is not None
+                orig_created = row.created_at
+                orig_sla = row.sla_deadline
+                row.escalation_hours = "12|6"
+                row.sla_deadline = datetime.utcnow() - timedelta(hours=2)
+                db.commit()
+
+                s1 = run_escalation_sweep(db)
+                self.assertGreaterEqual(s1["advanced_count"], 1)
+                db.refresh(row)
+                self.assertEqual(row.escalation_level, 1)
+                self.assertEqual(row.created_at, orig_created)
+                self.assertIsNotNone(row.escalation_timer_due_at)
+
+                # Re-running before timer expires does not advance again
+                s_noop = run_escalation_sweep(db)
+                self.assertEqual(s_noop["advanced_count"], 0)
+
+                # Expire Supervisor timer -> advance once to Senior Level 2
+                row.escalation_timer_due_at = datetime.utcnow() - timedelta(minutes=5)
+                db.commit()
+                advance_case_escalation(db, row, reason="MISSED_DEADLINE", actor="SYSTEM")
+                db.commit()
+                db.refresh(row)
+                self.assertEqual(row.escalation_level, 2)
+
+                # Expire Senior timer -> flags once for human intervention
+                row.escalation_timer_due_at = datetime.utcnow() - timedelta(minutes=5)
+                db.commit()
+                out_flag = advance_case_escalation(db, row, reason="MISSED_DEADLINE", actor="SYSTEM")
+                self.assertTrue(out_flag["overdue_flagged"])
+                db.commit()
+                db.refresh(row)
+                self.assertTrue(row.overdue_flagged)
+                self.assertTrue(row.human_review_required)
+                self.assertEqual(row.created_at, orig_created)
+                self.assertNotEqual(orig_sla, None)
+
+                # Repeat trigger on Level 2 does not double-fire
+                out_dup = advance_case_escalation(db, row, reason="MISSED_DEADLINE", actor="SYSTEM")
+                self.assertFalse(out_dup["overdue_flagged"])
+
+                # Sentinel history rows remained 100% intact
+                self.assertEqual(db.query(models.MockGrievanceHistory).count(), 3)
+
+    def test_05_c001_preview_endpoint_and_all_24000_policy_cases(self) -> None:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            prev = client.get("/api/policy/lab/c001-preview", params={"taluka": "Nanded"})
+            self.assertEqual(prev.status_code, 200, prev.text)
+            body = prev.json()
+            self.assertEqual(body["active_version_tag"], "V4")
+            tags = [s["version_tag"] for s in body["snapshots"]]
+            self.assertEqual(tags, ["V1", "V2", "V3", "V4"])
+            by_tag = {s["version_tag"]: s for s in body["snapshots"]}
+            self.assertEqual(by_tag["V2"]["department_id"], "D021")
+            self.assertEqual(by_tag["V3"]["evidence_mode"], "before_after")
+            self.assertEqual(by_tag["V4"]["escalation_hours"], "12|6")
+            self.assertEqual(by_tag["V4"]["required_fields"], ["landmark", "access_blocked", "days_seen"])
+
+        # Evaluate ALL 24,000 policy_cases rows across V2..V4 + invalid_V3 rejections
+        v2_stats = verify_snapshot_cases("V2")
+        v3_stats = verify_snapshot_cases("V3")
+        v4_stats = verify_snapshot_cases("V4")
+        self.assertEqual(v2_stats["total_evaluated"], 8000)
+        self.assertEqual(v3_stats["total_evaluated"], 8000)
+        self.assertEqual(v4_stats["total_evaluated"], 8000)
+        self.assertEqual(len(verify_invalid_v3_files()), 4)
+
+    def test_06_v1_baseline_reset_and_invalid_v3_button_endpoint(self) -> None:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            # 1-click invalid_V3 endpoint returns exact row & keeps V4 active
+            inv_res = client.post(
+                "/api/policy/lab/test-invalid-v3",
+                headers=self._headers(self.district_token),
+                params={"fixture": "unsafe_closure.csv"},
+            )
+            self.assertEqual(inv_res.status_code, 400, inv_res.text)
+            self.assertIn("row 17", inv_res.json()["detail"])
+            self.assertEqual(client.get("/api/policy/active").json()["version_tag"], "V4")
+
+            # V1 Baseline button restores V1 while keeping history & allowing clean V2 replay
+            v1_res = client.post(
+                "/api/policy/lab/activate/V1",
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(v1_res.status_code, 200, v1_res.text)
+            self.assertEqual(v1_res.json()["status"], "APPLIED")
+            self.assertEqual(v1_res.json()["version_tag"], "V1")
+            self.assertEqual(client.get("/api/policy/active").json()["version_tag"], "V1")
+
+            # Re-clicking V1 Baseline is idempotent
+            v1_idem = client.post(
+                "/api/policy/lab/activate/V1",
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(v1_idem.status_code, 200)
+            self.assertTrue(v1_idem.json()["idempotent_skip"])
+
+            # Re-activating V2 after returning to V1 works cleanly
+            v2_again = client.post(
+                "/api/policy/lab/activate/V2",
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(v2_again.status_code, 200, v2_again.text)
+            self.assertEqual(v2_again.json()["status"], "APPLIED")
+            self.assertEqual(v2_again.json()["version_tag"], "V2")
+
+
+if __name__ == "__main__":
+    unittest.main()

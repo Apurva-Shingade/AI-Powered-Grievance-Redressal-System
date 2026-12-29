@@ -198,7 +198,7 @@ export default function AutonomousActionsPanel({
         theme="light"
         spotlightColor="#1D4ED8"
         intensity={0.05}
-        className="!rounded-lg !p-5 sm:!p-6 border border-[#E4E4E7] !bg-white !shadow-xs"
+        className="!rounded-lg !p-5 sm:!p-6 border border-[#E2DED5] !bg-white !shadow-xs"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -206,10 +206,10 @@ export default function AutonomousActionsPanel({
               <Zap size={14} />
               <span>Autonomous Backend Execution · LangGraph Side-Effect Orchestrator</span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#18181B]">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-[#0B2545]">
               Autonomous Actions &amp; Real-World Dispatch Log
             </h2>
-            <p className="text-sm text-[#52525B]">
+            <p className="text-sm text-[#4B5563]">
               Verifies every tool invoked after the 3-tier LangGraph policy gate: direct PostgreSQL transitions, department &amp; officer assignments (WO-XXXX), simulated Email/WhatsApp receipts, and async httpx webhook deliveries.
             </p>
           </div>
@@ -223,7 +223,7 @@ export default function AutonomousActionsPanel({
                 onChange={(e) => setTicketSearch(e.target.value)}
                 placeholder="Filter GRV-000001..."
                 aria-label="Filter autonomous logs by grievance ticket ID"
-                className="w-full h-10 pl-8 pr-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] font-mono text-xs text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                className="w-full h-10 pl-8 pr-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] font-mono text-xs text-[#0B2545] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
               />
             </div>
 
@@ -236,7 +236,7 @@ export default function AutonomousActionsPanel({
                   .finally(() => setLoading(false));
               }}
               disabled={loading}
-              className="inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] text-sm font-bold text-[#18181B] cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-2 h-10 px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-sm font-bold text-[#0B2545] cursor-pointer disabled:opacity-60"
             >
               <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
               <span>{loading ? "Loading…" : "Refresh Feed"}</span>
@@ -258,7 +258,7 @@ export default function AutonomousActionsPanel({
       </SpotlightCard>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-[#E4E4E7] gap-px rounded-xl overflow-hidden shadow-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E2DED5] bg-[#E2DED5] gap-px rounded-xl overflow-hidden shadow-xs">
         <div className="bg-white p-5">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-bold uppercase text-[#1D4ED8]">
@@ -266,10 +266,10 @@ export default function AutonomousActionsPanel({
             </span>
             <Database size={16} className="text-[#1D4ED8]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={summary?.totalToolExecutions ?? logs.length} duration={0.6} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             Avg latency: {(summary?.avgExecutionMs ?? 0).toFixed(2)} ms
           </p>
         </div>
@@ -281,10 +281,10 @@ export default function AutonomousActionsPanel({
             </span>
             <MessageSquare size={16} className="text-[#047857]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={summary?.totalNotifications ?? notifications.length} duration={0.6} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             {summary?.simulateNotifications ?? true
               ? "Offline simulation enabled (SIMULATE_NOTIFICATIONS=true)"
               : "Live SMTP / messaging active"}
@@ -298,25 +298,25 @@ export default function AutonomousActionsPanel({
             </span>
             <Webhook size={16} className="text-[#6D28D9]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={summary?.totalWebhooks ?? webhooks.length} duration={0.6} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             {summary?.deliveredWebhooks ?? 0} live delivered · {summary?.simulatedWebhooks ?? 0} simulated
           </p>
         </div>
 
         <div className="bg-white p-5">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-xs font-bold uppercase text-[#18181B]">
+            <span className="font-mono text-xs font-bold uppercase text-[#0B2545]">
               Officer Directory
             </span>
-            <UserCheck size={16} className="text-[#18181B]" />
+            <UserCheck size={16} className="text-[#0B2545]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={summary?.assigneeDirectoryCount ?? 0} duration={0.6} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             {(summary?.registeredTools?.length ?? 4)} callable tools registered
           </p>
         </div>
@@ -325,17 +325,17 @@ export default function AutonomousActionsPanel({
       {/* Main Two-Column Feed + Simulated Notifications */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Left: Live Tool Execution Feed */}
-        <section className="xl:col-span-7 rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4 shadow-xs">
+        <section className="xl:col-span-7 rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-lg font-extrabold text-[#18181B]">
+              <h3 className="text-lg font-extrabold text-[#0B2545]">
                 Live Tool Execution Feed
               </h3>
-              <p className="text-xs text-[#52525B]">
+              <p className="text-xs text-[#4B5563]">
                 Immutable receipts written to <code className="font-mono">agent_action_logs</code> on every tool call
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-1">
               {toolFilterOptions.map((opt) => (
                 <button
                   key={opt.key}
@@ -343,8 +343,8 @@ export default function AutonomousActionsPanel({
                   onClick={() => setToolFilter(opt.key)}
                   className={`px-2.5 py-1 rounded text-xs font-bold transition-colors cursor-pointer ${
                     toolFilter === opt.key
-                      ? "bg-[#18181B] text-white"
-                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                      ? "bg-[#0B2545] text-white"
+                      : "text-[#4B5563] hover:bg-white hover:text-[#0B2545]"
                   }`}
                 >
                   {opt.label}
@@ -359,7 +359,7 @@ export default function AutonomousActionsPanel({
               return (
                 <div
                   key={log.id}
-                  className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5 space-y-2 hover:border-[#D4D4D8] transition-colors"
+                  className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5 space-y-2 hover:border-[#D1CCC0] transition-colors"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -385,25 +385,25 @@ export default function AutonomousActionsPanel({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-[#52525B]">
-                      <span className="inline-flex items-center gap-1 rounded bg-white border border-[#E4E4E7] px-2 py-0.5 font-semibold text-[#18181B]">
+                    <div className="flex items-center gap-2 font-mono text-[11px] text-[#4B5563]">
+                      <span className="inline-flex items-center gap-1 rounded bg-white border border-[#E2DED5] px-2 py-0.5 font-semibold text-[#0B2545]">
                         <Clock size={11} className="text-[#1D4ED8]" />
                         {log.executionMs.toFixed(2)} ms
                       </span>
                     </div>
                   </div>
 
-                  <p className="text-sm font-medium text-[#18181B]">
+                  <p className="text-sm font-medium text-[#0B2545]">
                     {log.resultSummary}
                   </p>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#71717A]">
                     <span>
-                      fn: <strong className="text-[#52525B]">{log.toolName}</strong> · actor: {log.actor}
+                      fn: <strong className="text-[#4B5563]">{log.toolName}</strong> · actor: {log.actor}
                     </span>
                     <div className="flex items-center gap-2">
                       {log.traceId && (
-                        <span className="rounded bg-white border border-[#E4E4E7] px-1.5 py-0.5 text-[#1D4ED8]">
+                        <span className="rounded bg-white border border-[#E2DED5] px-1.5 py-0.5 text-[#1D4ED8]">
                           trace:{log.traceId.slice(0, 10)}
                         </span>
                       )}
@@ -415,7 +415,7 @@ export default function AutonomousActionsPanel({
             })}
 
             {!loading && logs.length === 0 && (
-              <div className="rounded-md border border-dashed border-[#D4D4D8] p-8 text-center text-sm text-[#52525B]">
+              <div className="rounded-md border border-dashed border-[#D1CCC0] p-8 text-center text-sm text-[#4B5563]">
                 No autonomous tool executions recorded yet. Submit a grievance in the Citizen Portal or send a test webhook below to observe live receipts.
               </div>
             )}
@@ -423,17 +423,17 @@ export default function AutonomousActionsPanel({
         </section>
 
         {/* Right: Simulated Inbox / WhatsApp Preview */}
-        <section className="xl:col-span-5 rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4 shadow-xs">
+        <section className="xl:col-span-5 rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-lg font-extrabold text-[#18181B]">
+              <h3 className="text-lg font-extrabold text-[#0B2545]">
                 Simulated Inbox &amp; WhatsApp
               </h3>
-              <p className="text-xs text-[#52525B]">
+              <p className="text-xs text-[#4B5563]">
                 Exact citizen &amp; collector alerts saved to <code className="font-mono">notification_logs</code>
               </p>
             </div>
-            <div className="inline-flex items-center gap-1 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-1">
+            <div className="inline-flex items-center gap-1 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-1">
               {(["ALL", "EMAIL", "WHATSAPP"] as const).map((ch) => (
                 <button
                   key={ch}
@@ -442,7 +442,7 @@ export default function AutonomousActionsPanel({
                   className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
                     channelFilter === ch
                       ? "bg-[#1D4ED8] text-white"
-                      : "text-[#52525B] hover:bg-white hover:text-[#18181B]"
+                      : "text-[#4B5563] hover:bg-white hover:text-[#0B2545]"
                   }`}
                 >
                   {ch}
@@ -470,11 +470,11 @@ export default function AutonomousActionsPanel({
                       ) : (
                         <Mail size={14} className="text-[#1D4ED8]" />
                       )}
-                      <span className="font-mono text-xs font-extrabold text-[#18181B]">
+                      <span className="font-mono text-xs font-extrabold text-[#0B2545]">
                         {item.channel}
                       </span>
                       {item.recipientRole && (
-                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#E4E4E7] text-[#52525B]">
+                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#E2DED5] text-[#4B5563]">
                           {item.recipientRole}
                         </span>
                       )}
@@ -484,15 +484,15 @@ export default function AutonomousActionsPanel({
                     </span>
                   </div>
 
-                  <div className="text-xs font-mono text-[#52525B] truncate">
-                    To: <strong className="text-[#18181B]">{item.recipient}</strong>
+                  <div className="text-xs font-mono text-[#4B5563] truncate">
+                    To: <strong className="text-[#0B2545]">{item.recipient}</strong>
                   </div>
                   {item.subject && (
-                    <div className="text-xs font-bold text-[#18181B]">
+                    <div className="text-xs font-bold text-[#0B2545]">
                       {item.subject}
                     </div>
                   )}
-                  <p className="rounded bg-white border border-[#E4E4E7] px-3 py-2 text-xs text-[#18181B] leading-relaxed">
+                  <p className="rounded bg-white border border-[#E2DED5] px-3 py-2 text-xs text-[#0B2545] leading-relaxed">
                     {item.messagePreview}
                   </p>
 
@@ -515,7 +515,7 @@ export default function AutonomousActionsPanel({
             })}
 
             {!loading && notifications.length === 0 && (
-              <div className="rounded-md border border-dashed border-[#D4D4D8] p-8 text-center text-sm text-[#52525B]">
+              <div className="rounded-md border border-dashed border-[#D1CCC0] p-8 text-center text-sm text-[#4B5563]">
                 No Email or WhatsApp notifications dispatched yet.
               </div>
             )}
@@ -524,12 +524,12 @@ export default function AutonomousActionsPanel({
       </div>
 
       {/* Webhook Monitor & Live Connectivity Tester */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white p-5 sm:p-6 space-y-4 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E4E4E7] pb-4">
+      <section className="rounded-lg border border-[#E2DED5] bg-white p-5 sm:p-6 space-y-4 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#E2DED5] pb-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <Webhook size={16} className="text-[#6D28D9]" />
-              <h3 className="text-lg font-extrabold text-[#18181B]">
+              <h3 className="text-lg font-extrabold text-[#0B2545]">
                 Webhook Monitor (n8n · Zapier · webhook.site)
               </h3>
               <span
@@ -544,7 +544,7 @@ export default function AutonomousActionsPanel({
                   : "OFFLINE SIMULATION MODE (WEBHOOK_URL UNSET)"}
               </span>
             </div>
-            <p className="text-xs text-[#52525B]">
+            <p className="text-xs text-[#4B5563]">
               Asynchronous <code className="font-mono">httpx</code> POST with 5s timeout, HMAC-SHA256 signature header, and automatic local receipt fallback so grievance submission never stalls offline.
             </p>
           </div>
@@ -554,7 +554,7 @@ export default function AutonomousActionsPanel({
               aria-label="Test webhook event type"
               value={testEventType}
               onChange={(e) => setTestEventType(e.target.value)}
-              className="h-10 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-3 font-mono text-xs font-bold text-[#18181B]"
+              className="h-10 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 font-mono text-xs font-bold text-[#0B2545]"
             >
               <option value="lokvani.webhook.test">lokvani.webhook.test</option>
               <option value="ticket.assigned">ticket.assigned</option>
@@ -568,7 +568,7 @@ export default function AutonomousActionsPanel({
                 onChange={(e) => setCustomWebhookUrl(e.target.value)}
                 placeholder="Optional https://webhook.site/... or http://localhost:..."
                 aria-label="Optional external webhook receiver URL"
-                className="h-10 w-64 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-3 font-mono text-xs text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                className="h-10 w-64 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 font-mono text-xs text-[#0B2545] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
               />
             )}
 
@@ -577,7 +577,7 @@ export default function AutonomousActionsPanel({
                 type="button"
                 onClick={handleSendTestWebhook}
                 disabled={probing}
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
               >
                 <Send size={14} />
                 <span>{probing ? "Sending…" : "Send Test Webhook"}</span>
@@ -590,7 +590,7 @@ export default function AutonomousActionsPanel({
           {webhooks.map((wh) => (
             <div
               key={wh.id}
-              className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-2"
+              className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -617,15 +617,15 @@ export default function AutonomousActionsPanel({
                 </span>
               </div>
 
-              <div className="font-mono text-[11px] text-[#52525B] truncate">
-                Target: <strong className="text-[#18181B]">{wh.targetUrl}</strong>
+              <div className="font-mono text-[11px] text-[#4B5563] truncate">
+                Target: <strong className="text-[#0B2545]">{wh.targetUrl}</strong>
               </div>
               {wh.responsePreview && (
-                <div className="text-xs text-[#52525B]">
-                  Response: <span className="font-medium text-[#18181B]">{wh.responsePreview}</span>
+                <div className="text-xs text-[#4B5563]">
+                  Response: <span className="font-medium text-[#0B2545]">{wh.responsePreview}</span>
                 </div>
               )}
-              <pre className="max-h-32 overflow-auto rounded border border-[#E4E4E7] bg-white p-2.5 font-mono text-[11px] text-[#18181B] leading-snug">
+              <pre className="max-h-32 overflow-auto rounded border border-[#E2DED5] bg-white p-2.5 font-mono text-[11px] text-[#0B2545] leading-snug">
                 {JSON.stringify(wh.payloadJson, null, 2)}
               </pre>
               <div className="text-right font-mono text-[10px] text-[#71717A]">
@@ -635,7 +635,7 @@ export default function AutonomousActionsPanel({
           ))}
 
           {!loading && webhooks.length === 0 && (
-            <div className="lg:col-span-2 rounded-md border border-dashed border-[#D4D4D8] p-8 text-center text-sm text-[#52525B]">
+            <div className="lg:col-span-2 rounded-md border border-dashed border-[#D1CCC0] p-8 text-center text-sm text-[#4B5563]">
               No webhook deliveries captured yet. Click <strong>Send Test Webhook</strong> above to test live JSON webhook dispatch.
             </div>
           )}

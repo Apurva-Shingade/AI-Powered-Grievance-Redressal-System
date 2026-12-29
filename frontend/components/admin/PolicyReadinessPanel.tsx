@@ -129,15 +129,15 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
   };
 
   return (
-    <section className="rounded-lg border border-[#E4E4E7] bg-white p-6 space-y-5">
+    <section className="rounded-lg border border-[#E2DED5] bg-white p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]">
             <ShieldCheck size={18} />
           </div>
           <div>
-            <h3 className="text-lg font-extrabold text-[#18181B]">Policy Gate, Case Memory & Integrations</h3>
-            <p className="mt-1 text-sm text-[#52525B]">
+            <h3 className="text-lg font-extrabold text-[#0B2545]">Policy Gate, Case Memory & Integrations</h3>
+            <p className="mt-1 text-sm text-[#4B5563]">
               Runtime readiness for stateful LangGraph policy checkpoints, Master CSV ground truth, ChromaDB RAG memory, Langfuse telemetry, and PII-free webhook outbox.
             </p>
           </div>
@@ -147,7 +147,7 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             type="button"
             disabled={loading}
             onClick={() => void load()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D4D4D8] bg-white px-3 text-xs font-bold text-[#18181B] hover:bg-[#F4F4F5] disabled:opacity-50 cursor-pointer"
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#D1CCC0] bg-white px-3 text-xs font-bold text-[#0B2545] hover:bg-[#EFECE6] disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
             Refresh Status
@@ -156,7 +156,7 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             <button
               type="button"
               onClick={() => setShowAddRow((prev) => !prev)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#18181B] px-3 text-xs font-bold text-white hover:bg-[#27272A] cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#0B2545] px-3 text-xs font-bold text-white hover:bg-[#133B6B] cursor-pointer"
             >
               <Plus size={13} />
               {showAddRow ? "Close Rule Form" : "Add Ground Truth Rule"}
@@ -170,23 +170,23 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
 
       {status && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#52525B]">
+          <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#4B5563]">
               <Cpu size={14} className="text-[#1D4ED8]" />
               <span>LangGraph Policy Gate</span>
             </div>
-            <div className="mt-1.5 text-sm font-bold text-[#18181B]">
+            <div className="mt-1.5 text-sm font-bold text-[#0B2545]">
               {status.policy_gate.ready ? "Active" : "Degraded"} · {status.policy_gate.checkpoint}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-[#71717A]">{status.policy_gate.version}</div>
           </div>
 
-          <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#52525B]">
+          <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#4B5563]">
               <FileSpreadsheet size={14} className="text-[#047857]" />
               <span>Master CSV Ground Truth</span>
             </div>
-            <div className="mt-1.5 text-sm font-bold text-[#18181B]">
+            <div className="mt-1.5 text-sm font-bold text-[#0B2545]">
               {status.master_csv.rows} Rule{status.master_csv.rows === 1 ? "" : "s"}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-[#71717A]">
@@ -194,23 +194,23 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             </div>
           </div>
 
-          <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#52525B]">
+          <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#4B5563]">
               <Database size={14} className="text-[#1D4ED8]" />
               <span>ChromaDB Case Memory</span>
             </div>
-            <div className="mt-1.5 text-sm font-bold text-[#18181B]">
+            <div className="mt-1.5 text-sm font-bold text-[#0B2545]">
               {status.case_memory.ready ? `${status.case_memory.indexed_cases} Indexed` : "Unavailable"}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-[#71717A]">PII-sanitized precedent store</div>
           </div>
 
-          <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5">
-            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#52525B]">
+          <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase text-[#4B5563]">
               <Webhook size={14} className="text-[#B45309]" />
               <span>Telemetry & Outbox</span>
             </div>
-            <div className="mt-1.5 text-sm font-bold text-[#18181B]">
+            <div className="mt-1.5 text-sm font-bold text-[#0B2545]">
               Langfuse: {status.observability_enabled ? "On" : "Off"} · Webhook: {status.dispatch_webhook_configured ? "On" : "Off"}
             </div>
             <div className="mt-0.5 font-mono text-[11px] text-[#71717A]">
@@ -221,14 +221,14 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
       )}
 
       {showAddRow && isDistrict && (
-        <form onSubmit={handleAddRow} className="grid grid-cols-1 gap-3 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-4 md:grid-cols-3">
+        <form onSubmit={handleAddRow} className="grid grid-cols-1 gap-3 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 md:grid-cols-3">
           <input
             required
             maxLength={60}
             value={newRow.case_id}
             onChange={(event) => setNewRow({ ...newRow, case_id: event.target.value })}
             placeholder="Case ID (e.g. GT-WATER-01)"
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           />
           <input
             required
@@ -236,12 +236,12 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             value={newRow.category}
             onChange={(event) => setNewRow({ ...newRow, category: event.target.value })}
             placeholder="Category"
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           />
           <select
             value={newRow.tier}
             onChange={(event) => setNewRow({ ...newRow, tier: event.target.value as typeof newRow.tier })}
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           >
             <option value="TYPE_1_SENSITIVE">TYPE_1_SENSITIVE</option>
             <option value="TYPE_2_AUTOMATED">TYPE_2_AUTOMATED</option>
@@ -250,7 +250,7 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
           <select
             value={newRow.priority}
             onChange={(event) => setNewRow({ ...newRow, priority: event.target.value as typeof newRow.priority })}
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           >
             <option value="Critical">Critical</option>
             <option value="High">High</option>
@@ -261,7 +261,7 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
           <select
             value={newRow.authority_id}
             onChange={(event) => setNewRow({ ...newRow, authority_id: event.target.value })}
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           >
             <option value="">Default authority</option>
             {authorities.filter((a) => a.active).map((auth) => (
@@ -275,7 +275,7 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             value={newRow.region}
             onChange={(event) => setNewRow({ ...newRow, region: event.target.value })}
             placeholder="Region / Ward (optional)"
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]"
           />
           <input
             required
@@ -284,19 +284,19 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
             value={newRow.description}
             onChange={(event) => setNewRow({ ...newRow, description: event.target.value })}
             placeholder="Canonical grievance description to match against"
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B] md:col-span-3"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] md:col-span-3"
           />
           <input
             maxLength={1200}
             value={newRow.resolution_note}
             onChange={(event) => setNewRow({ ...newRow, resolution_note: event.target.value })}
             placeholder="Approved precedent resolution note (optional)"
-            className="h-9 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B] md:col-span-2"
+            className="h-9 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545] md:col-span-2"
           />
           <button
             type="submit"
             disabled={saving}
-            className="inline-flex h-9 items-center justify-center rounded-md bg-[#18181B] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+            className="inline-flex h-9 items-center justify-center rounded-md bg-[#0B2545] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
           >
             {saving ? "Saving…" : "Save to Master CSV"}
           </button>
@@ -304,17 +304,17 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
       )}
 
       {rows.length > 0 && (
-        <div className="border-t border-[#E4E4E7] pt-4">
-          <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#52525B]">
+        <div className="border-t border-[#E2DED5] pt-4">
+          <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#4B5563]">
             Configured Master CSV Ground Truth Rules ({rows.length})
           </h4>
           <div className="space-y-1.5 text-xs">
             {rows.slice(0, 8).map((row) => (
-              <div key={row.case_id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2">
+              <div key={row.case_id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2DED5] bg-[#F7F5F0] px-3 py-2">
                 <div className="min-w-0">
-                  <strong className="font-mono text-[#18181B]">{row.case_id}</strong>{" "}
+                  <strong className="font-mono text-[#0B2545]">{row.case_id}</strong>{" "}
                   <span className="text-[#1D4ED8] font-semibold">· {row.category}</span>{" "}
-                  <span className="text-[#52525B]">— {row.description}</span>
+                  <span className="text-[#4B5563]">— {row.description}</span>
                 </div>
                 <span className="font-mono text-[11px] font-bold text-[#047857] shrink-0">
                   {row.tier} · {row.priority}
@@ -326,17 +326,17 @@ export default function PolicyReadinessPanel({ authorities }: { authorities: Aut
       )}
 
       {webhooks.length > 0 && (
-        <div className="border-t border-[#E4E4E7] pt-4">
-          <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#52525B]">
+        <div className="border-t border-[#E2DED5] pt-4">
+          <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#4B5563]">
             Recent PII-Free Webhook Outbox Events
           </h4>
           <div className="space-y-1.5 text-xs">
             {webhooks.slice(0, 5).map((item) => (
-              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5">
-                <span className="font-mono text-[#18181B]">
+              <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2DED5] bg-[#F7F5F0] px-3 py-1.5">
+                <span className="font-mono text-[#0B2545]">
                   {item.event_type} · {item.idempotency_key}
                 </span>
-                <span className="font-mono text-[11px] font-bold text-[#52525B]">
+                <span className="font-mono text-[11px] font-bold text-[#4B5563]">
                   {item.status} ({item.attempts} attempt{item.attempts === 1 ? "" : "s"})
                 </span>
               </div>

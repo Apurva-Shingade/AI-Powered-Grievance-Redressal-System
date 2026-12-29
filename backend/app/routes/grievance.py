@@ -8,6 +8,7 @@ import time
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
@@ -25,6 +26,20 @@ from app.services.incident_service import (
     format_incident_code,
     format_ticket_code,
     propagate_incident_status,
+)
+from app.services.live_policy_lab import (
+    SnapshotDepartment,
+    _ensure_authority_for_department,
+    advance_case_escalation,
+    load_active_field_defs_from_db,
+    resolve_effective_rule_for_case,
+    validate_answers_against_fields,
+)
+from app.services.live_policy_manager import (
+    _compute_missing_fields,
+    _map_department_to_authority,
+    resolve_live_rule,
+    supplement_missing_fields,
 )
 from app.services.observability_service import (
     derive_decision_and_badge,
@@ -57,8 +72,10 @@ STATUS_VALUES = {
     "OPEN",
     "ASSIGNED",
     "HUMAN_REVIEW",
+    "HUMAN_VERIFICATION_REQUIRED",
     "IN_PROGRESS",
     "RESOLVED",
+    "CLOSED",
     "CLARIFICATION_NEEDED",
 }
 
@@ -278,7 +295,35 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "autonomous_actions_count": len(grievance.action_logs or []),
         "audit_url": f"/grievance/{grievance.id}/actions",
         "langfuse_trace_url": policy_details.get("langfuse_trace_url"),
+        "category_id": grievance.category_id,
+        "department_id": grievance.department_id,
+        "policy_version_applied": grievance.policy_version_applied,
+        "missing_fields_json": list(grievance.missing_fields_json or []),
+        "invalid_fields_json": list(grievance.invalid_fields_json or []),
+        "custom_fields_json": dict(grievance.custom_fields_json or {}),
+        "sla_deadline": grievance.sla_deadline,
+        "taluka": grievance.taluka,
+        "identity_protected": bool(grievance.identity_protected),
+        "human_review_required": bool(grievance.human_review_required),
+        "evidence_mode": grievance.evidence_mode or "default",
+        "escalation_hours": grievance.escalation_hours or "24|12",
+        "escalation_level": int(grievance.escalation_level or 0),
+        "escalation_timer_due_at": grievance.escalation_timer_due_at,
+        "overdue_flagged": bool(grievance.overdue_flagged),
     }
+
+
+def _resolve_grievance_numeric_id(grievance_ref: str) -> int:
+    cleaned = (grievance_ref or "").strip().upper()
+    if cleaned.startswith("GRV-"):
+        cleaned = cleaned[4:]
+    try:
+        parsed = int(cleaned)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Grievance not found") from exc
+    if parsed <= 0:
+        raise HTTPException(status_code=404, detail="Grievance not found")
+    return parsed
 
 
 def _get_grievance(db: Session, grievance_id: int) -> models.Grievance:
@@ -411,6 +456,85 @@ def _process_grievance_submission(
         _apply_csv_category_hint(triage, category_hint, authorities_list)
     intent_ms = round((time.perf_counter() - t_intent_started) * 1000.0, 2)
 
+    live_rule = resolve_live_rule(
+        db,
+        category_id=payload.category_id,
+        category_name=triage.get("category"),
+    )
+    taluka_val = (payload.taluka or payload.ward or payload.region or "").strip() or None
+    effective_rule = (
+        resolve_effective_rule_for_case(
+            db,
+            category_id=live_rule.category_id,
+            taluka=taluka_val,
+        )
+        if live_rule is not None
+        else None
+    )
+    live_auth = None
+    live_sla_days: Optional[int] = None
+    identity_protected = False
+    human_review_required = bool(triage["tier"] == "TYPE_1_SENSITIVE")
+    evidence_mode = "default"
+    escalation_hours = "24|12"
+    effective_dept_id: Optional[str] = None
+    effective_assignee: Optional[str] = None
+
+    if live_rule is not None and effective_rule is not None:
+        effective_dept_id = str(effective_rule["department_id"])
+        effective_assignee = effective_rule.get("default_assignee")
+        identity_protected = bool(effective_rule["identity_protected"])
+        human_review_required = bool(effective_rule["human_review_required"] or human_review_required)
+        evidence_mode = str(effective_rule["evidence_mode"] or "default")
+        escalation_hours = str(effective_rule["escalation_hours"] or "24|12")
+
+        if payload.category_id and triage["tier"] != "TYPE_1_SENSITIVE":
+            triage["category"] = live_rule.category_name
+        if effective_rule["sensitive"] and triage["tier"] != "TYPE_1_SENSITIVE":
+            triage["tier"] = "TYPE_1_SENSITIVE"
+            triage["tierLabel"] = "Type 1 · Protected Human Review"
+            triage["priority"] = "Critical"
+            triage["status"] = "HUMAN_REVIEW"
+        elif identity_protected and triage["tier"] != "TYPE_1_SENSITIVE":
+            triage["tier"] = "TYPE_1_SENSITIVE"
+            triage["tierLabel"] = "Type 1 · Protected Identity Review"
+            triage["status"] = "HUMAN_REVIEW"
+        elif human_review_required and triage["tier"] == "TYPE_2_AUTOMATED":
+            triage["status"] = "HUMAN_REVIEW"
+
+        dept_row = (
+            db.query(models.DepartmentDirectory)
+            .filter(models.DepartmentDirectory.department_id == effective_dept_id)
+            .first()
+        )
+        if dept_row is not None:
+            live_auth = _ensure_authority_for_department(
+                db,
+                dept=SnapshotDepartment(
+                    department_id=dept_row.department_id,
+                    department_name=dept_row.department_name,
+                    service_scope=dept_row.service_scope,
+                    jurisdiction_type=dept_row.jurisdiction_type,
+                    jurisdiction_mapping=dept_row.jurisdiction_mapping,
+                    contact_email_demo=dept_row.contact_email_demo,
+                    contact_channel=dept_row.contact_channel,
+                    mock_webhook_id=dept_row.mock_webhook_id,
+                    is_real_contact=bool(dept_row.is_real_contact),
+                    notes=dept_row.notes,
+                ),
+                sensitive=bool(effective_rule["sensitive"]),
+            )
+        if live_auth is None:
+            live_auth = _map_department_to_authority(
+                db,
+                department_id=effective_dept_id,
+                department_name=str(effective_rule.get("department_name") or ""),
+                sensitive=bool(effective_rule["sensitive"]),
+            )
+        if live_auth is not None and not effective_rule["sensitive"]:
+            triage["suggestedAuthorityId"] = live_auth.id
+        live_sla_days = max(1, int(effective_rule["sla_days"] or 1))
+
     t_cluster_started = time.perf_counter()
     duplicate = find_duplicate_candidate(
         db,
@@ -432,7 +556,35 @@ def _process_grievance_submission(
 
     initial_authority_id = triage["suggestedAuthorityId"]
     initial_assigned = next((a for a in authorities_list if a["id"] == initial_authority_id), None)
-    initial_sla_hours = int((initial_assigned or {}).get("sla_hours") or 24)
+    initial_sla_hours = (
+        live_sla_days * 24
+        if live_sla_days is not None
+        else int((initial_assigned or {}).get("sla_hours") or 24)
+    )
+    now_utc = datetime.utcnow()
+    sla_deadline_dt = (
+        now_utc + timedelta(days=live_sla_days)
+        if live_sla_days is not None
+        else now_utc + timedelta(hours=initial_sla_hours)
+    )
+    custom_fields_dict = dict(payload.custom_fields or {})
+    field_defs_db = load_active_field_defs_from_db(db) if live_rule is not None else {}
+    req_dicts_live = list(live_rule.required_fields_json or []) if live_rule is not None else []
+    req_ids_live = [f["name"] for f in req_dicts_live if isinstance(f, dict) and f.get("name")]
+    if field_defs_db and req_ids_live and any(fid in field_defs_db for fid in req_ids_live):
+        field_check = validate_answers_against_fields(req_ids_live, field_defs_db, custom_fields_dict)
+        missing_fields_list = field_check["followup_required"]
+        invalid_fields_list = field_check["invalid"]
+    else:
+        missing_fields_list = _compute_missing_fields(req_dicts_live, custom_fields_dict)
+        invalid_fields_list = []
+
+    effective_landmark = payload.landmark
+    if not effective_landmark:
+        candidate_landmark = custom_fields_dict.get("nearest_landmark") or custom_fields_dict.get("landmark")
+        if isinstance(candidate_landmark, str) and candidate_landmark.strip():
+            effective_landmark = candidate_landmark.strip()[:240]
+
     dup_work_order_id = (
         (
             duplicate["root_incident"].work_order_id
@@ -451,7 +603,23 @@ def _process_grievance_submission(
         longitude=str(longitude) if longitude is not None else None,
         solution=None,
         status=triage["status"],
+        created_at=now_utc,
         user_id=current_user.id,
+        category_id=live_rule.category_id if live_rule is not None else payload.category_id,
+        department_id=effective_dept_id or (live_rule.department_id if live_rule is not None else None),
+        policy_version_applied=int(live_rule.policy_version) if live_rule is not None else 1,
+        missing_fields_json=missing_fields_list,
+        invalid_fields_json=invalid_fields_list,
+        custom_fields_json=custom_fields_dict,
+        sla_deadline=sla_deadline_dt,
+        taluka=taluka_val[:120] if taluka_val else None,
+        identity_protected=identity_protected,
+        human_review_required=human_review_required,
+        evidence_mode=evidence_mode,
+        escalation_hours=escalation_hours,
+        escalation_level=0,
+        escalation_triggers_json=[],
+        overdue_flagged=False,
     )
 
     try:
@@ -468,22 +636,41 @@ def _process_grievance_submission(
             work_order_id=dup_work_order_id,
         )
         cluster_total_ms = round(cluster_detect_ms + (time.perf_counter() - t_attach_started) * 1000.0, 2)
+        use_snapshot_assignee = bool(
+            effective_assignee
+            and (
+                (effective_rule and effective_rule.get("local_rule_matched"))
+                or (live_rule is not None and (live_rule.policy_version or 1) > 1)
+            )
+        )
         grievance.triage = models.GrievanceTriage(
             tier=triage["tier"],
             tier_label=triage["tierLabel"],
             title=triage["title"] or payload.description[:74],
             assigned_authority_id=initial_authority_id,
+            assigned_officer_name=(
+                effective_assignee[:160] if use_snapshot_assignee else None
+            ),
+            assigned_officer_role=(
+                f"Policy V{live_rule.policy_version} Owner"
+                if (live_rule is not None and use_snapshot_assignee)
+                else None
+            ),
             confidence=triage["confidence"],
             ai_reasoning=triage["aiReasoning"],
             action_plan=triage["actionPlan"],
             work_order_id=None,
-            sla_eta=triage["slaEta"],
+            sla_eta=(
+                f"{live_sla_days}d Policy V{live_rule.policy_version} SLA"
+                if live_rule is not None
+                else triage["slaEta"]
+            ),
             source=payload.source,
             language=payload.language,
             ward=payload.ward,
-            landmark=payload.landmark,
+            landmark=effective_landmark,
             pin_code=payload.pin_code,
-            sla_due_at=datetime.utcnow() + timedelta(hours=initial_sla_hours),
+            sla_due_at=sla_deadline_dt,
         )
         db.flush()
 
@@ -505,7 +692,7 @@ def _process_grievance_submission(
                 execute_actions=True,
                 db=db,
                 grievance_id=grievance.id,
-                citizen_email=current_user.email,
+                citizen_email="PROTECTED_CITIZEN" if identity_protected else current_user.email,
                 ward=payload.ward,
                 region=region,
                 root_incident_id=root_incident.incident_code or format_incident_code(root_incident.id),
@@ -518,20 +705,36 @@ def _process_grievance_submission(
         grievance.category = triage["category"]
         grievance.priority = triage["priority"]
         grievance.region = payload.ward or payload.region or triage["region"] or region
-        authority_id = (
-            (grievance.triage.assigned_authority_id if grievance.triage else None)
-            or triage["suggestedAuthorityId"]
-        )
+        if live_rule is not None and live_auth is not None and not (effective_rule and effective_rule.get("sensitive")):
+            authority_id = live_auth.id
+        else:
+            authority_id = (
+                (grievance.triage.assigned_authority_id if grievance.triage else None)
+                or triage["suggestedAuthorityId"]
+            )
         assigned = next((a for a in authorities_list if a["id"] == authority_id), None)
         sla_hours = int((assigned or {}).get("sla_hours") or initial_sla_hours)
 
         grievance.triage.tier = triage["tier"]
         grievance.triage.tier_label = triage["tierLabel"]
         grievance.triage.assigned_authority_id = authority_id
+        if effective_assignee and (
+            use_snapshot_assignee or not grievance.triage.assigned_officer_name
+        ):
+            grievance.triage.assigned_officer_name = effective_assignee[:160]
+        if live_rule is not None and (
+            use_snapshot_assignee or not grievance.triage.assigned_officer_role
+        ):
+            grievance.triage.assigned_officer_role = f"Policy V{live_rule.policy_version} Owner"
         grievance.triage.ai_reasoning = triage["aiReasoning"]
-        if triage["tier"] != "TYPE_2_AUTOMATED":
+        if human_review_required and grievance.status == "AI Auto-Dispatched":
+            grievance.status = "HUMAN_REVIEW"
+        if live_rule is not None and live_sla_days is not None and triage["tier"] != "TYPE_1_SENSITIVE":
+            grievance.triage.sla_eta = f"{live_sla_days}d Policy V{live_rule.policy_version} SLA"
+            grievance.triage.sla_due_at = sla_deadline_dt
+        elif triage["tier"] != "TYPE_2_AUTOMATED":
             grievance.triage.sla_eta = triage["slaEta"]
-            grievance.triage.sla_due_at = datetime.utcnow() + timedelta(hours=sla_hours)
+            grievance.triage.sla_due_at = now_utc + timedelta(hours=sla_hours)
         if duplicate and not grievance.triage.work_order_id:
             grievance.triage.action_plan = (
                 "Linked to an existing root incident. The existing field dispatch is shared; "
@@ -565,10 +768,10 @@ def _process_grievance_submission(
         actions = [
             models.GrievanceAction(
                 grievance_id=grievance.id,
-                actor=current_user.email,
-                actor_user_id=current_user.id,
+                actor="PROTECTED_CITIZEN" if identity_protected else current_user.email,
+                actor_user_id=None if identity_protected else current_user.id,
                 action="GRIEVANCE_SUBMITTED",
-                details={"ticket_id": ticket_id},
+                details={"ticket_id": ticket_id, "identity_protected": identity_protected},
             ),
             models.GrievanceAction(
                 grievance_id=grievance.id,
@@ -940,108 +1143,125 @@ async def batch_csv_intake(
             detail=f"Batch CSV supports up to {BATCH_CSV_MAX_ROWS} rows per upload (received {len(rows)}).",
         )
 
-    authorities = get_cached_public_authorities(db)
-    results: list[schemas.BatchCsvRowResult] = []
-    tier_counts: dict[str, int] = {
-        "TIER_1_SENSITIVE": 0,
-        "TIER_2_ROUTINE": 0,
-        "TIER_3_CLARIFICATION": 0,
-    }
-    processed_count = 0
-    failed_count = 0
-    duplicate_grouped_count = 0
+    def _run_batch_rows_sync() -> dict:
+        with SessionLocal() as batch_db:
+            user_obj = batch_db.query(models.User).filter(models.User.id == current_user.id).first()
+            if not user_obj:
+                raise HTTPException(status_code=401, detail="Authenticated user record not found")
+            authorities = get_cached_public_authorities(batch_db)
+            results: list[schemas.BatchCsvRowResult] = []
+            tier_counts: dict[str, int] = {
+                "TIER_1_SENSITIVE": 0,
+                "TIER_2_ROUTINE": 0,
+                "TIER_3_CLARIFICATION": 0,
+            }
+            processed_count = 0
+            failed_count = 0
+            duplicate_grouped_count = 0
 
-    for idx, raw_row in enumerate(rows, start=1):
-        norm_row = {
-            _normalize_csv_header(k): ("" if v is None else str(v))
-            for k, v in raw_row.items()
-            if k is not None
-        }
-        description_val = _pick_csv_value(norm_row, description_aliases)
-        if not description_val:
-            failed_count += 1
-            results.append(
-                schemas.BatchCsvRowResult(
-                    row_number=idx,
-                    status="SKIPPED",
-                    error="Blank complaint text",
-                )
-            )
-            continue
+            for idx, raw_row in enumerate(rows, start=1):
+                norm_row = {
+                    _normalize_csv_header(k): ("" if v is None else str(v))
+                    for k, v in raw_row.items()
+                    if k is not None
+                }
+                description_val = _pick_csv_value(norm_row, description_aliases)
+                if not description_val:
+                    failed_count += 1
+                    results.append(
+                        schemas.BatchCsvRowResult(
+                            row_number=idx,
+                            status="SKIPPED",
+                            error="Blank complaint text",
+                        )
+                    )
+                    continue
 
-        ward_val = _pick_csv_value(norm_row, ("ward", "locality", "location", "taluka", "region", "area"))
-        lat_val = _parse_optional_coord(_pick_csv_value(norm_row, ("latitude", "lat")), -90.0, 90.0)
-        lon_val = _parse_optional_coord(_pick_csv_value(norm_row, ("longitude", "lon", "lng")), -180.0, 180.0)
-        category_hint = _pick_csv_value(norm_row, ("category", "category_name", "department"))
-        lang_val = _normalize_csv_language(_pick_csv_value(norm_row, ("language", "lang")))
-        landmark_val = _pick_csv_value(norm_row, ("landmark",))
-        pin_val = _pick_csv_value(norm_row, ("pin_code", "pincode", "postal_code"))
+                ward_val = _pick_csv_value(norm_row, ("ward", "locality", "location", "taluka", "region", "area"))
+                lat_val = _parse_optional_coord(_pick_csv_value(norm_row, ("latitude", "lat")), -90.0, 90.0)
+                lon_val = _parse_optional_coord(_pick_csv_value(norm_row, ("longitude", "lon", "lng")), -180.0, 180.0)
+                category_hint = _pick_csv_value(norm_row, ("category", "category_name", "department"))
+                lang_val = _normalize_csv_language(_pick_csv_value(norm_row, ("language", "lang")))
+                landmark_val = _pick_csv_value(norm_row, ("landmark",))
+                pin_val = _pick_csv_value(norm_row, ("pin_code", "pincode", "postal_code"))
 
-        try:
-            row_payload = schemas.GrievanceCreate(
-                description=description_val[:5000],
-                ward=ward_val[:180] if ward_val else None,
-                region=ward_val[:150] if ward_val else None,
-                landmark=landmark_val[:240] if landmark_val else None,
-                pin_code=pin_val[:20] if pin_val else None,
-                latitude=lat_val,
-                longitude=lon_val,
-                language=lang_val,
-                source="Web Portal",
-                session_id=f"batch-{secrets.token_hex(16)}",
-            )
-            _, run_meta = _process_grievance_submission(
-                db,
-                payload=row_payload,
-                current_user=current_user,
-                authorities=authorities,
-                category_hint=category_hint,
-            )
-            processed_count += 1
-            tier_key = str(run_meta["policy_tier"])
-            tier_counts[tier_key] = tier_counts.get(tier_key, 0) + 1
-            if run_meta["is_grouped"]:
-                duplicate_grouped_count += 1
-            results.append(
-                schemas.BatchCsvRowResult(
-                    row_number=idx,
-                    status="PROCESSED",
-                    grievance_id=run_meta["grievance_id"],
-                    trace_id=run_meta["trace_id"],
-                    root_incident_id=run_meta["root_incident_id"],
-                    is_grouped=bool(run_meta["is_grouped"]),
-                    category=run_meta["category"],
-                    ward=run_meta["ward"],
-                    policy_tier=run_meta["policy_tier"],
-                    decision=run_meta["decision"],
-                    work_order_id=run_meta["work_order_id"],
-                    precedent_count=run_meta["precedent_count"],
-                    top_precedent_id=run_meta["top_precedent_id"],
-                    top_precedent_similarity=run_meta["top_precedent_similarity"],
-                    total_latency_ms=run_meta["total_latency_ms"],
-                    langfuse_url=run_meta["langfuse_url"],
-                )
-            )
-        except Exception as exc:
-            db.rollback()
-            failed_count += 1
-            results.append(
-                schemas.BatchCsvRowResult(
-                    row_number=idx,
-                    status="FAILED",
-                    error=str(exc)[:200],
-                )
-            )
+                try:
+                    row_payload = schemas.GrievanceCreate(
+                        description=description_val[:5000],
+                        ward=ward_val[:180] if ward_val else None,
+                        region=ward_val[:150] if ward_val else None,
+                        landmark=landmark_val[:240] if landmark_val else None,
+                        pin_code=pin_val[:20] if pin_val else None,
+                        latitude=lat_val,
+                        longitude=lon_val,
+                        language=lang_val,
+                        source="Web Portal",
+                        session_id=f"batch-{secrets.token_hex(16)}",
+                    )
+                    _, run_meta = _process_grievance_submission(
+                        batch_db,
+                        payload=row_payload,
+                        current_user=user_obj,
+                        authorities=authorities,
+                        category_hint=category_hint,
+                    )
+                    processed_count += 1
+                    tier_key = str(run_meta["policy_tier"])
+                    tier_counts[tier_key] = tier_counts.get(tier_key, 0) + 1
+                    if run_meta["is_grouped"]:
+                        duplicate_grouped_count += 1
+                    results.append(
+                        schemas.BatchCsvRowResult(
+                            row_number=idx,
+                            status="PROCESSED",
+                            grievance_id=run_meta["grievance_id"],
+                            trace_id=run_meta["trace_id"],
+                            root_incident_id=run_meta["root_incident_id"],
+                            is_grouped=bool(run_meta["is_grouped"]),
+                            category=run_meta["category"],
+                            ward=run_meta["ward"],
+                            policy_tier=run_meta["policy_tier"],
+                            decision=run_meta["decision"],
+                            work_order_id=run_meta["work_order_id"],
+                            precedent_count=run_meta["precedent_count"],
+                            top_precedent_id=run_meta["top_precedent_id"],
+                            top_precedent_similarity=run_meta["top_precedent_similarity"],
+                            total_latency_ms=run_meta["total_latency_ms"],
+                            langfuse_url=run_meta["langfuse_url"],
+                        )
+                    )
+                except Exception as exc:
+                    batch_db.rollback()
+                    failed_count += 1
+                    results.append(
+                        schemas.BatchCsvRowResult(
+                            row_number=idx,
+                            status="FAILED",
+                            error=str(exc)[:200],
+                        )
+                    )
 
-    sla_alerts_created = 0
-    if processed_count > 0:
-        try:
-            _, sla_counts = evaluate_sla_risks(db, create_alerts=True)
-            db.commit()
-            sla_alerts_created = int(sla_counts.get("alerts_created") or 0)
-        except Exception:
-            db.rollback()
-            logger.exception("batch_sla_evaluation_failed")
+            sla_alerts_created = 0
+            if processed_count > 0:
+                try:
+                    _, sla_counts = evaluate_sla_risks(batch_db, create_alerts=True)
+                    batch_db.commit()
+                    sla_alerts_created = int(sla_counts.get("alerts_created") or 0)
+                except Exception:
+                    batch_db.rollback()
+                    logger.exception("batch_sla_evaluation_failed")
+
+            return {
+                "processed_count": processed_count,
+                "failed_count": failed_count,
+                "duplicate_grouped_count": duplicate_grouped_count,
+                "tier_counts": tier_counts,
+                "sla_alerts_created": sla_alerts_created,
+                "results": results,
+            }
+
+    batch_summary = await run_in_threadpool(_run_batch_rows_sync)
+    if batch_summary["processed_count"] > 0:
         invalidate_analytics_cache()
         background_tasks.add_task(_deliver_pending_webhooks_bg)
 
@@ -1049,13 +1269,13 @@ async def batch_csv_intake(
     return schemas.BatchCsvUploadResponse(
         filename=(file.filename or "judge_batch.csv")[:180],
         total_rows=len(rows),
-        processed_count=processed_count,
-        failed_count=failed_count,
-        duplicate_grouped_count=duplicate_grouped_count,
-        tier_counts=tier_counts,
-        sla_alerts_created=sla_alerts_created,
+        processed_count=batch_summary["processed_count"],
+        failed_count=batch_summary["failed_count"],
+        duplicate_grouped_count=batch_summary["duplicate_grouped_count"],
+        tier_counts=batch_summary["tier_counts"],
+        sla_alerts_created=batch_summary["sla_alerts_created"],
         total_batch_latency_ms=total_batch_latency_ms,
-        results=results,
+        results=batch_summary["results"],
     )
 
 
@@ -1139,7 +1359,7 @@ def _sla_alert_payload(alert: models.SupervisorAlert) -> dict:
         "authority_id": alert.authority_id,
         "authority_name": authority.name if authority else None,
         "category": grievance.category,
-        "status": "CLOSED" if grievance.status == "Resolved" or stale_window else ("ACKNOWLEDGED" if alert.acknowledged_at else "OPEN"),
+        "status": "CLOSED" if grievance.status in {"Resolved", "RESOLVED", "CLOSED"} or stale_window else ("ACKNOWLEDGED" if alert.acknowledged_at else "OPEN"),
         "sla_due_at": grievance.triage.sla_due_at if grievance.triage else None,
         "created_at": alert.created_at,
         "acknowledged_at": alert.acknowledged_at,
@@ -1281,12 +1501,18 @@ def update_grievance_status(
     if actor_authority.tier_level != "DISTRICT" and triage and triage.assigned_authority_id != actor_authority.id:
         raise HTTPException(status_code=403, detail="Only the assigned authority may update this grievance")
     note = payload.resolution_note.strip() if payload and payload.resolution_note else None
-    is_sensitive = bool(triage and triage.tier == "TYPE_1_SENSITIVE")
-    if is_sensitive and next_status in {"Resolved", "RESOLVED"} and not note:
-        raise HTTPException(
-            status_code=400,
-            detail="A human resolution note is required to resolve a sensitive grievance",
-        )
+    is_sensitive = bool((triage and triage.tier == "TYPE_1_SENSITIVE") or grievance.human_review_required or grievance.identity_protected)
+    if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
+        if (grievance.evidence_mode or "").lower() == "officer_note" and not note:
+            raise HTTPException(
+                status_code=400,
+                detail="Policy evidence_mode=officer_note requires a human officer resolution note before closing.",
+            )
+        if is_sensitive and not note:
+            raise HTTPException(
+                status_code=400,
+                detail="A human resolution note is required to resolve a sensitive or protected grievance",
+            )
 
     root_incident = grievance.incident_membership.root_incident if grievance.incident_membership else None
     updated_grievances: list[models.Grievance]
@@ -1306,7 +1532,7 @@ def update_grievance_status(
         previous_status = grievance.status
         grievance.status = next_status
         if triage:
-            if next_status in {"Resolved", "RESOLVED"}:
+            if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
                 triage.resolved_at = triage.resolved_at or datetime.utcnow()
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"
@@ -1513,7 +1739,7 @@ def reopen_grievance(
     grievance = _get_grievance(db, grievance_id)
     if user.role != models.UserRole.user or grievance.user_id != user.id:
         raise HTTPException(status_code=404, detail="Grievance not found")
-    if grievance.status not in {"Resolved", "RESOLVED"}:
+    if grievance.status not in {"Resolved", "RESOLVED", "CLOSED"}:
         raise HTTPException(status_code=409, detail="Only a resolved grievance can be disputed")
     district = db.query(models.Authority).filter(
         models.Authority.is_apex.is_(True), models.Authority.active.is_(True)
@@ -1521,13 +1747,19 @@ def reopen_grievance(
     if not district or not grievance.triage:
         raise HTTPException(status_code=409, detail="District review is unavailable")
     previous_status = grievance.status
+    reopen_actor = "PROTECTED_CITIZEN" if grievance.identity_protected else user.email
     grievance.status = "Escalated to Rank #1"
     grievance.triage.assigned_authority_id = district.id
     grievance.triage.transferred_at = datetime.utcnow()
     grievance.triage.resolved_at = None
     grievance.triage.solved_by_local_body = False
-    grievance.triage.sla_eta = f"{district.sla_hours}h Priority Re-Audit"
-    grievance.triage.sla_due_at = datetime.utcnow() + timedelta(hours=district.sla_hours)
+    grievance.triage.sla_eta = f"Escalation Level {min(2, int(grievance.escalation_level or 0) + 1)} · {grievance.escalation_hours}"
+    advance_case_escalation(
+        db,
+        grievance,
+        reason="CITIZEN_DISPUTE",
+        actor=reopen_actor,
+    )
     if grievance.incident_membership:
         root_inc = grievance.incident_membership.root_incident
         root_inc.status = "OPEN"
@@ -1537,7 +1769,7 @@ def reopen_grievance(
                 grievance_id=grievance.id,
                 root_incident_id=root_inc.id,
                 event_type="INCIDENT_REOPENED",
-                actor=user.email,
+                actor=reopen_actor,
                 previous_status=previous_status,
                 new_status=grievance.status,
                 message=f"Citizen disputed and reopened ticket {format_ticket_code(grievance.id)} under {root_inc.incident_code or format_incident_code(root_inc.id)}.",
@@ -1547,10 +1779,10 @@ def reopen_grievance(
     _record_action(
         db,
         grievance.id,
-        user.email,
+        reopen_actor,
         "CITIZEN_REOPENED",
         {"from": previous_status, "to": grievance.status, "authority_id": district.id},
-        user.id,
+        None if grievance.identity_protected else user.id,
     )
     db.commit()
     grievance = _get_grievance(db, grievance.id)
@@ -1563,4 +1795,30 @@ def reopen_grievance(
         status=grievance.status,
     )
     background_tasks.add_task(_post_mutation_dispatch, "REOPENED", f"GRV-{grievance.id:06d}", district.id)
+    return _grievance_payload(grievance)
+
+
+@router.patch("/{grievance_ref}/supplement", response_model=schemas.GrievanceResponse)
+@grievances_router.patch("/api/grievances/{grievance_ref}/supplement", response_model=schemas.GrievanceResponse)
+def supplement_grievance_fields(
+    grievance_ref: str,
+    payload: schemas.SupplementFieldsRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Allow citizen owner or scoped admin to submit missing dynamic schema fields without changing ticket ID."""
+    numeric_id = _resolve_grievance_numeric_id(grievance_ref)
+    grievance = _get_grievance(db, numeric_id)
+    if current_user.role == models.UserRole.admin:
+        _ensure_admin_scope(grievance, current_user, db)
+    else:
+        _ensure_owner_or_admin(grievance, current_user)
+    grievance = supplement_missing_fields(
+        db,
+        grievance=grievance,
+        submitted_fields=payload.custom_fields,
+        actor=current_user.email,
+    )
+    invalidate_analytics_cache()
+    grievance = _get_grievance(db, grievance.id)
     return _grievance_payload(grievance)

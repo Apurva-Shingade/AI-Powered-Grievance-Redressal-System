@@ -185,48 +185,61 @@ ml_pipeline/
 
 ---
 
-## Setup & Installation
+## Setup & Installation (Windows, macOS & Linux)
 
-### 1️⃣ Clone Repository
+### Option A · Docker Compose (Full Stack)
+
 ```bash
-git clone https://github.com/Krixna-Kant/AI-Powered-Grievance-Redressal-System
-cd AI-Grievance-Management-System
+# Development stack (PostgreSQL + FastAPI backend + Next.js frontend)
+docker compose up --build
+
+# Horizontal scaling stack (adds distributed ChromaDB server)
+CHROMA_SERVER_HOST=chroma CHROMA_SERVER_PORT=8000 docker compose --profile scale up --build
 ```
 
-### 🖥️ Backend Setup
+### Option B · Local Development
 
-#### Create Virtual Environment
+#### 1. Backend Setup (FastAPI)
+
+**macOS / Linux:**
 ```bash
 cd backend
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-```
-
-#### Install Dependencies
-```bash
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+python run.py
 ```
 
-#### Environment Variables
-
-Create `.env` file:
-```env
-DATABASE_URL=postgresql://username:password@localhost:5432/igrs
-JWT_SECRET=your_secret_key
-GEMINI_API_KEY=your_gemini_key
+**Windows PowerShell:**
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+.\venv\Scripts\python.exe run.py
 ```
 
-#### Run Backend
+**Multi-worker production server (Linux / Render):**
 ```bash
-uvicorn app.main:app --reload
+gunicorn app.main:app -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:${PORT:-8000} --workers ${WEB_CONCURRENCY:-2} --timeout 120
 ```
 
-### 🌐 Frontend Setup
+#### 2. Frontend Setup (Next.js)
 ```bash
 cd frontend
 npm install
+cp .env.example .env.local   # Windows PowerShell: Copy-Item .env.example .env.local
 npm run dev
 ```
+
+#### 3. Run NFR Smoke & Unit Tests
+```powershell
+cd backend
+.\venv\Scripts\python.exe -m pytest tests/test_smoke_nfr.py -v
+```
+*(macOS/Linux: `./venv/bin/python -m pytest tests/test_smoke_nfr.py -v`)*
 
 ### 🤖 ML Pipeline Setup
 

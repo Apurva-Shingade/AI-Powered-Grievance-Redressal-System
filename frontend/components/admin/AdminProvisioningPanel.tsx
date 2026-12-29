@@ -134,46 +134,46 @@ export default function AdminProvisioningPanel() {
   const targetIdSet = new Set(targets.map((target) => target.id));
 
   return (
-    <section className="rounded-lg border border-[#E4E4E7] bg-white p-6">
+    <section className="rounded-lg border border-[#E2DED5] bg-white p-6">
       <div className="flex items-start gap-3">
         <div className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]">
           <KeyRound size={18} />
         </div>
         <div>
-          <h3 className="text-lg font-extrabold text-[#18181B]">Tiered administrator provisioning</h3>
-          <p className="mt-1 text-sm text-[#52525B]">
+          <h3 className="text-lg font-extrabold text-[#0B2545]">Tiered administrator provisioning</h3>
+          <p className="mt-1 text-sm text-[#4B5563]">
             District administrators may provision Tahsil or Local Body officers. Tahsil administrators may provision Local Body officers in their jurisdiction.
           </p>
         </div>
       </div>
 
       <form onSubmit={submit} className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <input required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder="Officer name" className="h-10 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-3 text-sm text-[#18181B]" />
-        <input required type="email" maxLength={150} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Officer email" className="h-10 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-3 text-sm text-[#18181B]" />
-        <input required type="password" minLength={12} maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Temporary password (12+ chars)" className="h-10 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-3 text-sm text-[#18181B]" />
-        <select required value={authorityId} onChange={(event) => setAuthorityId(event.target.value)} className="h-10 rounded-md border border-[#D4D4D8] bg-white px-3 text-sm text-[#18181B]">
+        <input required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} placeholder="Officer name" className="h-10 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-sm text-[#0B2545]" />
+        <input required type="email" maxLength={150} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Officer email" className="h-10 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-sm text-[#0B2545]" />
+        <input required type="password" minLength={12} maxLength={72} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Temporary password (12+ chars)" className="h-10 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-sm text-[#0B2545]" />
+        <select required value={authorityId} onChange={(event) => setAuthorityId(event.target.value)} className="h-10 rounded-md border border-[#D1CCC0] bg-white px-3 text-sm text-[#0B2545]">
           {targets.map((target) => (
             <option key={target.id} value={target.id}>{target.tier_level.replace(/_/g, " ")} · {target.name}</option>
           ))}
         </select>
-        <button disabled={busy || !targets.length} type="submit" className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-[#18181B] px-4 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50 md:col-span-2 xl:col-span-4 cursor-pointer">
+        <button disabled={busy || !targets.length} type="submit" className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-[#0B2545] px-4 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50 md:col-span-2 xl:col-span-4 cursor-pointer">
           <UserPlus size={15} />{busy ? "Provisioning…" : "Create administrator"}
         </button>
       </form>
       {error && <p role="alert" className="mt-3 text-sm font-semibold text-[#B91C1C]">{error}</p>}
       {message && <p role="status" className="mt-3 text-sm font-semibold text-[#047857]">{message}</p>}
 
-      <div className="mt-6 border-t border-[#E4E4E7] pt-4">
-        <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#52525B]">Provisioned administrators in your scope</h4>
+      <div className="mt-6 border-t border-[#E2DED5] pt-4">
+        <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-[#4B5563]">Provisioned administrators in your scope</h4>
         {admins.length ? (
-          <div className="divide-y divide-[#F4F4F5]">
+          <div className="divide-y divide-[#EFECE6]">
             {admins.map((admin) => {
               const manageable = Boolean(admin.authority_id && targetIdSet.has(admin.authority_id)) && admin.email !== session?.username;
               return (
                 <div key={admin.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm">
                   <div>
-                    <span className="font-semibold text-[#18181B]">{admin.name} <span className="font-normal text-[#71717A]">· {admin.email}</span></span>
-                    <div className="text-xs font-mono text-[#52525B]">{admin.tier_level?.replace(/_/g, " ")} · {admin.authority_name}</div>
+                    <span className="font-semibold text-[#0B2545]">{admin.name} <span className="font-normal text-[#71717A]">· {admin.email}</span></span>
+                    <div className="text-xs font-mono text-[#4B5563]">{admin.tier_level?.replace(/_/g, " ")} · {admin.authority_name}</div>
                   </div>
                   {manageable && targets.length > 0 && (
                     <div className="flex items-center gap-2">
@@ -182,7 +182,7 @@ export default function AdminProvisioningPanel() {
                         value={admin.authority_id || ""}
                         disabled={mutatingId === admin.id}
                         onChange={(event) => reassignAdmin(admin.id, event.target.value)}
-                        className="h-8 rounded-md border border-[#D4D4D8] bg-white px-2 text-xs font-semibold text-[#18181B]"
+                        className="h-8 rounded-md border border-[#D1CCC0] bg-white px-2 text-xs font-semibold text-[#0B2545]"
                       >
                         {targets.map((target) => (
                           <option key={target.id} value={target.id}>{target.name}</option>
@@ -207,14 +207,14 @@ export default function AdminProvisioningPanel() {
       </div>
 
       {auditEntries.length > 0 && (
-        <div className="mt-5 border-t border-[#E4E4E7] pt-4">
-          <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#52525B]">Recent provisioning audit</h4>
-          <div className="space-y-1.5 text-xs text-[#52525B]">
+        <div className="mt-5 border-t border-[#E2DED5] pt-4">
+          <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#4B5563]">Recent provisioning audit</h4>
+          <div className="space-y-1.5 text-xs text-[#4B5563]">
             {auditEntries.slice(0, 6).map((entry) => (
-              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#FAFAFA] px-3 py-1.5 border border-[#F4F4F5]">
+              <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#F7F5F0] px-3 py-1.5 border border-[#EFECE6]">
                 <span>
-                  <strong className="text-[#18181B]">{entry.actor_email || "System"}</strong> assigned{" "}
-                  <strong className="text-[#18181B]">{entry.target_email || "Officer"}</strong> → {entry.authority_name || entry.authority_id}
+                  <strong className="text-[#0B2545]">{entry.actor_email || "System"}</strong> assigned{" "}
+                  <strong className="text-[#0B2545]">{entry.target_email || "Officer"}</strong> → {entry.authority_name || entry.authority_id}
                 </span>
                 <span className="font-mono text-[11px] text-[#71717A]">{new Date(entry.created_at).toLocaleString()}</span>
               </div>

@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 
 from fastapi import FastAPI, Request, status
@@ -26,7 +27,7 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
-from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, observability, policy, sla
+from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, observability, policy, sla, verification
 from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
@@ -36,14 +37,37 @@ from app.services.authority_service import (
 )
 from app.services.case_memory_service import case_memory_status, rebuild_case_index
 from app.services.incident_service import sync_missing_root_incidents
+from app.services.live_policy_manager import seed_policy_catalog_if_empty
 from app.services.policy_gate import close_policy_gate, configure_policy_gate, policy_gate_status
 from app.services.sla_predictor import seed_mock_grievance_history_if_empty
 from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions", "/api/observability")
+_NO_STORE_PREFIXES = (
+    "/auth/",
+    "/grievance",
+    "/api/grievances",
+    "/api/verifications",
+    "/incidents",
+    "/policy/",
+    "/api/policy",
+    "/api/sla",
+    "/api/actions",
+    "/api/observability",
+)
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
+
+
+def _warm_case_memory_in_background() -> None:
+    """Populate ChromaDB vector index outside blocking startup so `/healthz` responds quickly."""
+    try:
+        memory_state = case_memory_status()
+        if memory_state["ready"] and memory_state["indexed_cases"] == 0:
+            with SessionLocal() as bg_db:
+                rebuild_case_index(bg_db)
+    except Exception:
+        _app_logger.exception("background_case_memory_warmup_failed")
 
 
 @asynccontextmanager
@@ -55,10 +79,13 @@ async def lifespan(app: FastAPI):
         seed_demo_grievances_if_empty(db)
         seed_mock_grievance_history_if_empty(db)
         seed_department_assignees_if_empty(db)
+        seed_policy_catalog_if_empty(db)
         sync_missing_root_incidents(db)
-        memory_state = case_memory_status()
-        if memory_state["ready"] and memory_state["indexed_cases"] == 0:
-            rebuild_case_index(db)
+    threading.Thread(
+        target=_warm_case_memory_in_background,
+        name="lokvani-chroma-warmup",
+        daemon=True,
+    ).start()
     configure_policy_gate()
     load_forecast_models()
     stop_event = asyncio.Event()
@@ -87,10 +114,19 @@ class SecurityAndHardeningMiddleware:
 
         path = scope.get("path", "")
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        content_type = headers.get(b"content-type", b"").decode("latin-1").lower()
+        is_binary_photo_upload = (
+            path.endswith("/verify-repair") and "multipart/form-data" in content_type
+        )
+        effective_max_bytes = (
+            max(self.max_body_bytes, 12 * 1024 * 1024)
+            if is_binary_photo_upload
+            else self.max_body_bytes
+        )
         content_length_raw = headers.get(b"content-length")
         if content_length_raw is not None:
             try:
-                if int(content_length_raw.decode("ascii")) > self.max_body_bytes:
+                if int(content_length_raw.decode("ascii")) > effective_max_bytes:
                     await self._send_json(send, 413, "Request payload exceeds maximum allowed size.")
                     return
             except ValueError:
@@ -109,10 +145,12 @@ class SecurityAndHardeningMiddleware:
                     break
                 chunk = message.get("body", b"")
                 bytes_seen += len(chunk)
-                if bytes_seen > self.max_body_bytes:
+                if bytes_seen > effective_max_bytes:
                     await self._send_json(send, 413, "Request payload exceeds maximum allowed size.")
                     return
-                if b"\x00" in chunk or _JSON_NUL_ESCAPE_RE.search(chunk):
+                if not is_binary_photo_upload and (
+                    b"\x00" in chunk or _JSON_NUL_ESCAPE_RE.search(chunk)
+                ):
                     await self._send_json(send, 400, "Request body contains invalid NUL bytes.")
                     return
                 chunks.append(chunk)
@@ -120,7 +158,7 @@ class SecurityAndHardeningMiddleware:
                     break
 
             full_body = b"".join(chunks)
-            if _JSON_NUL_ESCAPE_RE.search(full_body):
+            if not is_binary_photo_upload and _JSON_NUL_ESCAPE_RE.search(full_body):
                 await self._send_json(send, 400, "Request body contains invalid NUL bytes.")
                 return
             consumed = False
@@ -145,6 +183,7 @@ class SecurityAndHardeningMiddleware:
                     (b"referrer-policy", b"strict-origin-when-cross-origin"),
                     (b"permissions-policy", b"camera=(), geolocation=(self), microphone=(self)"),
                     (b"x-process-time", f"{elapsed_ms}ms".encode("ascii")),
+                    (b"x-process-time-ms", f"{elapsed_ms}".encode("ascii")),
                 ]
                 if path not in _DOCS_PATHS:
                     defaults.append(
@@ -219,6 +258,7 @@ app.add_middleware(
         "X-RateLimit-Remaining",
         "Retry-After",
         "X-Process-Time",
+        "X-Process-Time-Ms",
     ],
 )
 
@@ -231,9 +271,11 @@ app.include_router(analytics.router)
 app.include_router(ai_router.router)
 app.include_router(intake.router)
 app.include_router(policy.router)
+app.include_router(policy.api_router)
 app.include_router(sla.router)
 app.include_router(actions.router)
 app.include_router(observability.router)
+app.include_router(verification.router)
 
 
 @app.get("/")
@@ -242,11 +284,13 @@ def root():
 
 
 @app.get("/health")
+@app.get("/healthz")
 def health():
     return {"status": "ok"}
 
 
 @app.get("/health/ready")
+@app.get("/readyz")
 def health_ready():
     db_ok = True
     try:
@@ -255,9 +299,12 @@ def health_ready():
     except Exception:
         db_ok = False
 
+    chroma_state = case_memory_status()
     payload = {
         "status": "ready" if db_ok else "degraded",
         "database": "ok" if db_ok else "unavailable",
+        "chromadb": "ok" if chroma_state.get("ready") else "degraded_sql_fallback",
+        "chromadb_indexed_cases": chroma_state.get("indexed_cases", 0),
         "cache": app_cache.stats(),
         "bulkheads": {
             "external_ai": external_ai_bulkhead.snapshot(),

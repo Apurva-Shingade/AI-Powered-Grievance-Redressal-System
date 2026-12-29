@@ -6,7 +6,7 @@ import NetworkStatusBanner from "@/components/NetworkStatusBanner";
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#FAFAFA",
+  themeColor: "#0B2545",
 };
 
 export const metadata: Metadata = {
@@ -31,7 +31,7 @@ export default function RootLayout({
   return (
     <html lang="en" style={{ colorScheme: "light" }}>
       <body
-        className="font-sans text-base antialiased bg-[#FAFAFA] text-[#18181B] overflow-x-clip selection:bg-[#1D4ED8]/15 selection:text-[#1D4ED8]"
+        className="font-sans text-base antialiased bg-[#F7F5F0] text-[#1F2937] overflow-x-clip selection:bg-[#0B2545]/15 selection:text-[#0B2545]"
       >
         <LanguageProvider>
           {children}

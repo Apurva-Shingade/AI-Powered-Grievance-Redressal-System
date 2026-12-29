@@ -31,10 +31,10 @@ export default function OfficerKpiGrid({
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#0B2545] tabular-nums">
               <CountUp to={type1Count} duration={0.9} />
             </div>
-            <p className="text-sm text-[#52525B] mt-1">
+            <p className="text-sm text-[#4B5563] mt-1">
               District Authority Rank #1 queue
             </p>
           </div>
@@ -46,18 +46,18 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#047857]">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#138808]">
               Type 2 · AI Handled
             </span>
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#ECFDF5] text-[#138808] border border-[#A7F3D0]">
               <Bot size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#0B2545] tabular-nums">
               <CountUp to={type2Count} duration={0.9} />
             </div>
-            <p className="text-sm text-[#52525B] mt-1">
+            <p className="text-sm text-[#4B5563] mt-1">
               Self-automated local work orders
             </p>
           </div>
@@ -77,10 +77,10 @@ export default function OfficerKpiGrid({
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#0B2545] tabular-nums">
               <CountUp to={type3Count} duration={0.9} />
             </div>
-            <p className="text-sm text-[#52525B] mt-1">
+            <p className="text-sm text-[#4B5563] mt-1">
               Unconscious / accidental inputs
             </p>
           </div>
@@ -92,19 +92,19 @@ export default function OfficerKpiGrid({
       content: (
         <div className="flex h-full flex-col justify-between">
           <div className="flex items-center justify-between">
-            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#133B6B]">
               SLA Compliance
             </span>
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#EBF2FA] text-[#133B6B] border border-[#BFDBFE]">
               <CheckCircle2 size={16} />
             </span>
           </div>
           <div>
-            <div className="font-mono text-3xl font-extrabold text-[#18181B] tabular-nums">
+            <div className="font-mono text-3xl font-extrabold text-[#0B2545] tabular-nums">
               <CountUp to={slaCompliancePct} suffix="%" duration={1} />
             </div>
-            <p className="text-sm text-[#52525B] mt-1">
-              District & subordinate on-time rate
+            <p className="text-sm text-[#4B5563] mt-1">
+              District &amp; subordinate on-time rate
             </p>
           </div>
         </div>
@@ -121,7 +121,7 @@ export default function OfficerKpiGrid({
       gap={14}
       radius={8}
       theme="light"
-      glowColor="#1D4ED8"
+      glowColor="#133B6B"
       enableBorderGlow
       enableSpotlight
       enableStars={false}

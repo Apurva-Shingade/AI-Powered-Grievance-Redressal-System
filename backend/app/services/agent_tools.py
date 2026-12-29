@@ -950,8 +950,21 @@ async def dispatch_webhook(
             }
             if transport is not None:
                 client_kwargs["transport"] = transport
+            response: Optional[httpx.Response] = None
+            last_exc: Optional[Exception] = None
             async with httpx.AsyncClient(**client_kwargs) as client:
-                response = await client.post(safe_url, content=body_bytes, headers=headers)
+                for attempt in range(2):
+                    try:
+                        response = await client.post(safe_url, content=body_bytes, headers=headers)
+                        if response.status_code < 500 or attempt == 1:
+                            break
+                    except Exception as exc:
+                        last_exc = exc
+                        if attempt == 1:
+                            raise
+                    await asyncio.sleep(0.25 * (attempt + 1))
+            if response is None:
+                raise last_exc or RuntimeError("No HTTP response received")
             http_code = response.status_code
             preview_body = (response.text or "").strip().replace("\n", " ")[:400]
             if 200 <= response.status_code < 300:

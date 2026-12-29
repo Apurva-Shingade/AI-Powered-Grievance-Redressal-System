@@ -17,8 +17,10 @@ export type GrievanceStatus =
   | "OPEN"
   | "ASSIGNED"
   | "HUMAN_REVIEW"
+  | "HUMAN_VERIFICATION_REQUIRED"
   | "IN_PROGRESS"
   | "RESOLVED"
+  | "CLOSED"
   | "CLARIFICATION_NEEDED";
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
@@ -355,6 +357,21 @@ export interface SimulatedGrievance {
   autonomousActionsCount?: number;
   auditUrl?: string;
   langfuseTraceUrl?: string;
+  categoryId?: string;
+  departmentId?: string;
+  policyVersionApplied?: number;
+  missingFieldsJson?: PolicyFieldSchema[];
+  invalidFieldsJson?: PolicyFieldSchema[];
+  customFieldsJson?: Record<string, unknown>;
+  slaDeadline?: string;
+  taluka?: string;
+  identityProtected?: boolean;
+  humanReviewRequired?: boolean;
+  evidenceMode?: string;
+  escalationHours?: string;
+  escalationLevel?: number;
+  escalationTimerDueAt?: string;
+  overdueFlagged?: boolean;
 }
 
 export interface TriageEvaluationResult {
@@ -777,5 +794,158 @@ export interface BatchCsvUploadResponse {
   slaAlertsCreated: number;
   totalBatchLatencyMs: number;
   results: BatchCsvRowResult[];
+}
+
+export interface PolicyFieldSchema {
+  name: string;
+  label: string;
+  type: string;
+  constraint?: string;
+  validationError?: string;
+  required: boolean;
+  placeholder?: string;
+}
+
+export interface CategoryPolicyRuleItem {
+  categoryId: string;
+  categoryName: string;
+  subcategory?: string;
+  departmentId: string;
+  departmentName?: string;
+  defaultAssignee?: string;
+  slaDays: number;
+  sensitive: boolean;
+  identityHiding: boolean;
+  autoResolutionAllowed?: boolean;
+  requiredFields: PolicyFieldSchema[];
+  evidenceMode?: string;
+  supervisorEscalationHours?: number;
+  seniorEscalationHours?: number;
+  escalationHours?: string;
+  policyVersion: number;
+  updatedAt?: string;
+}
+
+export interface ActivePolicyResponse {
+  activeVersion: number;
+  versionTag: string;
+  appliedAt?: string;
+  departmentsCount?: number;
+  localRulesCount?: number;
+  fieldsCount?: number;
+  fields?: PolicyFieldSchema[];
+  rules: CategoryPolicyRuleItem[];
+}
+
+export interface PolicyVersionHistoryItem {
+  id: number;
+  version: number;
+  versionTag: string;
+  status: "ACTIVE" | "SUPERSEDED" | "REJECTED";
+  checksum: string;
+  errorMessage?: string;
+  migratedCasesCount: number;
+  payloadJson: Record<string, unknown>;
+  appliedAt: string;
+}
+
+export interface LivePolicyApplyResponse {
+  status: "APPLIED" | "ALREADY_APPLIED";
+  version: number;
+  versionTag: string;
+  migratedCasesCount: number;
+  newDepartment?: string;
+  newDepartmentId?: string;
+  newSlaDays?: number;
+  newRequiredFields: PolicyFieldSchema[];
+  idempotentSkip: boolean;
+  message: string;
+}
+
+export type VerificationVerdict =
+  | "PLAUSIBLE_FOR_REVIEW"
+  | "NEEDS_MORE_EVIDENCE"
+  | "SUSPICIOUS_HOLD";
+
+export type HumanVerificationDecision =
+  | "PENDING"
+  | "APPROVED"
+  | "REJECTED_REQUEST_REUPLOAD";
+
+export interface RepairVerificationItem {
+  id: number;
+  verificationId: string;
+  grievanceId: number;
+  ticketId: string;
+  grievanceStatus: string;
+  beforePhotoUrl?: string;
+  afterPhotoUrl: string;
+  beforeSha256?: string;
+  afterSha256: string;
+  beforePhash?: string;
+  afterPhash: string;
+  exifTimestamp?: string;
+  exifLat?: number | null;
+  exifLng?: number | null;
+  distanceFromComplaintMeters?: number | null;
+  verdict: VerificationVerdict;
+  matchedSignals: string[];
+  suspiciousSignals: string[];
+  uncertainSignals: string[];
+  visualChangeSummary: string;
+  sceneConsistent?: boolean | null;
+  humanDecision: HumanVerificationDecision;
+  advisoryOnly: boolean;
+  reviewerNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  submittedBy?: string;
+  langfuseTraceId?: string;
+  langfuseTraceUrl?: string;
+  createdAt: string;
+}
+
+export interface SnapshotActivationResponse {
+  status: "APPLIED" | "ALREADY_APPLIED";
+  version: number;
+  versionTag: string;
+  migratedCasesCount: number;
+  departmentsCount: number;
+  categoriesCount: number;
+  localRulesCount: number;
+  fieldsCount: number;
+  idempotentSkip: boolean;
+  langfuseTraceUrl?: string;
+  message: string;
+}
+
+export interface C001VersionSnapshotPreview {
+  versionTag: string;
+  taluka: string;
+  departmentId: string;
+  departmentName: string;
+  dutyOfficer: string;
+  slaDays: number;
+  sampleSubmittedOn: string;
+  sampleDueDate: string;
+  requiredFields: string[];
+  evidenceMode: string;
+  escalationHours: string;
+  humanReviewRequired: boolean;
+  identityProtected: boolean;
+  mockWebhookId?: string;
+}
+
+export interface C001ComparisonResponse {
+  activeVersionTag: string;
+  taluka: string;
+  categoryId: string;
+  snapshots: C001VersionSnapshotPreview[];
+}
+
+export interface EscalationSweepResponse {
+  checkedCount: number;
+  advancedCount: number;
+  overdueFlaggedCount: number;
 }
 

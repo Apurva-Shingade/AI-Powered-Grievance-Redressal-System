@@ -57,37 +57,37 @@ export default function CitizenAuthGate({
   };
 
   return (
-    <main className="min-h-screen bg-[#FAFAFA] text-[#18181B] px-4 pt-28 pb-16 flex items-center justify-center">
+    <main id="main-content" className="min-h-[70vh] bg-[#F7F5F0] text-[#1F2937] px-4 py-12 flex items-center justify-center">
       <SpotlightCard
         theme="light"
-        spotlightColor="#1D4ED8"
+        spotlightColor="#133B6B"
         intensity={0.05}
         borderGlow={0.2}
-        className="w-full max-w-lg !rounded-2xl border border-[#E4E4E7] !bg-white !shadow-xs !p-6 sm:!p-8"
+        className="w-full max-w-lg !rounded-2xl border border-[#E2DED5] !bg-white !shadow-xs !p-6 sm:!p-8"
       >
         <div className="flex items-center justify-between gap-4 mb-5">
-          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] caption-3 font-mono text-[#1D4ED8]">
+          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-[#EBF2FA] border border-[#BFDBFE] caption-3 font-mono text-[#133B6B]">
             <LockKey size={14} weight="regular" />
             <span>CITIZEN SIGN IN REQUIRED</span>
           </span>
           <Link
             href="/auth/login/admin"
-            className="inline-flex items-center gap-1 caption-3 text-[#52525B] hover:text-[#1D4ED8]"
+            className="inline-flex items-center gap-1 caption-3 text-[#4B5563] hover:text-[#133B6B]"
           >
             <ShieldCheck size={14} weight="regular" />
             <span>Admin Login</span>
           </Link>
         </div>
 
-        <h1 className="heading-4 text-[#18181B]">{pageTitle}</h1>
-        <p className="body-6 text-[#52525B] mt-2">{pageSubtitle}</p>
+        <h1 className="heading-4 text-[#0B2545]">{pageTitle}</h1>
+        <p className="body-6 text-[#4B5563] mt-2">{pageSubtitle}</p>
 
-        <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E4E4E7] bg-[#F4F4F5] p-1 my-6">
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-[#E2DED5] bg-[#EFECE6] p-1 my-6">
           <button
             type="button"
             onClick={() => setMode("login")}
             className={`py-2 px-3 rounded-lg button-sm transition-colors cursor-pointer ${
-              mode === "login" ? "bg-[#18181B] text-white" : "text-[#52525B] hover:text-[#18181B]"
+              mode === "login" ? "bg-[#0B2545] text-white" : "text-[#4B5563] hover:text-[#0B2545]"
             }`}
           >
             Citizen Login
@@ -97,8 +97,8 @@ export default function CitizenAuthGate({
             onClick={() => setMode("register")}
             className={`py-2 px-3 rounded-lg button-sm transition-colors cursor-pointer ${
               mode === "register"
-                ? "bg-[#18181B] text-white"
-                : "text-[#52525B] hover:text-[#18181B]"
+                ? "bg-[#0B2545] text-white"
+                : "text-[#4B5563] hover:text-[#0B2545]"
             }`}
           >
             Citizen Sign Up
@@ -121,39 +121,39 @@ export default function CitizenAuthGate({
                 placeholder="Aarav Kulkarni"
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none"
               />
             </div>
           )}
 
           <div className="space-y-1.5">
-            <label className="block caption-3 uppercase text-[#52525B]">Email Address</label>
+            <label className="block caption-3 uppercase text-[#4B5563]">Email Address</label>
             <input
               type="email"
               required
               placeholder="resident@example.com"
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
-              className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+              className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="block caption-3 uppercase text-[#52525B]">Password</label>
+            <label className="block caption-3 uppercase text-[#4B5563]">Password</label>
             <input
               type="password"
               required
               placeholder="Enter password"
               value={form.password}
               onChange={(e) => setForm({ ...form, password: e.target.value })}
-              className="w-full h-11 px-3 rounded-lg bg-[#FAFAFA] border border-[#D4D4D8] body-3 text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+              className="w-full h-11 px-3 rounded-lg bg-[#F7F5F0] border border-[#D1CCC0] body-3 text-[#1F2937] focus:border-[#133B6B] focus:bg-white focus:outline-none"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full min-h-11 px-3 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white button-md inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-11 px-3 py-2 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] text-white button-md inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <UserCheck size={16} weight="regular" />
             <span>

@@ -23,6 +23,7 @@ ACTIVE_STATUSES = {
     "OPEN",
     "ASSIGNED",
     "HUMAN_REVIEW",
+    "HUMAN_VERIFICATION_REQUIRED",
     "IN_PROGRESS",
     "CLARIFICATION_NEEDED",
 }
@@ -93,6 +94,10 @@ def map_status_for_incident_fanout(raw_status: str) -> tuple[str, str]:
         return "IN_PROGRESS", "In Progress"
     if upper == "RESOLVED" or cleaned == "Resolved":
         return "RESOLVED", "Resolved"
+    if upper == "CLOSED" or cleaned == "Closed":
+        return "RESOLVED", "CLOSED"
+    if upper == "HUMAN_VERIFICATION_REQUIRED":
+        return "OPEN", "HUMAN_VERIFICATION_REQUIRED"
     if upper == "HUMAN_REVIEW" or cleaned == "Escalated to Rank #1":
         return ("ESCALATED", "HUMAN_REVIEW") if upper == "HUMAN_REVIEW" else ("OPEN", "Escalated to Rank #1")
     if upper == "ASSIGNED":
@@ -363,7 +368,7 @@ def propagate_incident_status(
     if not linked_grievances and root_incident.root_grievance:
         linked_grievances = [root_incident.root_grievance]
 
-    if target_grievance_status == "Resolved" and not note:
+    if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"} and not note:
         if any(g.triage and g.triage.tier == "TYPE_1_SENSITIVE" for g in linked_grievances):
             raise ValueError("A human resolution note is required to resolve a sensitive grievance")
 
@@ -379,7 +384,7 @@ def propagate_incident_status(
         grievance.root_incident_id = root_incident.id
         triage = grievance.triage
         if triage:
-            if target_grievance_status == "Resolved":
+            if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
                 triage.resolved_at = triage.resolved_at or now
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"

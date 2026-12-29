@@ -95,7 +95,7 @@ export default function TaglineReveal({ lines, className = "" }: TaglineRevealPr
 
   return (
     <div ref={containerRef} className={className}>
-      <h2 className="heading-2 text-[#18181B] max-w-[680px]">
+      <h2 className="heading-2 text-[#0B2545] max-w-[680px]">
         {lines.map((line, lineIdx) => {
           const lineWords = flatWords.filter((w) => w.lineIdx === lineIdx);
           return (

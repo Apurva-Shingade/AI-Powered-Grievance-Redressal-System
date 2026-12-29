@@ -54,10 +54,19 @@ def _get_or_create_collection(name: str):
     try:
         import chromadb
 
-        configured = os.getenv("CHROMA_PERSIST_PATH", "").strip()
-        path = Path(configured).expanduser() if configured else BACKEND_DIR / ".chroma"
-        path.mkdir(parents=True, exist_ok=True)
-        client = chromadb.PersistentClient(path=str(path))
+        remote_host = os.getenv("CHROMA_SERVER_HOST", "").strip()
+        if remote_host:
+            remote_port = int(os.getenv("CHROMA_SERVER_PORT", "8000"))
+            remote_ssl = os.getenv("CHROMA_SERVER_SSL", "false").strip().lower() in {"1", "true", "yes"}
+            client = chromadb.HttpClient(host=remote_host, port=remote_port, ssl=remote_ssl)
+        else:
+            configured = (
+                os.getenv("CHROMA_PERSIST_PATH", "").strip()
+                or os.getenv("CHROMA_PERSIST_DIR", "").strip()
+            )
+            path = Path(configured).expanduser() if configured else BACKEND_DIR / ".chroma"
+            path.mkdir(parents=True, exist_ok=True)
+            client = chromadb.PersistentClient(path=str(path))
         collection = client.get_or_create_collection(
             name=name,
             metadata={"hnsw:space": "cosine"},

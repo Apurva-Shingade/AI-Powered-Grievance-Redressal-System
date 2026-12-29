@@ -14,6 +14,7 @@ import {
 } from "@phosphor-icons/react";
 
 import Navbar from "@/components/Navbar";
+import GovFooter from "@/components/GovFooter";
 import CitizenAuthGate from "@/components/CitizenAuthGate";
 import DotGrid from "@/components/DotGrid";
 import SplitText from "@/components/SplitText";
@@ -22,7 +23,7 @@ import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
-import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance } from "@/lib/grievance-api";
+import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance, supplementMissingGrievanceFields } from "@/lib/grievance-api";
 import {
   useGrievancesStore,
   type SimulatedGrievance,
@@ -47,6 +48,13 @@ export default function CitizenDashboardWorkspace() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dashboardError, setDashboardError] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [supplementDrafts, setSupplementDrafts] = useState<Record<string, string>>({});
+  const [supplementSubmitting, setSupplementSubmitting] = useState(false);
+  const [supplementFeedback, setSupplementFeedback] = useState<{
+    ticketId: string;
+    kind: "ok" | "err";
+    text: string;
+  } | null>(null);
   const pageSize = 10;
 
   useEffect(() => {
@@ -57,7 +65,7 @@ export default function CitizenDashboardWorkspace() {
   }, [sessionToken, sessionRole]);
 
   const isPendingTicket = (g: SimulatedGrievance) =>
-    g.status !== "Resolved" && g.status !== "RESOLVED";
+    g.status !== "Resolved" && g.status !== "RESOLVED" && g.status !== "CLOSED";
 
   const counts = useMemo(
     () => ({
@@ -66,7 +74,8 @@ export default function CitizenDashboardWorkspace() {
         (g) =>
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
-          g.status === "HUMAN_REVIEW"
+          g.status === "HUMAN_REVIEW" ||
+          g.status === "HUMAN_VERIFICATION_REQUIRED"
       ).length,
       automated: grievances.filter(
         (g) =>
@@ -76,7 +85,7 @@ export default function CitizenDashboardWorkspace() {
           g.status === "IN_PROGRESS"
       ).length,
       resolved: grievances.filter(
-        (g) => g.status === "Resolved" || g.status === "RESOLVED"
+        (g) => g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED"
       ).length,
     }),
     [grievances]
@@ -89,12 +98,13 @@ export default function CitizenDashboardWorkspace() {
         (g) =>
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
-          g.status === "HUMAN_REVIEW"
+          g.status === "HUMAN_REVIEW" ||
+          g.status === "HUMAN_VERIFICATION_REQUIRED"
       );
     }
     if (statusTab === "RESOLVED") {
       return grievances.filter(
-        (g) => g.status === "Resolved" || g.status === "RESOLVED"
+        (g) => g.status === "Resolved" || g.status === "RESOLVED" || g.status === "CLOSED"
       );
     }
     return grievances;
@@ -156,7 +166,7 @@ export default function CitizenDashboardWorkspace() {
   };
 
   return (
-    <div className="relative min-h-screen bg-[#FAFAFA] text-[#18181B] overflow-x-clip">
+    <div className="relative min-h-screen bg-[#F7F5F0] text-[#1F2937] overflow-x-clip flex flex-col">
       <Navbar />
 
       <CitizenAuthGate
@@ -168,13 +178,13 @@ export default function CitizenDashboardWorkspace() {
             {dashboardError}
           </div>
         )}
-        <section className="relative border-b border-[#E4E4E7] bg-white overflow-hidden">
+        <section className="relative border-b border-[#E2DED5] bg-[#FCFBFA] overflow-hidden">
           <div className="pointer-events-none absolute inset-0 opacity-45">
             <DotGrid
               dotSize={3}
               gap={26}
-              baseColor="#D4D4D8"
-              activeColor="#1D4ED8"
+              baseColor="#D1CCC0"
+              activeColor="#0B2545"
               opacity={0.65}
               fade={0.5}
               mouseInteraction
@@ -182,10 +192,10 @@ export default function CitizenDashboardWorkspace() {
             />
           </div>
 
-          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-28 pb-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-8 sm:pt-10 pb-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
             <div className="space-y-3 max-w-2xl">
-              <div className="flex items-center gap-3 font-mono caption-3 uppercase text-[#1D4ED8]">
-                <span className="inline-block h-px w-6 bg-[#18181B]" />
+              <div className="flex items-center gap-3 font-mono caption-3 uppercase text-[#133B6B]">
+                <span className="inline-block h-px w-6 bg-[#0B2545]" />
                 <span>Citizen Dashboard · Welcome, {session?.name ?? "Resident"}</span>
               </div>
 
@@ -198,10 +208,10 @@ export default function CitizenDashboardWorkspace() {
                 delay={20}
                 duration={0.45}
                 textAlign="left"
-                className="heading-2 text-[#18181B]"
+                className="heading-2 text-[#0B2545]"
               />
 
-              <div className="flex flex-wrap items-center gap-2 title-3 text-[#18181B]">
+              <div className="flex flex-wrap items-center gap-2 title-3 text-[#1F2937]">
                 <span>Tracking live across</span>
                 <RotatingText
                   texts={[
@@ -212,15 +222,15 @@ export default function CitizenDashboardWorkspace() {
                   effect="slide"
                   rotationInterval={2600}
                   highlight
-                  highlightColor="#EFF6FF"
-                  mainClassName="title-4 text-[#1D4ED8] rounded-md border border-[#E4E4E7]"
+                  highlightColor="#EBF2FA"
+                  mainClassName="title-4 text-[#0B2545] rounded-md border border-[#E2DED5]"
                 />
               </div>
             </div>
 
             <Link
               href="/user/complaint"
-              className="self-start lg:self-end inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white button-md transition-colors"
+              className="self-start lg:self-end inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] text-white button-md transition-colors"
             >
               <NotePencil size={17} weight="regular" />
               <span>File New Complaint</span>
@@ -229,9 +239,9 @@ export default function CitizenDashboardWorkspace() {
           </div>
         </section>
 
-        <main className="max-w-7xl mx-auto px-4 sm:px-8 py-10 space-y-8">
+        <main id="main-content" className="max-w-7xl w-full mx-auto flex-1 px-4 sm:px-8 py-10 space-y-8">
           {/* 4-Column Status KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-[#E4E4E7] gap-px rounded-xl overflow-hidden shadow-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E2DED5] bg-[#E2DED5] gap-px rounded-xl overflow-hidden shadow-xs">
             <div className="bg-white p-5">
               <span className="font-mono caption-3 uppercase text-[#B45309]">
                 Pending Action
@@ -239,7 +249,7 @@ export default function CitizenDashboardWorkspace() {
               <div className="font-mono heading-3 text-[#B45309] mt-1 tabular-nums">
                 <CountUp to={counts.pending} duration={0.8} />
               </div>
-              <p className="body-6 text-[#52525B] mt-1">Open & active grievances</p>
+              <p className="body-6 text-[#4B5563] mt-1">Open &amp; active grievances</p>
             </div>
 
             <div className="bg-white p-5">
@@ -249,40 +259,40 @@ export default function CitizenDashboardWorkspace() {
               <div className="font-mono heading-3 text-[#B91C1C] mt-1 tabular-nums">
                 <CountUp to={counts.escalated} duration={0.8} />
               </div>
-              <p className="body-6 text-[#52525B] mt-1">Under senior review</p>
+              <p className="body-6 text-[#4B5563] mt-1">Under senior review</p>
             </div>
 
             <div className="bg-white p-5">
-              <span className="font-mono caption-3 uppercase text-[#1D4ED8]">
+              <span className="font-mono caption-3 uppercase text-[#133B6B]">
                 Work Orders Active
               </span>
-              <div className="font-mono heading-3 text-[#1D4ED8] mt-1 tabular-nums">
+              <div className="font-mono heading-3 text-[#133B6B] mt-1 tabular-nums">
                 <CountUp to={counts.automated} duration={0.8} />
               </div>
-              <p className="body-6 text-[#52525B] mt-1">Field crews assigned</p>
+              <p className="body-6 text-[#4B5563] mt-1">Field crews assigned</p>
             </div>
 
             <div className="bg-white p-5">
-              <span className="font-mono caption-3 uppercase text-[#047857]">
+              <span className="font-mono caption-3 uppercase text-[#138808]">
                 Resolved
               </span>
-              <div className="font-mono heading-3 text-[#047857] mt-1 tabular-nums">
+              <div className="font-mono heading-3 text-[#138808] mt-1 tabular-nums">
                 <CountUp to={counts.resolved} duration={0.8} />
               </div>
-              <p className="body-6 text-[#52525B] mt-1">Completed & verified</p>
+              <p className="body-6 text-[#4B5563] mt-1">Completed &amp; verified</p>
             </div>
           </div>
 
           <section className="space-y-5">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <h2 className="heading-4 text-[#18181B]">Your Grievance Status Queue</h2>
-                <p className="body-6 text-[#52525B] mt-0.5">
+                <h2 className="heading-4 text-[#0B2545]">Your Grievance Status Queue</h2>
+                <p className="body-6 text-[#4B5563] mt-0.5">
                   Select any complaint card on the left to inspect its live SLA status and AI triage plan
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#D4D4D8] bg-white p-1">
+              <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#D1CCC0] bg-white p-1">
                 {STATUS_TABS.map((tab) => (
                   <button
                     key={tab.key}
@@ -293,8 +303,8 @@ export default function CitizenDashboardWorkspace() {
                     }}
                     className={`px-3.5 py-2 rounded-lg button-sm transition-colors cursor-pointer ${
                       statusTab === tab.key
-                        ? "bg-[#18181B] text-white"
-                        : "text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#18181B]"
+                        ? "bg-[#0B2545] text-white"
+                        : "text-[#4B5563] hover:bg-[#EFECE6] hover:text-[#0B2545]"
                     }`}
                   >
                     {tab.label}
@@ -314,7 +324,7 @@ export default function CitizenDashboardWorkspace() {
                     maxHeight={500}
                     gap={10}
                     radius={10}
-                    accentColor="#1D4ED8"
+                    accentColor="#133B6B"
                     onItemSelect={(_, index) => {
                       const picked = pagedGrievances[index];
                       if (picked) setSelectedId(picked.id);
@@ -326,15 +336,15 @@ export default function CitizenDashboardWorkspace() {
                         <div
                           className={`rounded-xl border p-4 sm:p-5 transition-colors bg-white ${
                             isSelected || selectedGrievance?.id === g.id
-                              ? "border-[#1D4ED8] ring-1 ring-[#1D4ED8]"
-                              : "border-[#E4E4E7] hover:border-[#D4D4D8]"
+                              ? "border-[#133B6B] ring-1 ring-[#133B6B]"
+                              : "border-[#E2DED5] hover:border-[#D1CCC0]"
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                             <div className="flex items-center gap-2 caption-3">
-                              <span className="font-mono text-[#18181B]">{g.id}</span>
-                              <span className="text-[#D4D4D8]">/</span>
-                              <span className="text-[#1D4ED8]">{g.category}</span>
+                              <span className="font-mono text-[#0B2545]">{g.id}</span>
+                              <span className="text-[#D1CCC0]">/</span>
+                              <span className="text-[#133B6B]">{g.category}</span>
                             </div>
                             <span
                               className={`font-mono caption-3 px-2.5 py-0.5 rounded-md border ${getBadgeStyle(
@@ -345,11 +355,11 @@ export default function CitizenDashboardWorkspace() {
                             </span>
                           </div>
 
-                          <p className="title-2 text-[#18181B] line-clamp-1">{g.title}</p>
+                          <p className="title-2 text-[#0B2545] line-clamp-1">{g.title}</p>
 
                           {(g.isGrouped || (g.linkedReportsCount ?? g.incidentMemberCount ?? 1) > 1) &&
                             g.rootIncidentId && (
-                              <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-medium text-[#1D4ED8]">
+                              <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-2.5 py-1 text-[11px] font-medium text-[#133B6B]">
                                 <span className="font-mono font-bold">{g.rootIncidentId}</span>
                                 <span>
                                   ({g.linkedReportsCount ?? g.incidentMemberCount ?? 2} reports in area)
@@ -357,13 +367,13 @@ export default function CitizenDashboardWorkspace() {
                               </div>
                             )}
 
-                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 body-6 text-[#52525B]">
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 body-6 text-[#4B5563]">
                             <span className="inline-flex items-center gap-1.5">
-                              <MapPin size={14} weight="regular" className="text-[#1D4ED8]" />
+                              <MapPin size={14} weight="regular" className="text-[#133B6B]" />
                               {g.ward}
                             </span>
-                            <span className="inline-flex items-center gap-1 font-mono caption-4 text-[#18181B]">
-                              <Clock size={13} weight="regular" className="text-[#047857]" />
+                            <span className="inline-flex items-center gap-1 font-mono caption-4 text-[#0B2545]">
+                              <Clock size={13} weight="regular" className="text-[#138808]" />
                               {g.slaEta}
                             </span>
                           </div>
@@ -372,13 +382,13 @@ export default function CitizenDashboardWorkspace() {
                     }}
                   />
                 ) : (
-                  <div className="rounded-xl border border-[#E4E4E7] bg-white p-8 text-center space-y-3">
-                    <p className="body-3 text-[#52525B]">
+                  <div className="rounded-xl border border-[#E2DED5] bg-white p-8 text-center space-y-3">
+                    <p className="body-3 text-[#4B5563]">
                       No grievances match this status filter.
                     </p>
                     <Link
                       href="/user/complaint"
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#18181B] text-white button-sm"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B2545] text-white button-sm"
                     >
                       <NotePencil size={15} weight="regular" />
                       <span>File a New Complaint</span>
@@ -386,7 +396,7 @@ export default function CitizenDashboardWorkspace() {
                   </div>
                 )}
                 {filteredGrievances.length > pageSize && (
-                  <div className="mt-3 flex items-center justify-between rounded-lg border border-[#E4E4E7] bg-white px-4 py-2.5 text-xs font-mono text-[#52525B]">
+                  <div className="mt-3 flex items-center justify-between rounded-lg border border-[#E2DED5] bg-white px-4 py-2.5 text-xs font-mono text-[#4B5563]">
                     <span>
                       Page {safePage + 1} of {pageCount} ({filteredGrievances.length} total)
                     </span>
@@ -395,7 +405,7 @@ export default function CitizenDashboardWorkspace() {
                         type="button"
                         disabled={safePage === 0}
                         onClick={() => setPage((p) => Math.max(0, p - 1))}
-                        className="px-2.5 py-1 rounded border border-[#D4D4D8] bg-white text-[#18181B] disabled:opacity-40 cursor-pointer"
+                        className="px-2.5 py-1 rounded border border-[#D1CCC0] bg-white text-[#0B2545] disabled:opacity-40 cursor-pointer"
                       >
                         Prev
                       </button>
@@ -403,7 +413,7 @@ export default function CitizenDashboardWorkspace() {
                         type="button"
                         disabled={safePage >= pageCount - 1}
                         onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-                        className="px-2.5 py-1 rounded border border-[#D4D4D8] bg-white text-[#18181B] disabled:opacity-40 cursor-pointer"
+                        className="px-2.5 py-1 rounded border border-[#D1CCC0] bg-white text-[#0B2545] disabled:opacity-40 cursor-pointer"
                       >
                         Next
                       </button>
@@ -414,13 +424,13 @@ export default function CitizenDashboardWorkspace() {
 
               <div className="lg:col-span-5">
                 {selectedGrievance && (
-                  <div className="rounded-xl bg-white border border-[#E4E4E7] p-6 space-y-4 shadow-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] pb-3.5">
+                  <div className="rounded-xl bg-white border border-[#E2DED5] p-6 space-y-4 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DED5] pb-3.5">
                       <div>
-                        <span className="font-mono caption-3 text-[#1D4ED8]">
+                        <span className="font-mono caption-3 text-[#133B6B]">
                           {selectedGrievance.id} · {selectedGrievance.tierLabel}
                         </span>
-                        <h3 className="heading-5 text-[#18181B] mt-0.5">
+                        <h3 className="heading-5 text-[#0B2545] mt-0.5">
                           {selectedGrievance.category}
                         </h3>
                       </div>
@@ -433,7 +443,7 @@ export default function CitizenDashboardWorkspace() {
                       </span>
                     </div>
 
-                    <p className="body-3 text-[#52525B]">{selectedGrievance.description}</p>
+                    <p className="body-3 text-[#4B5563]">{selectedGrievance.description}</p>
                     {(selectedGrievance.isGrouped ||
                       (selectedGrievance.linkedReportsCount ?? selectedGrievance.incidentMemberCount ?? 1) > 1 ||
                       (selectedGrievance.incidentRootGrievanceId &&
@@ -463,10 +473,10 @@ export default function CitizenDashboardWorkspace() {
                       </div>
                     )}
 
-                    <div className="rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] p-4 space-y-2.5 body-6">
+                    <div className="rounded-lg bg-[#F7F5F0] border border-[#E2DED5] p-4 space-y-2.5 body-6">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#52525B]">Assigned Desk</span>
-                        <span className="font-semibold text-[#18181B] text-right">
+                        <span className="text-[#4B5563]">Assigned Desk</span>
+                        <span className="font-semibold text-[#0B2545] text-right">
                           {selectedGrievance.assignedRank > 0
                             ? `Rank #${selectedGrievance.assignedRank} · `
                             : ""}
@@ -474,58 +484,261 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#52525B]">Location Pin</span>
-                        <span className="font-mono caption-3 text-[#1D4ED8]">
+                        <span className="text-[#4B5563]">Location Pin</span>
+                        <span className="font-mono caption-3 text-[#133B6B]">
                           {selectedGrievance.latitude.toFixed(4)}° N,{" "}
                           {selectedGrievance.longitude.toFixed(4)}° E
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#52525B]">Target SLA</span>
-                        <span className="font-semibold text-[#047857]">
+                        <span className="text-[#4B5563]">Target SLA</span>
+                        <span className="font-semibold text-[#138808]">
                           {selectedGrievance.slaEta}
+                          {selectedGrievance.policyVersionApplied
+                            ? ` · Policy V${selectedGrievance.policyVersionApplied}`
+                            : ""}
                         </span>
                       </div>
+                      {selectedGrievance.slaDeadline && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[#4B5563]">SLA Deadline</span>
+                          <span className="font-mono caption-3 text-[#0B2545]">
+                            {new Date(selectedGrievance.slaDeadline).toLocaleString()}
+                          </span>
+                        </div>
+                      )}
+                      {selectedGrievance.customFieldsJson &&
+                        Object.keys(selectedGrievance.customFieldsJson).length > 0 && (
+                          <div className="pt-2 border-t border-[#E2DED5] space-y-1">
+                            <span className="font-mono caption-4 uppercase text-[#4B5563] block">
+                              Submitted Schema Details
+                            </span>
+                            {Object.entries(selectedGrievance.customFieldsJson).map(([k, v]) => (
+                              <div key={k} className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-mono text-[#4B5563]">{k}</span>
+                                <span className="font-semibold text-[#0B2545] text-right">
+                                  {String(v ?? "")}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                     </div>
 
-                    <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-4 space-y-1.5">
-                      <div className="flex items-center gap-2 title-4 text-[#18181B]">
+                    {selectedGrievance.missingFieldsJson &&
+                      selectedGrievance.missingFieldsJson.length > 0 && (
+                        <div className="rounded-lg border-2 border-[#D97706] bg-[#FFFBEB] p-4 space-y-3">
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#B45309]">
+                              <Warning size={14} weight="bold" />
+                              Policy Updated (V{selectedGrievance.policyVersionApplied ?? 2})
+                            </span>
+                            <p className="text-xs sm:text-sm font-semibold text-[#18181B]">
+                              Please provide the missing detail(s) to continue — your case ID ({selectedGrievance.id}) and history remain unchanged.
+                            </p>
+                          </div>
+
+                          <div className="space-y-2.5">
+                            {selectedGrievance.missingFieldsJson.map((field) => {
+                              const draftKey = `${selectedGrievance.id}:${field.name}`;
+                              const enumChoices =
+                                field.type === "enum" && field.constraint
+                                  ? field.constraint.split("|").map((c) => c.trim()).filter(Boolean)
+                                  : [];
+                              return (
+                                <div key={field.name} className="space-y-1">
+                                  <label
+                                    htmlFor={`supp-${selectedGrievance.id}-${field.name}`}
+                                    className="block text-xs font-semibold text-[#18181B]"
+                                  >
+                                    {field.label}
+                                    {field.required && <span className="text-[#B91C1C] ml-0.5">*</span>}
+                                    {field.constraint && (
+                                      <span className="ml-1.5 font-mono text-[10px] font-normal text-[#52525B]">
+                                        ({field.constraint})
+                                      </span>
+                                    )}
+                                  </label>
+                                  {field.validationError && (
+                                    <p className="text-[11px] font-medium text-[#B91C1C]">
+                                      Previous answer needs update: {field.validationError}
+                                    </p>
+                                  )}
+                                  {field.type === "boolean" ? (
+                                    <select
+                                      id={`supp-${selectedGrievance.id}-${field.name}`}
+                                      value={supplementDrafts[draftKey] ?? ""}
+                                      onChange={(e) =>
+                                        setSupplementDrafts((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      className="h-9 w-full rounded-md border border-[#D4D4D8] bg-white px-3 text-xs sm:text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
+                                    >
+                                      <option value="">Select Yes / No...</option>
+                                      <option value="true">true (Yes)</option>
+                                      <option value="false">false (No)</option>
+                                    </select>
+                                  ) : field.type === "enum" && enumChoices.length > 0 ? (
+                                    <select
+                                      id={`supp-${selectedGrievance.id}-${field.name}`}
+                                      value={supplementDrafts[draftKey] ?? ""}
+                                      onChange={(e) =>
+                                        setSupplementDrafts((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      className="h-9 w-full rounded-md border border-[#D4D4D8] bg-white px-3 text-xs sm:text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
+                                    >
+                                      <option value="">Select choice...</option>
+                                      {enumChoices.map((choice) => (
+                                        <option key={choice} value={choice}>
+                                          {choice}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      id={`supp-${selectedGrievance.id}-${field.name}`}
+                                      type={field.type === "number" || field.type === "integer" ? "number" : field.type === "date" ? "date" : "text"}
+                                      value={supplementDrafts[draftKey] ?? ""}
+                                      onChange={(e) =>
+                                        setSupplementDrafts((prev) => ({
+                                          ...prev,
+                                          [draftKey]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={
+                                        field.placeholder || `Enter ${field.label.toLowerCase()}...`
+                                      }
+                                      className="h-9 w-full rounded-md border border-[#D4D4D8] bg-white px-3 text-xs sm:text-sm text-[#18181B] focus:border-[#1D4ED8] focus:outline-none"
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {supplementFeedback?.ticketId === selectedGrievance.id &&
+                            supplementFeedback.kind === "err" && (
+                              <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+                                {supplementFeedback.text}
+                              </p>
+                            )}
+
+                          <button
+                            type="button"
+                            disabled={supplementSubmitting}
+                            onClick={async () => {
+                              const fieldsToSend: Record<string, unknown> = {};
+                              for (const field of selectedGrievance.missingFieldsJson || []) {
+                                const draftKey = `${selectedGrievance.id}:${field.name}`;
+                                const val = (supplementDrafts[draftKey] || "").trim();
+                                if (field.required && !val) {
+                                  setSupplementFeedback({
+                                    ticketId: selectedGrievance.id,
+                                    kind: "err",
+                                    text: `Please fill ${field.label}.`,
+                                  });
+                                  return;
+                                }
+                                if (val) {
+                                  if (field.type === "integer") {
+                                    const num = Number(val);
+                                    if (!Number.isInteger(num)) {
+                                      setSupplementFeedback({
+                                        ticketId: selectedGrievance.id,
+                                        kind: "err",
+                                        text: `${field.label} requires a whole integer.`,
+                                      });
+                                      return;
+                                    }
+                                    fieldsToSend[field.name] = num;
+                                  } else if (field.type === "boolean") {
+                                    fieldsToSend[field.name] = val === "true";
+                                  } else {
+                                    fieldsToSend[field.name] = val;
+                                  }
+                                }
+                              }
+                              setSupplementSubmitting(true);
+                              setSupplementFeedback(null);
+                              try {
+                                const updated = await supplementMissingGrievanceFields(
+                                  selectedGrievance.id,
+                                  fieldsToSend
+                                );
+                                setSupplementFeedback({
+                                  ticketId: updated.id,
+                                  kind: "ok",
+                                  text: "Missing policy details saved cleanly without changing your ticket ID.",
+                                });
+                              } catch (cause) {
+                                setSupplementFeedback({
+                                  ticketId: selectedGrievance.id,
+                                  kind: "err",
+                                  text: extractApiError(cause, "Could not save missing details."),
+                                });
+                              } finally {
+                                setSupplementSubmitting(false);
+                              }
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            {supplementSubmitting ? "Saving…" : "Submit Missing Details"}
+                          </button>
+                        </div>
+                      )}
+
+                    {supplementFeedback?.ticketId === selectedGrievance.id &&
+                      supplementFeedback.kind === "ok" &&
+                      (!selectedGrievance.missingFieldsJson ||
+                        selectedGrievance.missingFieldsJson.length === 0) && (
+                        <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#138808]">
+                          {supplementFeedback.text}
+                        </div>
+                      )}
+
+                    <div className="rounded-lg border border-[#BFDBFE] bg-[#EBF2FA] p-4 space-y-1.5">
+                      <div className="flex items-center gap-2 title-4 text-[#0B2545]">
                         {selectedGrievance.tier === "TYPE_1_SENSITIVE" ? (
                           <ShieldWarning size={16} weight="regular" className="text-[#B91C1C]" />
                         ) : selectedGrievance.tier === "TYPE_2_AUTOMATED" ? (
-                          <Robot size={16} weight="regular" className="text-[#047857]" />
+                          <Robot size={16} weight="regular" className="text-[#138808]" />
                         ) : (
                           <Warning size={16} weight="regular" className="text-[#B45309]" />
                         )}
-                        <span>AI Decision & Field Action Plan</span>
+                        <span>AI Decision &amp; Field Action Plan</span>
                       </div>
-                      <p className="body-6 text-[#18181B] whitespace-pre-line">
+                      <p className="body-6 text-[#1F2937] whitespace-pre-line">
                         {selectedGrievance.actionPlan}
                       </p>
                     </div>
 
                     {selectedGrievance.transferHistory.length > 0 && (
                       <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] p-4 space-y-2">
-                        <div className="flex items-center gap-1.5 title-4 text-[#047857]">
+                        <div className="flex items-center gap-1.5 title-4 text-[#138808]">
                           <CheckCircle size={15} weight="regular" />
                           <span>Authority Transfer Log</span>
                         </div>
                         {selectedGrievance.transferHistory.map((tr, i) => (
-                          <div key={i} className="body-6 text-[#18181B]">
+                          <div key={i} className="body-6 text-[#1F2937]">
                             Moved from <strong>{tr.from}</strong> → <strong>{tr.to}</strong>
-                            <div className="caption-5 text-[#52525B] mt-0.5">{tr.note}</div>
+                            <div className="caption-5 text-[#4B5563] mt-0.5">{tr.note}</div>
                           </div>
                         ))}
                       </div>
                     )}
 
                     {selectedGrievance.events && selectedGrievance.events.length > 0 && (
-                      <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-2.5">
+                      <div className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="title-4 text-[#18181B]">
-                            Individual Updates & Notifications
+                          <span className="title-4 text-[#0B2545]">
+                            Individual Updates &amp; Notifications
                           </span>
-                          <span className="font-mono caption-4 text-[#52525B]">
+                          <span className="font-mono caption-4 text-[#4B5563]">
                             {selectedGrievance.events.length} logged
                           </span>
                         </div>
@@ -533,17 +746,17 @@ export default function CitizenDashboardWorkspace() {
                           {[...selectedGrievance.events].reverse().map((ev) => (
                             <li
                               key={ev.id}
-                              className="rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs space-y-0.5"
+                              className="rounded-md border border-[#E2DED5] bg-white px-3 py-2 text-xs space-y-0.5"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <span className="font-mono text-[11px] font-bold text-[#1D4ED8]">
+                                <span className="font-mono text-[11px] font-bold text-[#133B6B]">
                                   {ev.eventType.replaceAll("_", " ")}
                                 </span>
-                                <time className="font-mono text-[10px] text-[#71717A]">
+                                <time className="font-mono text-[10px] text-[#6B7280]">
                                   {new Date(ev.createdAt).toLocaleString()}
                                 </time>
                               </div>
-                              <p className="text-[#18181B] leading-snug">{ev.message}</p>
+                              <p className="text-[#1F2937] leading-snug">{ev.message}</p>
                             </li>
                           ))}
                         </ul>
@@ -569,6 +782,8 @@ export default function CitizenDashboardWorkspace() {
           </section>
         </main>
       </CitizenAuthGate>
+
+      <GovFooter />
     </div>
   );
 }

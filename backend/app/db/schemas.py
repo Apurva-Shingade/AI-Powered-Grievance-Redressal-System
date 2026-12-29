@@ -16,6 +16,9 @@ class GrievanceCreate(BaseModel):
     source: Literal["Web Portal", "Voice Dictation"] = "Web Portal"
     language: Literal["en", "hi", "mr"] = "en"
     session_id: Optional[str] = Field(default=None, min_length=8, max_length=80)
+    category_id: Optional[str] = Field(default=None, max_length=32)
+    taluka: Optional[str] = Field(default=None, max_length=120)
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("description")
     @classmethod
@@ -154,6 +157,21 @@ class GrievanceResponse(BaseModel):
     autonomous_actions_count: int = 0
     audit_url: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
+    category_id: Optional[str] = None
+    department_id: Optional[str] = None
+    policy_version_applied: Optional[int] = None
+    missing_fields_json: list[dict[str, Any]] = Field(default_factory=list)
+    invalid_fields_json: list[dict[str, Any]] = Field(default_factory=list)
+    custom_fields_json: dict[str, Any] = Field(default_factory=dict)
+    sla_deadline: Optional[datetime] = None
+    taluka: Optional[str] = None
+    identity_protected: bool = False
+    human_review_required: bool = False
+    evidence_mode: str = "default"
+    escalation_hours: str = "24|12"
+    escalation_level: int = 0
+    escalation_timer_due_at: Optional[datetime] = None
+    overdue_flagged: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -576,5 +594,164 @@ class BatchCsvUploadResponse(BaseModel):
     sla_alerts_created: int = 0
     total_batch_latency_ms: float = 0.0
     results: list[BatchCsvRowResult] = Field(default_factory=list)
+
+
+class PolicyFieldDefinition(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    label: str = Field(min_length=1, max_length=220)
+    type: str = Field(default="text", max_length=40)
+    constraint: Optional[str] = Field(default=None, max_length=400)
+    required: bool = True
+    placeholder: Optional[str] = Field(default=None, max_length=200)
+
+
+class CategoryPolicyRuleResponse(BaseModel):
+    category_id: str
+    category_name: str
+    subcategory: Optional[str] = None
+    department_id: str
+    department_name: Optional[str] = None
+    default_assignee: Optional[str] = None
+    sla_days: int
+    sensitive: bool = False
+    identity_hiding: bool = False
+    auto_resolution_allowed: bool = True
+    required_fields_json: list[PolicyFieldDefinition] = Field(default_factory=list)
+    evidence_mode: str = "default"
+    supervisor_escalation_hours: int = 24
+    senior_escalation_hours: int = 12
+    escalation_hours: str = "24|12"
+    policy_version: int = 1
+    updated_at: Optional[datetime] = None
+
+
+class ActivePolicyResponse(BaseModel):
+    active_version: int
+    version_tag: str
+    applied_at: Optional[datetime] = None
+    departments_count: int = 0
+    local_rules_count: int = 0
+    fields_count: int = 0
+    fields: list[PolicyFieldDefinition] = Field(default_factory=list)
+    rules: list[CategoryPolicyRuleResponse] = Field(default_factory=list)
+
+
+class PolicyVersionHistoryItem(BaseModel):
+    id: int
+    version: int
+    version_tag: str
+    status: Literal["ACTIVE", "SUPERSEDED", "REJECTED"]
+    checksum: str
+    error_message: Optional[str] = None
+    migrated_cases_count: int = 0
+    payload_json: dict[str, Any] = Field(default_factory=dict)
+    applied_at: datetime
+
+
+class LivePolicyApplyResponse(BaseModel):
+    status: Literal["APPLIED", "ALREADY_APPLIED"]
+    version: int
+    version_tag: str
+    migrated_cases_count: int = 0
+    new_department: Optional[str] = None
+    new_department_id: Optional[str] = None
+    new_sla_days: Optional[int] = None
+    new_required_fields: list[PolicyFieldDefinition] = Field(default_factory=list)
+    idempotent_skip: bool = False
+    message: str
+
+
+class SupplementFieldsRequest(BaseModel):
+    custom_fields: dict[str, Any] = Field(min_length=1)
+
+
+VerificationVerdict = Literal["PLAUSIBLE_FOR_REVIEW", "NEEDS_MORE_EVIDENCE", "SUSPICIOUS_HOLD"]
+HumanVerificationDecision = Literal["PENDING", "APPROVED", "REJECTED_REQUEST_REUPLOAD"]
+
+
+class RepairVerificationResponse(BaseModel):
+    id: int
+    verification_id: str
+    grievance_id: int
+    ticket_id: str
+    grievance_status: str
+    before_photo_url: Optional[str] = None
+    after_photo_url: str
+    before_sha256: Optional[str] = None
+    after_sha256: str
+    before_phash: Optional[str] = None
+    after_phash: str
+    exif_timestamp: Optional[datetime] = None
+    exif_lat: Optional[float] = None
+    exif_lng: Optional[float] = None
+    distance_from_complaint_meters: Optional[float] = None
+    verdict: VerificationVerdict
+    matched_signals_json: list[str] = Field(default_factory=list)
+    suspicious_signals_json: list[str] = Field(default_factory=list)
+    uncertain_signals_json: list[str] = Field(default_factory=list)
+    visual_change_summary: str
+    scene_consistent: Optional[bool] = None
+    human_decision: HumanVerificationDecision = "PENDING"
+    advisory_only: bool = True
+    reviewer_note: Optional[str] = None
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+    submitted_by: Optional[str] = None
+    langfuse_trace_id: Optional[str] = None
+    langfuse_trace_url: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class VerificationReviewRequest(BaseModel):
+    human_decision: Literal["APPROVED", "REJECTED_REQUEST_REUPLOAD"]
+    reviewer_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class SnapshotActivationResponse(BaseModel):
+    status: Literal["APPLIED", "ALREADY_APPLIED"]
+    version: int
+    version_tag: str
+    migrated_cases_count: int = 0
+    departments_count: int = 0
+    categories_count: int = 0
+    local_rules_count: int = 0
+    fields_count: int = 0
+    idempotent_skip: bool = False
+    langfuse_trace_url: Optional[str] = None
+    message: str
+
+
+class C001VersionSnapshotPreview(BaseModel):
+    version_tag: str
+    taluka: str
+    department_id: str
+    department_name: str
+    duty_officer: str
+    sla_days: int
+    sample_submitted_on: str
+    sample_due_date: str
+    required_fields: list[str] = Field(default_factory=list)
+    evidence_mode: str = "default"
+    escalation_hours: str = "24|12"
+    human_review_required: bool = False
+    identity_protected: bool = False
+    mock_webhook_id: Optional[str] = None
+
+
+class C001ComparisonResponse(BaseModel):
+    active_version_tag: str
+    taluka: str
+    category_id: str = "C001"
+    snapshots: list[C001VersionSnapshotPreview] = Field(default_factory=list)
+
+
+class EscalationSweepResponse(BaseModel):
+    checked_count: int = 0
+    advanced_count: int = 0
+    overdue_flagged_count: int = 0
+
+
 
 

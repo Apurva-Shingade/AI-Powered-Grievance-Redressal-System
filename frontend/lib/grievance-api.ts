@@ -3,17 +3,22 @@ import {
   saveAuthorities,
   saveGrievances,
   type ActionSummaryResponse,
+  type ActivePolicyResponse,
   type AgentActionLogItem,
   type AuthorityNode,
   type AuthorityTierLevel,
   type BatchCsvUploadResponse,
+  type C001ComparisonResponse,
   type ChecklistItem,
   type DepartmentBottleneckMetric,
   type EscalationAlertItem,
+  type EscalationSweepResponse,
   type GrievanceEventItem,
   type GrievancePriority,
   type GrievanceStatus,
   type GrievanceTier,
+  type HumanVerificationDecision,
+  type LivePolicyApplyResponse,
   type MatchMetadata,
   type NotificationChannel,
   type NotificationLogItem,
@@ -21,18 +26,23 @@ import {
   type ObservabilityPolicyTier,
   type ObservabilityStatsResponse,
   type ObservabilityStatusBadge,
+  type PolicyFieldSchema,
+  type PolicyVersionHistoryItem,
   type PublicTraceItem,
   type PublicTraceListResponse,
   type RecurringWardSummary,
+  type RepairVerificationItem,
   type RootIncidentDetail,
   type SimulatedGrievance,
   type SlaAtRiskItem,
   type SlaBottlenecksResponse,
   type SlaEvaluateResult,
+  type SnapshotActivationResponse,
   STORAGE_KEYS,
   type TestWebhookResponse,
   type TransferRecord,
   type TriageEvaluationResult,
+  type VerificationVerdict,
   type WebhookDeliveryItem,
 } from "@/lib/grievance-store";
 
@@ -132,6 +142,21 @@ interface ApiGrievance {
   autonomous_actions_count?: number | null;
   audit_url?: string | null;
   langfuse_trace_url?: string | null;
+  category_id?: string | null;
+  department_id?: string | null;
+  policy_version_applied?: number | null;
+  missing_fields_json?: PolicyFieldSchema[] | null;
+  invalid_fields_json?: PolicyFieldSchema[] | null;
+  custom_fields_json?: Record<string, unknown> | null;
+  sla_deadline?: string | null;
+  taluka?: string | null;
+  identity_protected?: boolean | null;
+  human_review_required?: boolean | null;
+  evidence_mode?: string | null;
+  escalation_hours?: string | null;
+  escalation_level?: number | null;
+  escalation_timer_due_at?: string | null;
+  overdue_flagged?: boolean | null;
 }
 
 interface ApiEvaluation {
@@ -227,8 +252,10 @@ const STATUS_VALUES = new Set<GrievanceStatus>([
   "OPEN",
   "ASSIGNED",
   "HUMAN_REVIEW",
+  "HUMAN_VERIFICATION_REQUIRED",
   "IN_PROGRESS",
   "RESOLVED",
+  "CLOSED",
   "CLARIFICATION_NEEDED",
 ]);
 
@@ -360,6 +387,27 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     autonomousActionsCount: Number(value.autonomous_actions_count ?? 0),
     auditUrl: value.audit_url || undefined,
     langfuseTraceUrl: value.langfuse_trace_url || undefined,
+    categoryId: value.category_id || undefined,
+    departmentId: value.department_id || undefined,
+    policyVersionApplied:
+      value.policy_version_applied !== null && value.policy_version_applied !== undefined
+        ? Number(value.policy_version_applied)
+        : undefined,
+    missingFieldsJson: Array.isArray(value.missing_fields_json) ? value.missing_fields_json : [],
+    invalidFieldsJson: Array.isArray(value.invalid_fields_json) ? value.invalid_fields_json : [],
+    customFieldsJson: value.custom_fields_json || {},
+    slaDeadline: value.sla_deadline || undefined,
+    taluka: value.taluka || undefined,
+    identityProtected: Boolean(value.identity_protected),
+    humanReviewRequired: Boolean(value.human_review_required),
+    evidenceMode: value.evidence_mode || undefined,
+    escalationHours: value.escalation_hours || undefined,
+    escalationLevel:
+      value.escalation_level !== null && value.escalation_level !== undefined
+        ? Number(value.escalation_level)
+        : 0,
+    escalationTimerDueAt: value.escalation_timer_due_at || undefined,
+    overdueFlagged: Boolean(value.overdue_flagged),
   };
 }
 
@@ -433,6 +481,9 @@ export async function submitGrievance(payload: {
   source: "Web Portal" | "Voice Dictation";
   language: "en" | "hi" | "mr";
   session_id?: string;
+  category_id?: string;
+  taluka?: string;
+  custom_fields?: Record<string, unknown>;
 }): Promise<SimulatedGrievance> {
   const { data } = await api.post<ApiGrievance>("/grievance/submit", payload);
   const grievance = mapGrievanceFromApi(data);
@@ -1182,5 +1233,417 @@ export async function uploadJudgeBatchCsv(file: File): Promise<BatchCsvUploadRes
       langfuseUrl: row.langfuse_url ?? null,
       error: row.error || undefined,
     })),
+  };
+}
+
+interface ApiActivePolicyResponse {
+  active_version: number;
+  version_tag: string;
+  applied_at?: string | null;
+  departments_count?: number;
+  local_rules_count?: number;
+  fields_count?: number;
+  fields?: PolicyFieldSchema[] | null;
+  rules: {
+    category_id: string;
+    category_name: string;
+    subcategory?: string | null;
+    department_id: string;
+    department_name?: string | null;
+    default_assignee?: string | null;
+    sla_days: number;
+    sensitive: boolean;
+    identity_hiding: boolean;
+    auto_resolution_allowed?: boolean;
+    required_fields_json?: PolicyFieldSchema[] | null;
+    evidence_mode?: string | null;
+    supervisor_escalation_hours?: number | null;
+    senior_escalation_hours?: number | null;
+    escalation_hours?: string | null;
+    policy_version: number;
+    updated_at?: string | null;
+  }[];
+}
+
+interface ApiPolicyVersionHistoryItem {
+  id: number;
+  version: number;
+  version_tag: string;
+  status: "ACTIVE" | "SUPERSEDED" | "REJECTED";
+  checksum: string;
+  error_message?: string | null;
+  migrated_cases_count: number;
+  payload_json?: Record<string, unknown> | null;
+  applied_at: string;
+}
+
+interface ApiLivePolicyApplyResponse {
+  status: "APPLIED" | "ALREADY_APPLIED";
+  version: number;
+  version_tag: string;
+  migrated_cases_count: number;
+  new_department?: string | null;
+  new_department_id?: string | null;
+  new_sla_days?: number | null;
+  new_required_fields?: PolicyFieldSchema[] | null;
+  idempotent_skip: boolean;
+  message: string;
+}
+
+function mapApplyPolicyResponse(data: ApiLivePolicyApplyResponse): LivePolicyApplyResponse {
+  return {
+    status: data.status,
+    version: Number(data.version),
+    versionTag: data.version_tag,
+    migratedCasesCount: Number(data.migrated_cases_count ?? 0),
+    newDepartment: data.new_department || undefined,
+    newDepartmentId: data.new_department_id || undefined,
+    newSlaDays:
+      data.new_sla_days !== null && data.new_sla_days !== undefined
+        ? Number(data.new_sla_days)
+        : undefined,
+    newRequiredFields: Array.isArray(data.new_required_fields) ? data.new_required_fields : [],
+    idempotentSkip: Boolean(data.idempotent_skip),
+    message: data.message,
+  };
+}
+
+export async function fetchActivePolicy(): Promise<ActivePolicyResponse> {
+  const data = await fetchPublicObservabilityJson<ApiActivePolicyResponse>("/api/policy/active");
+  return {
+    activeVersion: Number(data.active_version ?? 1),
+    versionTag: data.version_tag || "V1",
+    appliedAt: data.applied_at || undefined,
+    departmentsCount: Number(data.departments_count ?? 0),
+    localRulesCount: Number(data.local_rules_count ?? 0),
+    fieldsCount: Number(data.fields_count ?? 0),
+    fields: Array.isArray(data.fields) ? data.fields : [],
+    rules: (data.rules || []).map((rule) => ({
+      categoryId: rule.category_id,
+      categoryName: rule.category_name,
+      subcategory: rule.subcategory || undefined,
+      departmentId: rule.department_id,
+      departmentName: rule.department_name || undefined,
+      defaultAssignee: rule.default_assignee || undefined,
+      slaDays: Number(rule.sla_days ?? 3),
+      sensitive: Boolean(rule.sensitive),
+      identityHiding: Boolean(rule.identity_hiding),
+      autoResolutionAllowed: rule.auto_resolution_allowed ?? true,
+      requiredFields: Array.isArray(rule.required_fields_json) ? rule.required_fields_json : [],
+      evidenceMode: rule.evidence_mode || "default",
+      supervisorEscalationHours: Number(rule.supervisor_escalation_hours ?? 24),
+      seniorEscalationHours: Number(rule.senior_escalation_hours ?? 12),
+      escalationHours: rule.escalation_hours || "24|12",
+      policyVersion: Number(rule.policy_version ?? 1),
+      updatedAt: rule.updated_at || undefined,
+    })),
+  };
+}
+
+export async function fetchPolicyHistory(): Promise<PolicyVersionHistoryItem[]> {
+  const { data } = await api.get<ApiPolicyVersionHistoryItem[]>("/api/policy/history");
+  return (data || []).map((row) => ({
+    id: Number(row.id),
+    version: Number(row.version),
+    versionTag: row.version_tag,
+    status: row.status,
+    checksum: row.checksum,
+    errorMessage: row.error_message || undefined,
+    migratedCasesCount: Number(row.migrated_cases_count ?? 0),
+    payloadJson: row.payload_json || {},
+    appliedAt: row.applied_at,
+  }));
+}
+
+export async function applyLivePolicyUpdate(
+  input: Record<string, unknown> | string | File
+): Promise<LivePolicyApplyResponse> {
+  if (typeof File !== "undefined" && input instanceof File) {
+    const formData = new FormData();
+    formData.append("file", input);
+    const { data } = await api.post<ApiLivePolicyApplyResponse>("/api/policy/apply", formData);
+    return mapApplyPolicyResponse(data);
+  }
+  if (typeof input === "string") {
+    const { data } = await api.post<ApiLivePolicyApplyResponse>("/api/policy/apply", input, {
+      headers: { "Content-Type": "application/json" },
+      transformRequest: [(raw) => raw],
+    });
+    return mapApplyPolicyResponse(data);
+  }
+  const { data } = await api.post<ApiLivePolicyApplyResponse>("/api/policy/apply", input);
+  return mapApplyPolicyResponse(data);
+}
+
+export async function supplementMissingGrievanceFields(
+  grievanceId: number | string,
+  customFields: Record<string, unknown>
+): Promise<SimulatedGrievance> {
+  const { data } = await api.patch<ApiGrievance>(
+    `/api/grievances/${encodeURIComponent(String(grievanceId))}/supplement`,
+    { custom_fields: customFields }
+  );
+  const mapped = mapGrievanceFromApi(data);
+  replaceCachedGrievance(mapped);
+  return mapped;
+}
+
+interface ApiRepairVerification {
+  id: number;
+  verification_id: string;
+  grievance_id: number;
+  ticket_id: string;
+  grievance_status: string;
+  before_photo_url?: string | null;
+  after_photo_url: string;
+  before_sha256?: string | null;
+  after_sha256: string;
+  before_phash?: string | null;
+  after_phash: string;
+  exif_timestamp?: string | null;
+  exif_lat?: number | null;
+  exif_lng?: number | null;
+  distance_from_complaint_meters?: number | null;
+  verdict: VerificationVerdict;
+  matched_signals_json?: string[] | null;
+  suspicious_signals_json?: string[] | null;
+  uncertain_signals_json?: string[] | null;
+  visual_change_summary: string;
+  scene_consistent?: boolean | null;
+  human_decision: HumanVerificationDecision;
+  advisory_only: boolean;
+  reviewer_note?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  submitted_by?: string | null;
+  langfuse_trace_id?: string | null;
+  langfuse_trace_url?: string | null;
+  created_at: string;
+}
+
+function mapRepairVerification(raw: ApiRepairVerification): RepairVerificationItem {
+  return {
+    id: Number(raw.id),
+    verificationId: raw.verification_id,
+    grievanceId: Number(raw.grievance_id),
+    ticketId: raw.ticket_id,
+    grievanceStatus: raw.grievance_status,
+    beforePhotoUrl: raw.before_photo_url || undefined,
+    afterPhotoUrl: raw.after_photo_url,
+    beforeSha256: raw.before_sha256 || undefined,
+    afterSha256: raw.after_sha256,
+    beforePhash: raw.before_phash || undefined,
+    afterPhash: raw.after_phash,
+    exifTimestamp: raw.exif_timestamp || undefined,
+    exifLat: raw.exif_lat ?? null,
+    exifLng: raw.exif_lng ?? null,
+    distanceFromComplaintMeters:
+      raw.distance_from_complaint_meters !== null && raw.distance_from_complaint_meters !== undefined
+        ? Number(raw.distance_from_complaint_meters)
+        : null,
+    verdict: raw.verdict,
+    matchedSignals: Array.isArray(raw.matched_signals_json) ? raw.matched_signals_json : [],
+    suspiciousSignals: Array.isArray(raw.suspicious_signals_json) ? raw.suspicious_signals_json : [],
+    uncertainSignals: Array.isArray(raw.uncertain_signals_json) ? raw.uncertain_signals_json : [],
+    visualChangeSummary: raw.visual_change_summary,
+    sceneConsistent: typeof raw.scene_consistent === "boolean" ? raw.scene_consistent : null,
+    humanDecision: raw.human_decision,
+    advisoryOnly: Boolean(raw.advisory_only ?? true),
+    reviewerNote: raw.reviewer_note || undefined,
+    reviewedBy: raw.reviewed_by || undefined,
+    reviewedAt: raw.reviewed_at || undefined,
+    submittedBy: raw.submitted_by || undefined,
+    langfuseTraceId: raw.langfuse_trace_id || undefined,
+    langfuseTraceUrl: raw.langfuse_trace_url || undefined,
+    createdAt: raw.created_at,
+  };
+}
+
+export async function fetchGrievanceVerifications(
+  grievanceId: number | string
+): Promise<RepairVerificationItem[]> {
+  const { data } = await api.get<ApiRepairVerification[]>(
+    `/api/grievances/${encodeURIComponent(String(grievanceId))}/verifications`
+  );
+  return (data || []).map(mapRepairVerification);
+}
+
+export async function verifyRepairProof(params: {
+  grievanceId: number | string;
+  afterPhoto: File;
+  beforePhoto?: File | null;
+  lat?: number | null;
+  lng?: number | null;
+  capturedAt?: string | null;
+}): Promise<RepairVerificationItem> {
+  const formData = new FormData();
+  formData.append("after_photo", params.afterPhoto);
+  if (params.beforePhoto) {
+    formData.append("before_photo", params.beforePhoto);
+  }
+  if (typeof params.lat === "number" && Number.isFinite(params.lat)) {
+    formData.append("lat", String(params.lat));
+  }
+  if (typeof params.lng === "number" && Number.isFinite(params.lng)) {
+    formData.append("lng", String(params.lng));
+  }
+  if (params.capturedAt && params.capturedAt.trim()) {
+    formData.append("captured_at", params.capturedAt.trim());
+  }
+  const { data } = await api.post<ApiRepairVerification>(
+    `/api/grievances/${encodeURIComponent(String(params.grievanceId))}/verify-repair`,
+    formData,
+    { timeout: 60_000 }
+  );
+  return mapRepairVerification(data);
+}
+
+export async function reviewRepairVerificationApi(params: {
+  verificationId: string;
+  humanDecision: "APPROVED" | "REJECTED_REQUEST_REUPLOAD";
+  reviewerNote?: string;
+}): Promise<RepairVerificationItem> {
+  const { data } = await api.patch<ApiRepairVerification>(
+    `/api/verifications/${encodeURIComponent(params.verificationId)}/review`,
+    {
+      human_decision: params.humanDecision,
+      reviewer_note: params.reviewerNote?.trim() || undefined,
+    }
+  );
+  return mapRepairVerification(data);
+}
+
+export async function fetchVerificationPhotoObjectUrl(photoPath: string): Promise<string> {
+  const { data } = await api.get<Blob>(photoPath, { responseType: "blob" });
+  return URL.createObjectURL(data);
+}
+
+interface ApiSnapshotActivationResponse {
+  status: "APPLIED" | "ALREADY_APPLIED";
+  version: number;
+  version_tag: string;
+  migrated_cases_count: number;
+  departments_count: number;
+  categories_count: number;
+  local_rules_count: number;
+  fields_count: number;
+  idempotent_skip: boolean;
+  langfuse_trace_url?: string | null;
+  message: string;
+}
+
+interface ApiC001ComparisonResponse {
+  active_version_tag: string;
+  taluka: string;
+  category_id: string;
+  snapshots: {
+    version_tag: string;
+    taluka: string;
+    department_id: string;
+    department_name: string;
+    duty_officer: string;
+    sla_days: number;
+    sample_submitted_on: string;
+    sample_due_date: string;
+    required_fields: string[];
+    evidence_mode: string;
+    escalation_hours: string;
+    human_review_required: boolean;
+    identity_protected: boolean;
+    mock_webhook_id?: string | null;
+  }[];
+}
+
+function mapSnapshotActivation(data: ApiSnapshotActivationResponse): SnapshotActivationResponse {
+  return {
+    status: data.status,
+    version: Number(data.version),
+    versionTag: data.version_tag,
+    migratedCasesCount: Number(data.migrated_cases_count ?? 0),
+    departmentsCount: Number(data.departments_count ?? 0),
+    categoriesCount: Number(data.categories_count ?? 0),
+    localRulesCount: Number(data.local_rules_count ?? 0),
+    fieldsCount: Number(data.fields_count ?? 0),
+    idempotentSkip: Boolean(data.idempotent_skip),
+    langfuseTraceUrl: data.langfuse_trace_url || undefined,
+    message: data.message,
+  };
+}
+
+export async function activatePolicyLabSnapshot(
+  versionTag: string
+): Promise<SnapshotActivationResponse> {
+  const { data } = await api.post<ApiSnapshotActivationResponse>(
+    `/api/policy/lab/activate/${encodeURIComponent(versionTag)}`
+  );
+  return mapSnapshotActivation(data);
+}
+
+export async function testInvalidV3Snapshot(
+  fixture = "unsafe_closure.csv"
+): Promise<SnapshotActivationResponse> {
+  const { data } = await api.post<ApiSnapshotActivationResponse>(
+    "/api/policy/lab/test-invalid-v3",
+    null,
+    { params: { fixture } }
+  );
+  return mapSnapshotActivation(data);
+}
+
+export async function uploadPolicyLabSnapshot(params: {
+  versionTag: string;
+  departmentDirectory: File;
+  grievanceCategoryMaster: File;
+  localRules: File;
+  fields: File;
+}): Promise<SnapshotActivationResponse> {
+  const formData = new FormData();
+  formData.append("version_tag", params.versionTag);
+  formData.append("department_directory", params.departmentDirectory);
+  formData.append("grievance_category_master", params.grievanceCategoryMaster);
+  formData.append("local_rules", params.localRules);
+  formData.append("fields", params.fields);
+  const { data } = await api.post<ApiSnapshotActivationResponse>("/api/policy/lab/upload", formData);
+  return mapSnapshotActivation(data);
+}
+
+export async function fetchC001LabComparison(taluka = "Nanded"): Promise<C001ComparisonResponse> {
+  const data = await fetchPublicObservabilityJson<ApiC001ComparisonResponse>(
+    "/api/policy/lab/c001-preview",
+    { taluka }
+  );
+  return {
+    activeVersionTag: data.active_version_tag,
+    taluka: data.taluka,
+    categoryId: data.category_id,
+    snapshots: (data.snapshots || []).map((s) => ({
+      versionTag: s.version_tag,
+      taluka: s.taluka,
+      departmentId: s.department_id,
+      departmentName: s.department_name,
+      dutyOfficer: s.duty_officer,
+      slaDays: Number(s.sla_days),
+      sampleSubmittedOn: s.sample_submitted_on,
+      sampleDueDate: s.sample_due_date,
+      requiredFields: Array.isArray(s.required_fields) ? s.required_fields : [],
+      evidenceMode: s.evidence_mode || "default",
+      escalationHours: s.escalation_hours || "24|12",
+      humanReviewRequired: Boolean(s.human_review_required),
+      identityProtected: Boolean(s.identity_protected),
+      mockWebhookId: s.mock_webhook_id || undefined,
+    })),
+  };
+}
+
+export async function triggerPolicyEscalationSweep(): Promise<EscalationSweepResponse> {
+  const { data } = await api.post<{
+    checked_count: number;
+    advanced_count: number;
+    overdue_flagged_count: number;
+  }>("/api/policy/lab/escalate-check");
+  return {
+    checkedCount: Number(data.checked_count ?? 0),
+    advancedCount: Number(data.advanced_count ?? 0),
+    overdueFlaggedCount: Number(data.overdue_flagged_count ?? 0),
   };
 }

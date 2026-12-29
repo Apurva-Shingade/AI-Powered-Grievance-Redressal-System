@@ -55,7 +55,7 @@ else:
         pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
         max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "20")),
         pool_timeout=int(os.getenv("DB_POOL_TIMEOUT", "30")),
-        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "1800")),
+        pool_recycle=int(os.getenv("DB_POOL_RECYCLE", "300")),
         pool_pre_ping=True,
     )
 
@@ -85,7 +85,35 @@ def _ensure_schema_columns() -> None:
     """Safely backfill newly added clustering columns/indexes on pre-existing DBs."""
     inspector = inspect(engine)
     table_columns: dict[str, tuple[tuple[str, str], ...]] = {
-        "grievances": (("root_incident_id", "INTEGER"),),
+        "grievances": (
+            ("root_incident_id", "INTEGER"),
+            ("category_id", "VARCHAR(32)"),
+            ("department_id", "VARCHAR(32)"),
+            ("policy_version_applied", "INTEGER"),
+            ("missing_fields_json", "JSON"),
+            ("invalid_fields_json", "JSON"),
+            ("custom_fields_json", "JSON"),
+            ("sla_deadline", "TIMESTAMP"),
+            ("taluka", "VARCHAR(120)"),
+            ("identity_protected", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("human_review_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("evidence_mode", "VARCHAR(40) NOT NULL DEFAULT 'default'"),
+            ("escalation_hours", "VARCHAR(32) NOT NULL DEFAULT '24|12'"),
+            ("escalation_level", "INTEGER NOT NULL DEFAULT 0"),
+            ("escalation_timer_due_at", "TIMESTAMP"),
+            ("escalation_triggers_json", "JSON"),
+            ("overdue_flagged", "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ),
+        "category_policy_rules": (
+            ("subcategory", "VARCHAR(220)"),
+            ("default_assignee", "VARCHAR(220)"),
+            ("default_priority", "VARCHAR(40)"),
+            ("auto_resolution_allowed", "BOOLEAN NOT NULL DEFAULT TRUE"),
+            ("policy_note", "TEXT"),
+            ("evidence_mode", "VARCHAR(40) NOT NULL DEFAULT 'default'"),
+            ("supervisor_escalation_hours", "INTEGER NOT NULL DEFAULT 24"),
+            ("senior_escalation_hours", "INTEGER NOT NULL DEFAULT 12"),
+        ),
         "root_incidents": (
             ("incident_code", "VARCHAR(32)"),
             ("linked_count", "INTEGER NOT NULL DEFAULT 1"),
@@ -189,24 +217,32 @@ def _ensure_schema_columns() -> None:
                 "ON webhook_deliveries (event_type, status, created_at)"
             )
         )
-        conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ix_mock_grievance_history_grievance_id "
-                "ON mock_grievance_history (grievance_id)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_grievance_created "
-                "ON ai_audit_logs (grievance_id, created_at)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_tier_created "
-                "ON ai_audit_logs (policy_tier, created_at)"
-            )
-        )
+        for table_name, index_name, cols, unique in (
+            ("grievances", "ix_grievances_status_created", ("status", "created_at"), False),
+            ("root_incidents", "ix_root_incidents_status_updated", ("status", "updated_at"), False),
+            ("grievance_events", "ix_grievance_events_incident_created", ("root_incident_id", "created_at"), False),
+            ("mock_grievance_history", "ix_mock_grievance_history_grievance_id", ("grievance_id",), True),
+            ("mock_grievance_history", "ix_mock_grievance_history_dept_status", ("department_id", "status"), False),
+            ("mock_grievance_history", "ix_mock_grievance_history_sub_date", ("submission_date",), False),
+            ("ai_audit_logs", "ix_ai_audit_logs_grievance_created", ("grievance_id", "created_at"), False),
+            ("ai_audit_logs", "ix_ai_audit_logs_tier_created", ("policy_tier", "created_at"), False),
+            ("grievances", "ix_grievances_category_id", ("category_id",), False),
+            ("grievances", "ix_grievances_department_id", ("department_id",), False),
+            ("policy_versions", "ix_policy_versions_version_status", ("version", "status"), False),
+            ("category_policy_rules", "ix_category_policy_rules_dept", ("department_id",), False),
+            ("repair_verifications", "ix_repair_verifications_grievance_created", ("grievance_id", "created_at"), False),
+            ("repair_verifications", "ix_repair_verifications_after_sha256", ("after_sha256",), False),
+            ("repair_verifications", "ix_repair_verifications_verdict_decision", ("verdict", "human_decision"), False),
+            ("grievances", "ix_grievances_taluka", ("taluka",), False),
+            ("grievances", "ix_grievances_escalation_due", ("escalation_timer_due_at",), False),
+            ("policy_local_rules", "ix_policy_local_rules_cat_taluka", ("category_id", "taluka"), True),
+        ):
+            if not inspector.has_table(table_name):
+                continue
+            refreshed_cols = {col["name"] for col in inspect(conn).get_columns(table_name)}
+            if all(col in refreshed_cols for col in cols):
+                kw = "UNIQUE INDEX" if unique else "INDEX"
+                conn.execute(text(f"CREATE {kw} IF NOT EXISTS {index_name} ON {table_name} ({', '.join(cols)})"))
 
 
 def initialize_database():

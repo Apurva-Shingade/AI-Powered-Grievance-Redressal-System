@@ -110,7 +110,7 @@ export default function SupervisorAlertsPanel() {
       <div className="space-y-2">
         {alerts.map((alert) => (
           <div key={alert.id} className="flex flex-col gap-2 rounded-md border border-[#FDE68A] bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="text-sm text-[#18181B]">
+            <div className="text-sm text-[#0B2545]">
               <strong>{alert.ticket_id}</strong> · {alert.category || "Grievance"} · {alert.threshold_percent}% SLA elapsed
               <div className="mt-0.5 text-xs text-[#71717A]">
                 {alert.authority_name || "Assigned authority"}
@@ -118,7 +118,7 @@ export default function SupervisorAlertsPanel() {
               </div>
             </div>
             {alert.status === "OPEN" ? (
-              <button type="button" disabled={pendingId === alert.id} onClick={() => acknowledge(alert.id)} className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#D4D4D8] px-3 text-xs font-bold text-[#18181B] disabled:opacity-50 cursor-pointer">
+              <button type="button" disabled={pendingId === alert.id} onClick={() => acknowledge(alert.id)} className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-[#D1CCC0] px-3 text-xs font-bold text-[#0B2545] disabled:opacity-50 cursor-pointer">
                 <Check size={13} />{pendingId === alert.id ? "Saving…" : "Acknowledge"}
               </button>
             ) : <span className="text-xs font-bold text-[#047857]">{alert.status === "CLOSED" ? "Closed" : "Acknowledged"}</span>}

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 
 from app.core.resilience import (
     BulkheadFullError,
@@ -41,6 +42,31 @@ def _fallback_solution(category: str, precedents: list[dict] | None = None) -> s
             ref = top.get("ticket_id") or "master policy"
             return f"{base} Precedent reference ({ref}): {note}"
     return base
+
+
+def _call_gemini_text(api_key: str, model_name: str, prompt: str, *, max_chars: int) -> str | None:
+    """Invoke Gemini with bounded backoff retries, circuit breaker, and bulkhead isolation."""
+
+    def _invoke() -> str:
+        client = _get_genai_client(api_key)
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(model=model_name, contents=prompt)
+                return (getattr(response, "text", None) or "").strip()
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.25)
+        if last_exc is not None:
+            raise last_exc
+        return ""
+
+    generated = external_ai_bulkhead.run(
+        lambda: _gemini_breaker.call(_invoke),
+        timeout_seconds=7.0,
+    )
+    return generated[:max_chars] if generated else None
 
 
 def generate_solution(
@@ -92,17 +118,9 @@ def generate_solution(
     )
     model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
-    def _invoke() -> str:
-        client = _get_genai_client(api_key)
-        response = client.models.generate_content(model=model_name, contents=prompt)
-        return (getattr(response, "text", None) or "").strip()
-
     try:
-        generated = external_ai_bulkhead.run(
-            lambda: _gemini_breaker.call(_invoke),
-            timeout_seconds=7.0,
-        )
-        result = generated[:4000] if generated else fallback
+        generated = _call_gemini_text(api_key, model_name, prompt, max_chars=4000)
+        result = generated or fallback
         if generated:
             app_cache.set(cache_key, result, ttl_seconds=600.0)
         return result
@@ -118,16 +136,7 @@ def generate_intake_response(prompt: str) -> str | None:
 
     model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
-    def _invoke() -> str:
-        client = _get_genai_client(api_key)
-        response = client.models.generate_content(model=model_name, contents=prompt)
-        return (getattr(response, "text", None) or "").strip()
-
     try:
-        generated = external_ai_bulkhead.run(
-            lambda: _gemini_breaker.call(_invoke),
-            timeout_seconds=7.0,
-        )
-        return generated[:5000] if generated else None
+        return _call_gemini_text(api_key, model_name, prompt, max_chars=5000)
     except (CircuitOpenError, BulkheadFullError, Exception):
         return None

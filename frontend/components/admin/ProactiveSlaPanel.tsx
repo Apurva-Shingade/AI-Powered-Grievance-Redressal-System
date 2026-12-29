@@ -226,7 +226,7 @@ export default function ProactiveSlaPanel({
         theme="light"
         spotlightColor="#1D4ED8"
         intensity={0.05}
-        className="!rounded-lg !p-5 sm:!p-6 border border-[#E4E4E7] !bg-white !shadow-xs"
+        className="!rounded-lg !p-5 sm:!p-6 border border-[#E2DED5] !bg-white !shadow-xs"
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -234,10 +234,10 @@ export default function ProactiveSlaPanel({
               <Activity size={14} />
               <span>Proactive Escalations & Bottlenecks · Empirical p85 + Meta Prophet</span>
             </div>
-            <h2 className="text-xl sm:text-2xl font-extrabold text-[#18181B]">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-[#0B2545]">
               Proactive SLA Breach Prediction & Recurrence Radar
             </h2>
-            <p className="text-sm text-[#52525B]">
+            <p className="text-sm text-[#4B5563]">
               Detects predicted SLA overruns before deadlines expire, tracks chronic 30-day neighborhood recurrences, and highlights historical department bottlenecks.
             </p>
           </div>
@@ -246,7 +246,7 @@ export default function ProactiveSlaPanel({
             type="button"
             onClick={handleRunLiveScan}
             disabled={scanning}
-            className="self-start md:self-center inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold cursor-pointer disabled:opacity-60 shrink-0"
+            className="self-start md:self-center inline-flex items-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60 shrink-0"
           >
             <RefreshCw size={15} className={scanning ? "animate-spin" : ""} />
             <span>{scanning ? "Running Live Scan…" : "Run Live SLA Scan"}</span>
@@ -267,7 +267,7 @@ export default function ProactiveSlaPanel({
       </SpotlightCard>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E4E4E7] bg-[#E4E4E7] gap-px rounded-xl overflow-hidden shadow-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-[#E2DED5] bg-[#E2DED5] gap-px rounded-xl overflow-hidden shadow-xs">
         <div className="bg-white p-5">
           <div className="flex items-center justify-between">
             <span className="font-mono text-xs font-bold uppercase text-[#B91C1C]">
@@ -275,10 +275,10 @@ export default function ProactiveSlaPanel({
             </span>
             <AlertTriangle size={16} className="text-[#B91C1C]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={highOrBreachedCount} duration={0.7} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             {kpis?.atRiskCount ?? atRiskItems.length} total watch &amp; critical tickets
           </p>
         </div>
@@ -290,10 +290,10 @@ export default function ProactiveSlaPanel({
             </span>
             <BellRing size={16} className="text-[#B45309]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={kpis?.activeAlertsCount ?? alerts.length} duration={0.7} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             Unacknowledged proactive escalations
           </p>
         </div>
@@ -305,10 +305,10 @@ export default function ProactiveSlaPanel({
             </span>
             <Repeat size={16} className="text-[#1D4ED8]" />
           </div>
-          <div className="font-mono text-3xl font-extrabold text-[#18181B] mt-1.5 tabular-nums">
+          <div className="font-mono text-3xl font-extrabold text-[#0B2545] mt-1.5 tabular-nums">
             <CountUp to={kpis?.chronicRecurringCount ?? 0} duration={0.7} />
           </div>
-          <p className="text-xs text-[#52525B] mt-1">
+          <p className="text-xs text-[#4B5563] mt-1">
             &ge;3 similar reports within 30 days
           </p>
         </div>
@@ -320,7 +320,7 @@ export default function ProactiveSlaPanel({
             </span>
             <Flame size={16} className="text-[#991B1B]" />
           </div>
-          <div className="text-lg font-extrabold text-[#18181B] mt-1.5 line-clamp-1">
+          <div className="text-lg font-extrabold text-[#0B2545] mt-1.5 line-clamp-1">
             {kpis?.topBottleneckDepartment || "Evaluating…"}
           </div>
           <p className="font-mono text-xs font-semibold text-[#B91C1C] mt-1">
@@ -330,14 +330,14 @@ export default function ProactiveSlaPanel({
       </div>
 
       {/* Active Pre-Emptive Escalation Alerts */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4 shadow-xs">
+      <section className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-base sm:text-lg font-extrabold text-[#18181B] flex items-center gap-2">
+            <h3 className="text-base sm:text-lg font-extrabold text-[#0B2545] flex items-center gap-2">
               <ShieldAlert size={18} className="text-[#B91C1C]" />
               Pre-Emptive Escalation Alerts ({alerts.length})
             </h3>
-            <p className="text-xs text-[#52525B]">
+            <p className="text-xs text-[#4B5563]">
               Generated automatically at &ge;75% SLA elapsed, predicted p85+Prophet overrun, or chronic recurrence.
             </p>
           </div>
@@ -347,7 +347,7 @@ export default function ProactiveSlaPanel({
               aria-label="Filter escalation alerts by department"
               value={departmentFilter}
               onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="h-9 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-2.5 text-xs font-semibold text-[#18181B]"
+              className="h-9 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-2.5 text-xs font-semibold text-[#0B2545]"
             >
               {departmentOptions.map((dept) => (
                 <option key={dept} value={dept}>
@@ -360,7 +360,7 @@ export default function ProactiveSlaPanel({
               aria-label="Filter escalation alerts by severity"
               value={severityFilter}
               onChange={(e) => setSeverityFilter(e.target.value)}
-              className="h-9 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-2.5 text-xs font-semibold text-[#18181B]"
+              className="h-9 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-2.5 text-xs font-semibold text-[#0B2545]"
             >
               <option value="ALL">All Severities</option>
               <option value="CRITICAL">CRITICAL</option>
@@ -371,9 +371,9 @@ export default function ProactiveSlaPanel({
         </div>
 
         {loading && !alerts.length ? (
-          <p className="text-xs font-mono text-[#52525B] py-4">Loading escalation alerts…</p>
+          <p className="text-xs font-mono text-[#4B5563] py-4">Loading escalation alerts…</p>
         ) : alerts.length === 0 ? (
-          <div className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-6 text-center text-sm text-[#52525B]">
+          <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] px-4 py-6 text-center text-sm text-[#4B5563]">
             No unacknowledged escalation alerts match these filters. Click <strong>Run Live SLA Scan</strong> to sweep open tickets.
           </div>
         ) : (
@@ -381,14 +381,14 @@ export default function ProactiveSlaPanel({
             {alerts.map((alert) => (
               <div
                 key={alert.id}
-                className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3.5"
+                className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${severityTone(alert.severity)}`}>
                       {alert.severity}
                     </span>
-                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-[#E4E4E7] text-[#18181B]">
+                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-[#E2DED5] text-[#0B2545]">
                       {alert.alertType.replaceAll("_", " ")}
                     </span>
                     <button
@@ -399,15 +399,15 @@ export default function ProactiveSlaPanel({
                       {alert.grievanceId}
                     </button>
                     {alert.rootIncidentId && (
-                      <span className="font-mono text-[11px] text-[#52525B]">
+                      <span className="font-mono text-[11px] text-[#4B5563]">
                         {alert.rootIncidentId}
                       </span>
                     )}
-                    <span className="text-xs font-semibold text-[#52525B]">
+                    <span className="text-xs font-semibold text-[#4B5563]">
                       {alert.department}
                     </span>
                   </div>
-                  <p className="text-sm text-[#18181B]">{alert.message}</p>
+                  <p className="text-sm text-[#0B2545]">{alert.message}</p>
                   <span className="block font-mono text-[11px] text-[#71717A]">
                     Raised {parseUtcDate(alert.createdAt)}
                   </span>
@@ -417,7 +417,7 @@ export default function ProactiveSlaPanel({
                   type="button"
                   disabled={busyKey === `ack:${alert.id}`}
                   onClick={() => handleAcknowledgeAlert(alert.id)}
-                  className="self-start lg:self-center inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#18181B] hover:text-white text-xs font-bold text-[#18181B] cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
+                  className="self-start lg:self-center inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#0B2545] hover:text-white text-xs font-bold text-[#0B2545] cursor-pointer disabled:opacity-50 shrink-0 transition-colors"
                 >
                   <Check size={14} />
                   <span>{busyKey === `ack:${alert.id}` ? "Saving…" : "Acknowledge"}</span>
@@ -429,21 +429,21 @@ export default function ProactiveSlaPanel({
       </section>
 
       {/* At-Risk Queue Table */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4 shadow-xs">
+      <section className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-base sm:text-lg font-extrabold text-[#18181B]">
+            <h3 className="text-base sm:text-lg font-extrabold text-[#0B2545]">
               Open At-Risk SLA Queue ({atRiskItems.length})
             </h3>
-            <p className="text-xs text-[#52525B]">
+            <p className="text-xs text-[#4B5563]">
               Ranked by risk tier (BREACHED, HIGH, MEDIUM) blending p85 historical resolution durations with 7-day surge load.
             </p>
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-md border border-[#E4E4E7]">
+        <div className="overflow-x-auto rounded-md border border-[#E2DED5]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-[#FAFAFA] border-b border-[#E4E4E7] font-mono text-[11px] uppercase text-[#52525B]">
+            <thead className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[11px] uppercase text-[#4B5563]">
               <tr>
                 <th className="py-2.5 px-3">Ticket / Incident</th>
                 <th className="py-2.5 px-3">Department</th>
@@ -453,10 +453,10 @@ export default function ProactiveSlaPanel({
                 <th className="py-2.5 px-3 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E4E4E7]">
+            <tbody className="divide-y divide-[#E2DED5]">
               {atRiskItems.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-sm text-[#52525B]">
+                  <td colSpan={6} className="py-8 text-center text-sm text-[#4B5563]">
                     No open tickets currently exceed 50% SLA or predicted overrun thresholds.
                   </td>
                 </tr>
@@ -465,7 +465,7 @@ export default function ProactiveSlaPanel({
                   const pctWidth = Math.min(100, Math.max(4, item.elapsedPct));
                   const hasAlerts = item.activeAlertIds.length > 0;
                   return (
-                    <tr key={item.grievanceId} className="hover:bg-[#FAFAFA]">
+                    <tr key={item.grievanceId} className="hover:bg-[#F7F5F0]">
                       <td className="py-3 px-3 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
@@ -476,7 +476,7 @@ export default function ProactiveSlaPanel({
                             {item.grievanceId}
                           </button>
                           {item.rootIncidentId && (
-                            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#F4F4F5] border border-[#E4E4E7] text-[#18181B]">
+                            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#EFECE6] border border-[#E2DED5] text-[#0B2545]">
                               {item.rootIncidentId}
                             </span>
                           )}
@@ -484,13 +484,13 @@ export default function ProactiveSlaPanel({
                             {item.riskLevel}
                           </span>
                         </div>
-                        <p className="text-[#52525B] mt-1 line-clamp-1 max-w-xs">
+                        <p className="text-[#4B5563] mt-1 line-clamp-1 max-w-xs">
                           {item.title || item.category}
                         </p>
                       </td>
 
                       <td className="py-3 px-3 align-top">
-                        <div className="font-semibold text-[#18181B]">{item.department}</div>
+                        <div className="font-semibold text-[#0B2545]">{item.department}</div>
                         <div className="text-[#71717A] mt-0.5">
                           {item.ward || "Nanded"} · {item.slaHours}h SLA
                         </div>
@@ -498,14 +498,14 @@ export default function ProactiveSlaPanel({
 
                       <td className="py-3 px-3 align-top">
                         <div className="flex items-center justify-between font-mono text-[11px] mb-1">
-                          <span className="font-bold text-[#18181B]">{item.elapsedPct.toFixed(0)}%</span>
-                          <span className="text-[#52525B]">
+                          <span className="font-bold text-[#0B2545]">{item.elapsedPct.toFixed(0)}%</span>
+                          <span className="text-[#4B5563]">
                             {item.remainingHours > 0
                               ? `${item.remainingHours.toFixed(1)}h left`
                               : "Overdue"}
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-[#F4F4F5] overflow-hidden border border-[#E4E4E7]">
+                        <div className="h-2 w-full rounded-full bg-[#EFECE6] overflow-hidden border border-[#E2DED5]">
                           <div
                             className={`h-full rounded-full transition-all ${progressBarTone(item)}`}
                             style={{ width: `${pctWidth}%` }}
@@ -535,7 +535,7 @@ export default function ProactiveSlaPanel({
                               Recurring ({item.recurrenceCount}× / 30d)
                             </span>
                             {item.recurrenceReason && (
-                              <p className="text-[11px] text-[#52525B] max-w-[200px] line-clamp-2">
+                              <p className="text-[11px] text-[#4B5563] max-w-[200px] line-clamp-2">
                                 {item.recurrenceReason}
                               </p>
                             )}
@@ -576,7 +576,7 @@ export default function ProactiveSlaPanel({
                           <button
                             type="button"
                             onClick={() => onInspectTicket(item.grievanceId)}
-                            className="h-7 px-2 rounded border border-[#D4D4D8] bg-white hover:bg-[#18181B] hover:text-white text-xs font-semibold text-[#18181B] cursor-pointer"
+                            className="h-7 px-2 rounded border border-[#D1CCC0] bg-white hover:bg-[#0B2545] hover:text-white text-xs font-semibold text-[#0B2545] cursor-pointer"
                           >
                             Inspect
                           </button>
@@ -593,13 +593,13 @@ export default function ProactiveSlaPanel({
 
       {/* Bottleneck Insights Chart & Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] pb-3">
+        <div className="lg:col-span-7 rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DED5] pb-3">
             <div>
-              <h3 className="text-base font-extrabold text-[#18181B]">
+              <h3 className="text-base font-extrabold text-[#0B2545]">
                 Historical SLA Breach Rate by Department &amp; Category
               </h3>
-              <p className="text-xs text-[#52525B]">
+              <p className="text-xs text-[#4B5563]">
                 Empirical breach rate (%) and average resolution hours from Mock Grievance History &amp; closed cases
               </p>
             </div>
@@ -609,7 +609,7 @@ export default function ProactiveSlaPanel({
           {chartData.length > 0 ? (
             <ChartContainer config={bottleneckChartConfig} className="h-[240px] w-full">
               <BarChart accessibilityLayer data={chartData} margin={{ left: 4, right: 12 }}>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E4E4E7" />
+                <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#E2DED5" />
                 <XAxis dataKey="pair" tickLine={false} axisLine={false} fontSize={11} />
                 <YAxis tickLine={false} axisLine={false} fontSize={11} />
                 <ChartTooltip content={<ChartTooltipContent />} />
@@ -618,24 +618,24 @@ export default function ProactiveSlaPanel({
               </BarChart>
             </ChartContainer>
           ) : (
-            <div className="h-[200px] flex items-center justify-center text-xs text-[#52525B]">
+            <div className="h-[200px] flex items-center justify-center text-xs text-[#4B5563]">
               No historical bottleneck metrics yet.
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-5 rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-3 shadow-xs">
-          <h3 className="text-base font-extrabold text-[#18181B]">
+        <div className="lg:col-span-5 rounded-lg border border-[#E2DED5] bg-white p-5 space-y-3 shadow-xs">
+          <h3 className="text-base font-extrabold text-[#0B2545]">
             Bottleneck Pairs &amp; Meta Prophet Surge Flags
           </h3>
           <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
             {(bottlenecks?.departmentCategoryMetrics || []).slice(0, 6).map((row) => (
               <div
                 key={`${row.department}-${row.category}`}
-                className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] p-3 text-xs space-y-1"
+                className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3 text-xs space-y-1"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-[#18181B]">{row.department}</span>
+                  <span className="font-bold text-[#0B2545]">{row.department}</span>
                   <span
                     className={`font-mono font-bold px-2 py-0.5 rounded border ${
                       row.historicalBreachRate >= 50
@@ -646,7 +646,7 @@ export default function ProactiveSlaPanel({
                     {row.historicalBreachRate.toFixed(1)}% Breach
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[#52525B]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[#4B5563]">
                   <span>{row.category}</span>
                   <span className="font-mono">
                     avg {row.avgResolutionHours.toFixed(1)}h · p85 {row.p85ResolutionHours.toFixed(1)}h / {row.slaHours}h SLA
@@ -662,7 +662,7 @@ export default function ProactiveSlaPanel({
           </div>
 
           {bottlenecks && bottlenecks.topRecurringWards.length > 0 && (
-            <div className="pt-2 border-t border-[#E4E4E7] space-y-1.5">
+            <div className="pt-2 border-t border-[#E2DED5] space-y-1.5">
               <span className="font-mono text-[11px] font-bold uppercase text-[#1D4ED8] block">
                 Top Wards (30d Window)
               </span>
@@ -673,7 +673,7 @@ export default function ProactiveSlaPanel({
                     className={`font-mono text-[11px] px-2 py-1 rounded border ${
                       w.isChronic
                         ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] font-bold"
-                        : "border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]"
+                        : "border-[#E2DED5] bg-[#F7F5F0] text-[#4B5563]"
                     }`}
                   >
                     {w.ward} ({w.category.split(" ")[0]}): {w.complaintCount30d}

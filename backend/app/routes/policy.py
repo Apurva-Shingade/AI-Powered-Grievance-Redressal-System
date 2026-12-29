@@ -1,18 +1,43 @@
+import json
 import os
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_admin, require_district_admin
+from app.core.resilience import rate_limit
 from app.db.connection import get_db
 from app.db.models import Authority, User, WebhookOutbox
-from app.db.schemas import MasterPolicyRowCreate
+from app.db.schemas import (
+    ActivePolicyResponse,
+    C001ComparisonResponse,
+    EscalationSweepResponse,
+    LivePolicyApplyResponse,
+    MasterPolicyRowCreate,
+    PolicyVersionHistoryItem,
+    SnapshotActivationResponse,
+)
 from app.services.case_memory_service import case_memory_status
 from app.services.ground_truth_service import load_master_rows, master_csv_status, upsert_master_row
+from app.services.live_policy_lab import (
+    activate_policy_snapshot,
+    build_c001_comparison,
+    reset_to_v1_baseline,
+    run_escalation_sweep,
+    test_invalid_v3_fixture,
+)
+from app.services.live_policy_manager import (
+    apply_live_policy_update,
+    get_active_policy,
+    get_policy_history,
+    record_malformed_policy_attempt,
+)
 from app.services.policy_gate import policy_gate_status
 
 
 router = APIRouter(prefix="/policy", tags=["Policy and Case Memory"])
+api_router = APIRouter(prefix="/api/policy", tags=["Live Policy & Schema Updates"])
 
 
 @router.get("/status")
@@ -84,3 +109,166 @@ def list_webhook_outbox(
         }
         for row in rows
     ]
+
+
+@api_router.get("/active", response_model=ActivePolicyResponse)
+def read_active_policy(db: Session = Depends(get_db)):
+    """Public live policy & dynamic form schema endpoint consumed by Citizen Intake & Admin."""
+    return get_active_policy(db)
+
+
+@api_router.get("/history", response_model=list[PolicyVersionHistoryItem])
+def read_policy_history(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Return applied, superseded, and rejected live policy update versions."""
+    return get_policy_history(db)
+
+
+@api_router.post(
+    "/apply",
+    response_model=LivePolicyApplyResponse,
+    dependencies=[Depends(rate_limit("policy-apply", max_requests=25, window_seconds=60))],
+)
+async def apply_policy_live(
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Validate, apply atomically, and migrate open tickets for V2->V4 policy/schema updates."""
+    require_district_admin(db, admin)
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_text = ""
+    parsed: Any = None
+
+    try:
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            uploaded = form.get("file") or form.get("payload")
+            if isinstance(uploaded, UploadFile) or hasattr(uploaded, "read"):
+                raw_bytes = await uploaded.read()
+                raw_text = raw_bytes.decode("utf-8-sig")
+            elif uploaded is not None:
+                raw_text = str(uploaded)
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Upload a .json file in 'file' or provide a JSON payload.",
+                )
+        else:
+            raw_bytes = await request.body()
+            raw_text = raw_bytes.decode("utf-8-sig")
+
+        parsed = json.loads(raw_text)
+    except HTTPException:
+        raise
+    except UnicodeDecodeError as exc:
+        err = "Uploaded policy file must be valid UTF-8 JSON."
+        record_malformed_policy_attempt(db, raw_preview="", error_message=err)
+        raise HTTPException(status_code=400, detail=err) from exc
+    except json.JSONDecodeError as exc:
+        err = f"Malformed policy JSON payload at line {exc.lineno}: {exc.msg}."
+        record_malformed_policy_attempt(db, raw_preview=raw_text, error_message=err)
+        raise HTTPException(status_code=400, detail=err) from exc
+
+    if not isinstance(parsed, dict):
+        err = "Policy update payload must be a JSON object."
+        record_malformed_policy_attempt(db, raw_preview=raw_text, error_message=err)
+        raise HTTPException(status_code=400, detail=err)
+
+    return apply_live_policy_update(db, parsed, actor=admin.email)
+
+
+@api_router.post(
+    "/lab/activate/{version_tag}",
+    response_model=SnapshotActivationResponse,
+    dependencies=[Depends(rate_limit("policy-lab-activate", max_requests=25, window_seconds=60))],
+)
+def activate_official_snapshot(
+    version_tag: str,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Atomically activate V1 baseline or official V2/V3/V4 4-CSV snapshot from HackFusion_Policy_Updates."""
+    require_district_admin(db, admin)
+    if (version_tag or "").strip().upper() == "V1":
+        return reset_to_v1_baseline(db, actor=admin.email)
+    return activate_policy_snapshot(db, version_tag=version_tag, actor=admin.email)
+
+
+@api_router.post(
+    "/lab/test-invalid-v3",
+    response_model=SnapshotActivationResponse,
+    dependencies=[Depends(rate_limit("policy-lab-invalid-v3", max_requests=25, window_seconds=60))],
+)
+def trigger_invalid_v3_validation_test(
+    fixture: str = Query(default="unsafe_closure.csv", max_length=64),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Test a corrupted invalid_V3 snapshot atomically, returning exact row # + cause without altering active rules."""
+    require_district_admin(db, admin)
+    return test_invalid_v3_fixture(db, fixture_name=fixture, actor=admin.email)
+
+
+@api_router.post(
+    "/lab/upload",
+    response_model=SnapshotActivationResponse,
+    dependencies=[Depends(rate_limit("policy-lab-upload", max_requests=25, window_seconds=60))],
+)
+async def upload_and_activate_snapshot(
+    version_tag: str = Form(...),
+    department_directory: UploadFile = File(...),
+    grievance_category_master: UploadFile = File(...),
+    local_rules: UploadFile = File(...),
+    fields: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Upload a 4-CSV snapshot bundle (e.g. a copy of V3 with an invalid_V3 master file) and validate atomically."""
+    require_district_admin(db, admin)
+    max_csv_bytes = 2 * 1024 * 1024
+    uploads = {
+        "department_directory.csv": department_directory,
+        "grievance_category_master.csv": grievance_category_master,
+        "local_rules.csv": local_rules,
+        "fields.csv": fields,
+    }
+    buffers: dict[str, bytes] = {}
+    for fname, up in uploads.items():
+        data = await up.read()
+        if len(data) > max_csv_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{fname} exceeds maximum 2 MB configuration file limit.",
+            )
+        buffers[fname] = data
+    return activate_policy_snapshot(
+        db,
+        version_tag=version_tag,
+        buffers=buffers,
+        actor=admin.email,
+    )
+
+
+@api_router.get("/lab/c001-preview", response_model=C001ComparisonResponse)
+def get_c001_lab_comparison(
+    taluka: str = Query(default="Nanded", max_length=120),
+    db: Session = Depends(get_db),
+):
+    """Return V1->V4 comparison for C001 pothole case in the requested taluka (default Nanded)."""
+    return build_c001_comparison(db, taluka=taluka)
+
+
+@api_router.post(
+    "/lab/escalate-check",
+    response_model=EscalationSweepResponse,
+    dependencies=[Depends(rate_limit("policy-lab-escalate", max_requests=25, window_seconds=60))],
+)
+def trigger_escalation_sweep(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Advance expired duty/supervisor escalation timers one level at a time without resetting SLA age."""
+    return run_escalation_sweep(db, actor=admin.email)

@@ -1,9 +1,10 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { LayoutDashboard, BarChart3, Map as MapIcon, LogOut, ShieldCheck } from "lucide-react";
+import { LayoutDashboard, BarChart3, Map as MapIcon, FileCode2, LogOut, ShieldCheck } from "lucide-react";
 import { Link000, Link001 } from "@/components/ui/skiper-ui/skiper40";
 import { Button } from "@/components/ui/button";
+import { clearAdminSession } from "@/lib/admin-auth";
 import { API_BASE_URL } from "@/lib/api";
 
 export default function AdminNav() {
@@ -11,13 +12,13 @@ export default function AdminNav() {
   const router = useRouter();
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("role");
-    router.push("/");
+    clearAdminSession();
+    router.push("/auth/login/admin");
   };
 
   const navItems = [
     { href: "/admin/dashboard", label: "Officer Queue", icon: LayoutDashboard },
+    { href: "/admin/policy-lab", label: "Policy Lab (V1–V4)", icon: FileCode2 },
     { href: "/admin/analytics", label: "AI Forecast & Trends", icon: BarChart3 },
     { href: "/admin/map", label: "GIS Hotspot Map", icon: MapIcon },
   ];

@@ -124,3 +124,10 @@ LANGFUSE_HOST = (
 )
 LANGFUSE_MAKE_TRACES_PUBLIC = _env_bool("LANGFUSE_MAKE_TRACES_PUBLIC", False)
 
+# HackFusion 4.0 Live Policy Update Lab snapshots directory (read-only)
+POLICY_UPDATES_DIR = Path(
+    os.getenv("POLICY_UPDATES_DIR", "").strip()
+    or (BACKEND_DIR.parent / "HackFusion_Policy_Updates")
+)
+DEFAULT_ESCALATION_HOURS = "24|12"
+

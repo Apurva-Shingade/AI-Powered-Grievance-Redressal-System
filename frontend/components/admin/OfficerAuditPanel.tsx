@@ -60,12 +60,12 @@ export default function OfficerAuditPanel({ grievanceId }: { grievanceId: number
   const traceUrl = policyDetails?.langfuse_trace_url;
   const traceId = policyDetails?.langfuse_trace_id;
   return (
-    <section className="rounded-lg border border-[#E4E4E7] bg-white p-5">
+    <section className="rounded-lg border border-[#E2DED5] bg-white p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="inline-flex items-center gap-2 text-sm font-extrabold text-[#18181B]"><History size={16} className="text-[#1D4ED8]" />Officer audit trail</h3>
+        <h3 className="inline-flex items-center gap-2 text-sm font-extrabold text-[#0B2545]"><History size={16} className="text-[#1D4ED8]" />Officer audit trail</h3>
         <div className="flex items-center gap-2">
           {typeof traceId === "string" && traceId && (
-            <span className="font-mono text-[11px] rounded border border-[#E4E4E7] bg-[#FAFAFA] px-2 py-0.5 text-[#52525B]">
+            <span className="font-mono text-[11px] rounded border border-[#E2DED5] bg-[#F7F5F0] px-2 py-0.5 text-[#4B5563]">
               Trace: {traceId.slice(0, 12)}…
             </span>
           )}
@@ -83,12 +83,12 @@ export default function OfficerAuditPanel({ grievanceId }: { grievanceId: number
             return (
               <li key={action.id} className="flex items-start justify-between gap-3 border-l-2 border-[#BFDBFE] pl-3 text-xs">
                 <div>
-                  <strong className="text-[#18181B]">{action.action.replaceAll("_", " ")}</strong>
+                  <strong className="text-[#0B2545]">{action.action.replaceAll("_", " ")}</strong>
                   <div className="text-[#71717A]">{action.actor}</div>
                   {summary.length > 0 && (
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {summary.map((item) => (
-                        <span key={item} className="rounded bg-[#F4F4F5] px-1.5 py-0.5 font-mono text-[11px] text-[#18181B]">
+                        <span key={item} className="rounded bg-[#EFECE6] px-1.5 py-0.5 font-mono text-[11px] text-[#0B2545]">
                           {item}
                         </span>
                       ))}

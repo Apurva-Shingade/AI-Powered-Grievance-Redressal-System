@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     JSON,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -90,6 +91,22 @@ class Grievance(Base):
     status = Column(String(50), default="Pending", nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    category_id = Column(String(32), nullable=True, index=True)
+    department_id = Column(String(32), nullable=True, index=True)
+    policy_version_applied = Column(Integer, nullable=True, index=True)
+    missing_fields_json = Column(JSON, nullable=False, default=list)
+    invalid_fields_json = Column(JSON, nullable=False, default=list)
+    custom_fields_json = Column(JSON, nullable=False, default=dict)
+    sla_deadline = Column(DateTime, nullable=True, index=True)
+    taluka = Column(String(120), nullable=True, index=True)
+    identity_protected = Column(Boolean, nullable=False, default=False, index=True)
+    human_review_required = Column(Boolean, nullable=False, default=False, index=True)
+    evidence_mode = Column(String(40), nullable=False, default="default")
+    escalation_hours = Column(String(32), nullable=False, default="24|12")
+    escalation_level = Column(Integer, nullable=False, default=0)
+    escalation_timer_due_at = Column(DateTime, nullable=True, index=True)
+    escalation_triggers_json = Column(JSON, nullable=False, default=list)
+    overdue_flagged = Column(Boolean, nullable=False, default=False)
     root_incident_id = Column(
         Integer,
         ForeignKey(
@@ -138,6 +155,12 @@ class Grievance(Base):
         back_populates="grievance",
         cascade="all, delete-orphan",
         order_by="AgentActionLog.created_at",
+    )
+    verifications = relationship(
+        "RepairVerification",
+        back_populates="grievance",
+        cascade="all, delete-orphan",
+        order_by="RepairVerification.created_at.desc()",
     )
 
 
@@ -231,7 +254,7 @@ class RootIncident(Base):
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False, index=True)
 
     root_grievance = relationship("Grievance", foreign_keys=[root_grievance_id])
     members = relationship(
@@ -401,7 +424,7 @@ class MockGrievanceHistory(Base):
     department_id = Column(String(32), nullable=True, index=True)
     broad_location_taluka = Column(String(120), nullable=True, index=True)
     broad_location_locality = Column(String(180), nullable=True, index=True)
-    submission_date = Column(Date, nullable=True)
+    submission_date = Column(Date, nullable=True, index=True)
     resolution_date = Column(Date, nullable=True)
     status = Column(String(60), nullable=True, index=True)
     resolution_text = Column(Text, nullable=True)
@@ -581,5 +604,138 @@ class AiAuditLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance")
+
+
+class PolicyVersion(Base):
+    """Versioned live policy & schema update ledger (V1..V4+) with checksum idempotency."""
+
+    __tablename__ = "policy_versions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    version = Column(Integer, nullable=False, index=True)
+    version_tag = Column(String(20), nullable=False, index=True)
+    status = Column(String(20), nullable=False, index=True)  # ACTIVE, SUPERSEDED, REJECTED
+    payload_json = Column(JSON, nullable=False, default=dict)
+    checksum = Column(String(64), nullable=False, index=True)
+    error_message = Column(Text, nullable=True)
+    migrated_cases_count = Column(Integer, nullable=False, default=0)
+    applied_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class CategoryPolicyRule(Base):
+    """Live per-category routing, SLA, sensitivity, and dynamic schema rules queried on every request."""
+
+    __tablename__ = "category_policy_rules"
+
+    category_id = Column(String(32), primary_key=True, index=True)
+    category_name = Column(String(160), nullable=False, index=True)
+    department_id = Column(
+        String(32),
+        ForeignKey("department_directory.department_id"),
+        nullable=False,
+        index=True,
+    )
+    department_name = Column(String(220), nullable=True)
+    sla_days = Column(Integer, nullable=False)
+    sensitive = Column(Boolean, nullable=False, default=False)
+    identity_hiding = Column(Boolean, nullable=False, default=False)
+    subcategory = Column(String(220), nullable=True)
+    default_assignee = Column(String(220), nullable=True)
+    default_priority = Column(String(40), nullable=True)
+    auto_resolution_allowed = Column(Boolean, nullable=False, default=True)
+    policy_note = Column(Text, nullable=True)
+    required_fields_json = Column(JSON, nullable=False, default=list)
+    evidence_mode = Column(String(40), nullable=False, default="default")
+    supervisor_escalation_hours = Column(Integer, nullable=False, default=24)
+    senior_escalation_hours = Column(Integer, nullable=False, default=12)
+    policy_version = Column(Integer, nullable=False, default=1, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    department = relationship("DepartmentDirectory")
+
+
+class PolicyLocalRule(Base):
+    """Per-(category_id, taluka) policy override row parsed from snapshot `local_rules.csv`."""
+
+    __tablename__ = "policy_local_rules"
+    __table_args__ = (
+        UniqueConstraint("category_id", "taluka", name="uq_policy_local_rule_cat_taluka"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    category_id = Column(String(32), nullable=False, index=True)
+    taluka = Column(String(120), nullable=False, index=True)
+    department_id = Column(
+        String(32),
+        ForeignKey("department_directory.department_id"),
+        nullable=False,
+        index=True,
+    )
+    department_name = Column(String(220), nullable=True)
+    default_assignee = Column(String(220), nullable=True)
+    sla_days = Column(Integer, nullable=False)
+    require_review = Column(Boolean, nullable=False, default=False)
+    policy_version = Column(Integer, nullable=False, default=1, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    department = relationship("DepartmentDirectory")
+
+
+class PolicyFieldDefinition(Base):
+    """Dynamic schema question definitions parsed from snapshot `fields.csv`."""
+
+    __tablename__ = "policy_field_definitions"
+
+    field_id = Column(String(64), primary_key=True, index=True)
+    prompt = Column(String(220), nullable=False)
+    field_type = Column(String(32), nullable=False)  # text, integer, boolean, enum
+    constraint_raw = Column(String(400), nullable=True)
+    policy_version = Column(Integer, nullable=False, default=1, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class RepairVerification(Base):
+    """Field officer repair verification & anti-spoofing audit record (human-gated closure)."""
+
+    __tablename__ = "repair_verifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    verification_id = Column(String(32), nullable=False, unique=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    before_photo_url = Column(String(500), nullable=True)
+    after_photo_url = Column(String(500), nullable=False)
+    before_sha256 = Column(String(64), nullable=True, index=True)
+    after_sha256 = Column(String(64), nullable=False, index=True)
+    before_phash = Column(String(64), nullable=True, index=True)
+    after_phash = Column(String(64), nullable=False, index=True)
+    before_photo_bytes = Column(LargeBinary, nullable=True)
+    after_photo_bytes = Column(LargeBinary, nullable=True)
+    before_mime_type = Column(String(64), nullable=True)
+    after_mime_type = Column(String(64), nullable=True)
+    exif_timestamp = Column(DateTime, nullable=True)
+    exif_lat = Column(Float, nullable=True)
+    exif_lng = Column(Float, nullable=True)
+    distance_from_complaint_meters = Column(Float, nullable=True)
+    verdict = Column(String(40), nullable=False, index=True)  # PLAUSIBLE_FOR_REVIEW, NEEDS_MORE_EVIDENCE, SUSPICIOUS_HOLD
+    matched_signals_json = Column(JSON, nullable=False, default=list)
+    suspicious_signals_json = Column(JSON, nullable=False, default=list)
+    uncertain_signals_json = Column(JSON, nullable=False, default=list)
+    visual_change_summary = Column(Text, nullable=False)
+    scene_consistent = Column(Boolean, nullable=True)
+    human_decision = Column(String(40), nullable=False, default="PENDING", index=True)  # PENDING, APPROVED, REJECTED_REQUEST_REUPLOAD
+    reviewer_note = Column(Text, nullable=True)
+    reviewed_by = Column(String(160), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    submitted_by = Column(String(160), nullable=True)
+    langfuse_trace_id = Column(String(64), nullable=True)
+    langfuse_trace_url = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    grievance = relationship("Grievance", back_populates="verifications")
 
 

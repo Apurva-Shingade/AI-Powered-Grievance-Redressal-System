@@ -31,6 +31,8 @@ import {
 } from "lucide-react";
 
 import CountUp from "@/components/CountUp";
+import GovHeader from "@/components/GovHeader";
+import GovFooter from "@/components/GovFooter";
 import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import SpotlightCard from "@/components/SpotlightCard";
 import { Badge } from "@/components/ui/badge";
@@ -360,10 +362,12 @@ export default function PublicObservabilityPage() {
   const tier3Count = stats?.byPolicyTier?.TIER_3_CLARIFICATION ?? 0;
 
   return (
-    <div className="min-h-screen bg-background text-foreground antialiased">
-      {/* Institutional LokVani Header */}
-      <header className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+    <div className="min-h-screen bg-background text-foreground antialiased flex flex-col">
+      <GovHeader />
+
+      {/* Public Agentic Trace Status Sub-Bar */}
+      <div className="sticky top-0 z-30 border-b border-border bg-[#FCFBFA]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-center gap-3">
             <Link
               href="/"
@@ -375,27 +379,22 @@ export default function PublicObservabilityPage() {
             </Link>
 
             <div className="flex items-center gap-2.5">
-              <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground font-mono text-sm font-bold shrink-0">
-                L
-              </span>
               <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-base font-extrabold tracking-tight text-foreground sm:text-lg">
-                    LokVani (IGRS 2.0) — Live Agentic Traces
-                  </h1>
-                </div>
+                <h1 className="text-base font-extrabold tracking-tight text-primary sm:text-lg">
+                  Live Agentic Execution Traces &amp; Judge Audit
+                </h1>
                 <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-accent-foreground flex items-center gap-1.5">
                   <Activity className="h-3 w-3 shrink-0" />
-                  <span>LangGraph 3-Tier Policy Pipeline · Strict PII-Redacted Judge Audit</span>
+                  <span>LangGraph 3-Tier Policy Pipeline · Strict PII-Redacted Public Feed</span>
                 </p>
               </div>
             </div>
 
             <Badge
               variant="outline"
-              className="h-6 gap-1.5 rounded-full border-[#A7F3D0] bg-[#ECFDF5] px-2.5 font-mono text-[11px] font-semibold text-[#047857]"
+              className="h-6 gap-1.5 rounded-full border-[#138808]/35 bg-[#ECFDF5] px-2.5 font-mono text-[11px] font-semibold text-[#138808]"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#059669] animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-[#138808] animate-pulse" />
               Public View (Read-Only)
             </Badge>
           </div>
@@ -454,9 +453,9 @@ export default function PublicObservabilityPage() {
             </Link000>
           </div>
         </div>
-      </header>
+      </div>
 
-      <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-6 sm:px-6">
+      <main id="main-content" className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-6 sm:px-6">
         {showCsvRunner && (
           <JudgeCsvRunner
             compactHeader
@@ -1033,6 +1032,8 @@ export default function PublicObservabilityPage() {
           </Card>
         </section>
       </main>
+
+      <GovFooter />
     </div>
   );
 }

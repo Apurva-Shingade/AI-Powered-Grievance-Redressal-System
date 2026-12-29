@@ -1,8 +1,9 @@
 "use client";
 
-import React, { createContext, useContext, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useEffect, useSyncExternalStore } from "react";
 
 export type Locale = "en" | "hi" | "mr";
+export type FontScale = "sm" | "md" | "lg";
 
 interface Translations {
   portalName: string;
@@ -142,16 +143,26 @@ const DICTIONARY: Record<Locale, Translations> = {
 interface LanguageContextValue {
   locale: Locale;
   setLocale: (locale: Locale) => void;
+  fontScale: FontScale;
+  setFontScale: (scale: FontScale) => void;
   t: Translations;
 }
 
 const LanguageContext = createContext<LanguageContextValue>({
   locale: "en",
   setLocale: () => {},
+  fontScale: "md",
+  setFontScale: () => {},
   t: DICTIONARY.en,
 });
 
 const LOCALE_EVENT = "lokvani-locale-change";
+const FONT_SCALE_EVENT = "lokvani-font-scale-change";
+const FONT_SCALE_PX: Record<FontScale, string> = {
+  sm: "14.5px",
+  md: "16px",
+  lg: "17.5px",
+};
 
 function subscribeLocale(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
@@ -167,12 +178,35 @@ function getLocaleSnapshot(): Locale {
   return saved === "hi" || saved === "mr" ? saved : "en";
 }
 
+function subscribeFontScale(onStoreChange: () => void) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(FONT_SCALE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(FONT_SCALE_EVENT, onStoreChange);
+  };
+}
+
+function getFontScaleSnapshot(): FontScale {
+  const saved = localStorage.getItem("lokvani_font_scale");
+  return saved === "sm" || saved === "lg" ? saved : "md";
+}
+
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const locale = useSyncExternalStore<Locale>(
     subscribeLocale,
     getLocaleSnapshot,
     () => "en"
   );
+  const fontScale = useSyncExternalStore<FontScale>(
+    subscribeFontScale,
+    getFontScaleSnapshot,
+    () => "md"
+  );
+
+  useEffect(() => {
+    document.documentElement.style.fontSize = FONT_SCALE_PX[fontScale];
+  }, [fontScale]);
 
   const setLocale = (next: Locale) => {
     if (typeof window !== "undefined") {
@@ -181,8 +215,15 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const setFontScale = (next: FontScale) => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("lokvani_font_scale", next);
+      window.dispatchEvent(new Event(FONT_SCALE_EVENT));
+    }
+  };
+
   return (
-    <LanguageContext.Provider value={{ locale, setLocale, t: DICTIONARY[locale] }}>
+    <LanguageContext.Provider value={{ locale, setLocale, fontScale, setFontScale, t: DICTIONARY[locale] }}>
       {children}
     </LanguageContext.Provider>
   );

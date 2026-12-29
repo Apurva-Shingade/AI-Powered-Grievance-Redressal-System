@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 
-export type OfficerViewKey = "queue" | "map" | "analytics";
+export type OfficerViewKey = "queue" | "policy-lab" | "map" | "analytics";
 
 interface AdminViewPillNavProps {
   activeView?: OfficerViewKey;
@@ -11,6 +11,7 @@ interface AdminViewPillNavProps {
 
 const VIEWS: { key: OfficerViewKey; label: string; href: string }[] = [
   { key: "queue", label: "Triage Queue", href: "/admin/dashboard" },
+  { key: "policy-lab", label: "Policy Lab (V1–V4)", href: "/admin/policy-lab" },
   { key: "map", label: "Spatial Hotspot Map", href: "/admin/map" },
   { key: "analytics", label: "Demand Forecasting", href: "/admin/analytics" },
 ];
@@ -24,6 +25,8 @@ export default function AdminViewPillNav({
 
   const currentKey: OfficerViewKey = activeView
     ? activeView
+    : pathname === "/admin/policy-lab"
+    ? "policy-lab"
     : pathname === "/admin/map"
     ? "map"
     : pathname === "/admin/analytics"

@@ -91,15 +91,24 @@ def seed_mock_grievance_history_if_empty(db: Session) -> int:
     if not csv_path.exists():
         return 0
 
-    existing_rows = db.query(models.MockGrievanceHistory).all()
-    if existing_rows and not any(r.grievance_id for r in existing_rows):
+    total_rows = int(db.query(models.MockGrievanceHistory.id).count())
+    has_gids = db.query(models.MockGrievanceHistory.id).filter(
+        models.MockGrievanceHistory.grievance_id.isnot(None)
+    ).first()
+    if total_rows > 0 and has_gids is None:
         return 0
 
+    if total_rows >= 800:
+        missing_flags = db.query(models.MockGrievanceHistory.id).filter(
+            models.MockGrievanceHistory.grievance_id.isnot(None),
+            (models.MockGrievanceHistory.sensitive.is_(None))
+            | (models.MockGrievanceHistory.status.is_(None)),
+        ).first()
+        if missing_flags is None:
+            return 0
+
+    existing_rows = db.query(models.MockGrievanceHistory).all() if total_rows > 0 else []
     existing_by_gid = {r.grievance_id: r for r in existing_rows if r.grievance_id}
-    if existing_by_gid and len(existing_by_gid) >= 800 and all(
-        r.sensitive is not None and r.status is not None for r in existing_by_gid.values()
-    ):
-        return 0
 
     auth_by_id = {auth.id: auth for auth in db.query(models.Authority).all()}
     dept_directory = _load_dept_directory_map()
@@ -282,7 +291,7 @@ def compute_historical_baselines(db: Session) -> dict[str, Any]:
     resolved_tickets = (
         db.query(models.Grievance)
         .options(joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority))
-        .filter(models.Grievance.status.in_(["Resolved", "RESOLVED"]))
+        .filter(models.Grievance.status.in_(["Resolved", "RESOLVED", "CLOSED"]))
         .all()
     )
     for g in resolved_tickets:
@@ -492,6 +501,22 @@ def _detect_recurrence_map(
     return results
 
 
+def classify_sla_risk(
+    elapsed_ratio: float,
+    predicted_overrun_hours: float = 0.0,
+    alert_threshold: float | None = None,
+) -> str:
+    """Classify an open grievance into LOW, MEDIUM, HIGH, or BREACHED SLA risk."""
+    threshold = float(config.SLA_ALERT_THRESHOLD if alert_threshold is None else alert_threshold)
+    if elapsed_ratio >= 1.0:
+        return "BREACHED"
+    if elapsed_ratio >= threshold or predicted_overrun_hours > 0:
+        return "HIGH"
+    if elapsed_ratio >= 0.50:
+        return "MEDIUM"
+    return "LOW"
+
+
 def _recommended_action(
     *,
     risk_level: str,
@@ -575,7 +600,7 @@ def evaluate_sla_risks(
             .joinedload(models.IncidentMembership.root_incident)
             .selectinload(models.RootIncident.members),
         )
-        .filter(models.Grievance.status.notin_(["Resolved", "RESOLVED"]))
+        .filter(models.Grievance.status.notin_(["Resolved", "RESOLVED", "CLOSED"]))
     )
     open_rows = query.order_by(models.Grievance.created_at.asc()).all()
 
@@ -641,17 +666,18 @@ def evaluate_sla_risks(
         )
         predicted_overrun_hours = round(max(0.0, predicted_total - sla_hours), 2)
 
-        if elapsed_ratio >= 1.0:
-            risk_level = "BREACHED"
+        risk_level = classify_sla_risk(
+            elapsed_ratio,
+            predicted_overrun_hours=predicted_overrun_hours,
+            alert_threshold=alert_threshold,
+        )
+        if risk_level == "BREACHED":
             counts["breached_count"] += 1
-        elif elapsed_ratio >= alert_threshold or predicted_overrun_hours > 0:
-            risk_level = "HIGH"
+        elif risk_level == "HIGH":
             counts["high_risk_count"] += 1
-        elif elapsed_ratio >= 0.50:
-            risk_level = "MEDIUM"
+        elif risk_level == "MEDIUM":
             counts["medium_risk_count"] += 1
         else:
-            risk_level = "LOW"
             counts["low_risk_count"] += 1
 
         is_recurring, recurrence_count, recurrence_reason = recurrence_map.get(g.id, (False, 0, None))

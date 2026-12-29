@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   LayoutDashboard,
   Map as MapIcon,
   BarChart3,
+  FileCode2,
   Home,
   ChevronsUpDown,
   ShieldCheck,
@@ -39,7 +41,7 @@ import {
 import { clearAdminSession, type AdminSession } from "@/lib/admin-auth";
 
 const itemClass =
-  "text-[14px] text-[#52525B] rounded-md hover:bg-white hover:text-[#18181B] data-active:bg-white data-active:font-bold data-active:text-[#1D4ED8] data-active:border data-active:border-[#E4E4E7] [&>svg]:text-[#52525B] data-active:[&>svg:first-child]:text-[#1D4ED8]";
+  "text-[14px] text-[#4B5563] rounded-md hover:bg-white hover:text-[#0B2545] data-active:bg-white data-active:font-bold data-active:text-[#0B2545] data-active:border data-active:border-[#E2DED5] [&>svg]:text-[#4B5563] data-active:[&>svg:first-child]:text-[#133B6B]";
 
 const railPadding = "group-data-[collapsible=icon]:px-1";
 
@@ -57,11 +59,18 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
           ? "Tahsil Dispatch Queue"
           : "Assigned Checklist",
       url: "/admin",
+      tab: "queue",
       icon: LayoutDashboard,
     },
-    { title: "Spatial Hotspot Map", url: "/admin/map", icon: MapIcon },
+    {
+      title: "Policy Lab (V1–V4)",
+      url: "/admin/policy-lab",
+      tab: "live-policy",
+      icon: FileCode2,
+    },
+    { title: "Spatial Hotspot Map", url: "/admin/map", tab: "map", icon: MapIcon },
     ...(session.level !== "LOCAL_BODY"
-      ? [{ title: "Demand Forecasting", url: "/admin/analytics", icon: BarChart3 }]
+      ? [{ title: "Demand Forecasting", url: "/admin/analytics", tab: "analytics", icon: BarChart3 }]
       : []),
   ];
 
@@ -82,7 +91,7 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
   };
 
   return (
-    <Sidebar collapsible="icon" variant="inset" className="bg-[#F4F4F5]">
+    <Sidebar collapsible="icon" variant="inset" className="bg-[#EFECE6]">
       <SidebarHeader className={railPadding}>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -92,14 +101,14 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
               tooltip={`LokVani AI · ${session.bodyName}`}
               className="rounded-md"
             >
-              <div className="flex aspect-square size-9 items-center justify-center rounded-md bg-[#18181B] text-white font-mono text-sm font-bold shrink-0">
+              <div className="flex aspect-square size-9 items-center justify-center rounded-md bg-[#0B2545] text-white font-mono text-sm font-bold shrink-0">
                 L
               </div>
               <div className="grid flex-1 text-left leading-tight">
-                <span className="truncate text-base font-extrabold text-[#18181B]">
-                  LokVani AI
+                <span className="truncate text-base font-extrabold text-[#0B2545]">
+                  LokVani IGRS
                 </span>
-                <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-[#1D4ED8]">
+                <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-[#133B6B]">
                   {session.levelLabel}
                 </span>
               </div>
@@ -127,7 +136,12 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
                     tooltip={item.title}
                     isActive={active}
                     className={itemClass}
-                    onClick={() => setOpenMobile(false)}
+                    onClick={() => {
+                      setOpenMobile(false);
+                      window.dispatchEvent(
+                        new CustomEvent("lokvani:admin-nav-tab", { detail: { tab: item.tab } })
+                      );
+                    }}
                   >
                     <Icon />
                     <span>{item.title}</span>
@@ -143,6 +157,18 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
             System
           </SidebarGroupLabel>
           <SidebarMenu className="gap-1">
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                render={<Link href="/observability" aria-current={pathname === "/observability" ? "page" : undefined} />}
+                tooltip="Live Agentic Traces"
+                isActive={pathname === "/observability"}
+                className={itemClass}
+                onClick={() => setOpenMobile(false)}
+              >
+                <Activity />
+                <span>Agentic Traces</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
                 render={<Link href="/" aria-current={pathname === "/" ? "page" : undefined} />}
@@ -177,8 +203,7 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
                 render={
                   <SidebarMenuButton
                     size="lg"
-                    className="rounded-md data-open:bg-white"
-                    tooltip={session.bodyName}
+                    className="rounded-md data-open:bg-white cursor-pointer"
                   />
                 }
               >
@@ -221,7 +246,6 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   render={<Link href="/" />}
-                  onClick={() => clearAdminSession()}
                   className="cursor-pointer"
                 >
                   Return to Public Overview

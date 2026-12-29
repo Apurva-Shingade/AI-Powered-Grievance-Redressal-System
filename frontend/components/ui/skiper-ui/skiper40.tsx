@@ -25,14 +25,20 @@ const Link000 = ({
   children,
   href,
   className,
+  onClick,
+  "aria-current": ariaCurrent,
 }: {
   children: React.ReactNode;
   href: string;
   className?: string;
+  onClick?: () => void;
+  "aria-current"?: React.AriaAttributes["aria-current"];
 }) => {
   return (
     <Link
       href={href}
+      onClick={onClick}
+      aria-current={ariaCurrent}
       className={cn(
         "group relative flex items-center",
         className,

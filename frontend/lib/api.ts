@@ -8,7 +8,28 @@ type RetryableRequestConfig = InternalAxiosRequestConfig & {
 
 const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const IDEMPOTENT_METHODS = new Set(["get", "head", "options"]);
+const RETRYABLE_AUTH_PATHS = new Set(["/auth/login", "/auth/register"]);
 const MAX_GET_RETRIES = 2;
+let inflightWakePromise: Promise<void> | null = null;
+
+export function wakeBackendServer(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (inflightWakePromise) return inflightWakePromise;
+  inflightWakePromise = fetch(`${API_BASE_URL}/healthz`, {
+    method: "GET",
+    cache: "no-store",
+  })
+    .then(() => {
+      emitNetworkEvent({ status: "recovered" });
+    })
+    .catch(() => {
+      // Best-effort cold-start wake-up; actual requests handle surfacing connectivity state.
+    })
+    .finally(() => {
+      inflightWakePromise = null;
+    });
+  return inflightWakePromise;
+}
 
 export function parseJwtExpirationMs(token: string): number | null {
   try {
@@ -99,10 +120,15 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    const urlPath = (config?.url || "").split("?")[0];
     const isTimeout = error.code === "ECONNABORTED" || /timeout/i.test(error.message || "");
+    const isRetryableAuthPost =
+      method === "post" &&
+      RETRYABLE_AUTH_PATHS.has(urlPath) &&
+      (!error.response || isTimeout || (typeof status === "number" && (status === 502 || status === 503 || status === 504)));
     const shouldRetry =
       Boolean(config) &&
-      IDEMPOTENT_METHODS.has(method) &&
+      (IDEMPOTENT_METHODS.has(method) || isRetryableAuthPost) &&
       (config?.__retryCount ?? 0) < MAX_GET_RETRIES &&
       (!error.response || isTimeout || (typeof status === "number" && RETRYABLE_STATUSES.has(status)));
 
@@ -113,7 +139,7 @@ api.interceptors.response.use(
       const backoffMs =
         Number.isFinite(retryAfterSec) && retryAfterSec > 0
           ? Math.min(5_000, retryAfterSec * 1000)
-          : Math.round(500 * 2 ** (config.__retryCount - 1) + Math.random() * 200);
+          : Math.round((isRetryableAuthPost ? 1500 : 500) * 2 ** (config.__retryCount - 1) + Math.random() * 250);
 
       emitNetworkEvent({
         status: "degraded",
@@ -121,6 +147,8 @@ api.interceptors.response.use(
         detail:
           status === 429
             ? "High traffic detected. Waiting briefly before retrying…"
+            : isRetryableAuthPost
+            ? "Waking LokVani AI server from idle sleep — retrying sign-in…"
             : "Connection was interrupted. Retrying automatically…",
       });
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
@@ -204,6 +232,10 @@ export function extractApiError(error: unknown, fallback: string): string {
 
   if (typeof detail === "object" && detail !== null && "msg" in detail && typeof (detail as { msg?: unknown }).msg === "string") {
     return (detail as { msg: string }).msg;
+  }
+
+  if (!axiosErr?.response) {
+    return "Cannot reach the LokVani AI API right now (the server may be waking up from idle sleep). Please wait a few seconds and retry.";
   }
 
   if (error instanceof Error && error.message && !error.message.startsWith("Request failed with status code")) {

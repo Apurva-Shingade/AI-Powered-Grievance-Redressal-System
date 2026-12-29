@@ -314,11 +314,11 @@ export default function VoiceOrbAssistant({
       : "READY TO LISTEN";
 
   return (
-    <div className="rounded-2xl bg-white border border-[#E4E4E7] p-6 sm:p-8 shadow-xs">
+    <div className="rounded-2xl bg-white border border-[#E2DED5] p-6 sm:p-8 shadow-xs">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         {/* Interactive orb-ui Voice Orb */}
         <div className="lg:col-span-5 flex flex-col items-center justify-center gap-4">
-          <div className="flex flex-wrap items-center justify-center gap-1 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] p-1">
+          <div className="flex flex-wrap items-center justify-center gap-1 rounded-lg border border-[#E2DED5] bg-[#EFECE6] p-1">
             {ORB_STYLE_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
@@ -326,8 +326,8 @@ export default function VoiceOrbAssistant({
                 onClick={() => setOrbTheme(opt.id)}
                 className={`px-2.5 py-1 rounded-md caption-4 font-mono cursor-pointer transition-colors ${
                   orbTheme === opt.id
-                    ? "bg-[#18181B] text-white"
-                    : "text-[#52525B] hover:text-[#18181B]"
+                    ? "bg-[#0B2545] text-white"
+                    : "text-[#4B5563] hover:text-[#0B2545]"
                 }`}
               >
                 {opt.label}
@@ -343,12 +343,12 @@ export default function VoiceOrbAssistant({
                       name: "radial",
                       preset: "expressive",
                       appearance: {
-                        deepColor: "#18181B",
+                        deepColor: "#0B2545",
                         cobaltColor: "#1D4ED8",
                         aquaColor: "#059669",
                         paleColor: "#EFF6FF",
                         activeControlColor: "#1D4ED8",
-                        idleControlColor: "#18181B",
+                        idleControlColor: "#0B2545",
                       },
                     }
                   : orbTheme
@@ -376,7 +376,7 @@ export default function VoiceOrbAssistant({
                   ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
                   : orbState === "thinking"
                   ? "bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]"
-                  : "bg-[#F4F4F5] text-[#52525B] border-[#E4E4E7]"
+                  : "bg-[#EFECE6] text-[#4B5563] border-[#E2DED5]"
               }`}
             >
               {statusLabel}
@@ -391,10 +391,10 @@ export default function VoiceOrbAssistant({
               <SpeakerHigh size={15} weight="regular" />
               <span>MULTILINGUAL VOICE ASSISTANT · EN / हिंदी / मराठी</span>
             </div>
-            <h2 className="heading-4 text-[#18181B]">
+            <h2 className="heading-4 text-[#0B2545]">
               Speak your civic issue directly to LokVani AI
             </h2>
-            <p className="body-3 text-[#52525B]">{assistantNote}</p>
+            <p className="body-3 text-[#4B5563]">{assistantNote}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -411,7 +411,7 @@ export default function VoiceOrbAssistant({
               <button
                 type="button"
                 onClick={() => void handleStartVoice()}
-                className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white button-md cursor-pointer"
+                className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-[#0B2545] hover:bg-[#133B6B] text-white button-md cursor-pointer"
               >
                 <Microphone size={17} weight="regular" />
                 <span>Start Voice Intake ({locale.toUpperCase()})</span>
@@ -424,7 +424,7 @@ export default function VoiceOrbAssistant({
                   key={lang}
                   type="button"
                   onClick={() => handleSimulateSample(lang)}
-                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg border border-[#D4D4D8] bg-[#FAFAFA] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] caption-3 text-[#18181B] cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] caption-3 text-[#0B2545] cursor-pointer transition-colors"
                 >
                   <Sparkle size={14} weight="regular" className="text-[#1D4ED8]" />
                   <span>{VOICE_SAMPLES[lang].label}</span>
@@ -433,11 +433,11 @@ export default function VoiceOrbAssistant({
             </div>
           </div>
 
-          <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-1.5">
-            <span className="caption-3 font-mono uppercase text-[#52525B] block">
+          <div className="rounded-xl border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-1.5">
+            <span className="caption-3 font-mono uppercase text-[#4B5563] block">
               Live Voice Transcript
             </span>
-            <p className="body-3 text-[#18181B] min-h-12">
+            <p className="body-3 text-[#0B2545] min-h-12">
               {transcript ||
                 "Your spoken complaint transcript will appear here and auto-fill the filing form below."}
             </p>
