@@ -157,7 +157,6 @@ class GrievanceResponse(BaseModel):
     autonomous_actions_count: int = 0
     audit_url: Optional[str] = None
     langfuse_trace_url: Optional[str] = None
-<<<<<<< Updated upstream
     category_id: Optional[str] = None
     department_id: Optional[str] = None
     policy_version_applied: Optional[int] = None
@@ -170,10 +169,9 @@ class GrievanceResponse(BaseModel):
     human_review_required: bool = False
     evidence_mode: str = "default"
     escalation_hours: str = "24|12"
-    escalation_level: int = 0
+    policy_escalation_level: int = 0
     escalation_timer_due_at: Optional[datetime] = None
     overdue_flagged: bool = False
-=======
     tasks_total: int = 0
     tasks_completed: int = 0
     required_tasks_total: int = 0
@@ -187,7 +185,6 @@ class GrievanceResponse(BaseModel):
     current_sla_deadline: Optional[datetime] = None
     human_intervention_required: bool = False
     reopen_count: int = 0
->>>>>>> Stashed changes
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -612,7 +609,6 @@ class BatchCsvUploadResponse(BaseModel):
     results: list[BatchCsvRowResult] = Field(default_factory=list)
 
 
-<<<<<<< Updated upstream
 class PolicyFieldDefinition(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     label: str = Field(min_length=1, max_length=220)
@@ -657,7 +653,7 @@ class PolicyVersionHistoryItem(BaseModel):
     id: int
     version: int
     version_tag: str
-    status: Literal["ACTIVE", "SUPERSEDED", "REJECTED"]
+    status: Literal["ACTIVE", "SUPERSEDED", "REJECTED", "ROLLED_BACK"]
     checksum: str
     error_message: Optional[str] = None
     migrated_cases_count: int = 0
@@ -770,7 +766,6 @@ class EscalationSweepResponse(BaseModel):
     overdue_flagged_count: int = 0
 
 
-=======
 TaskStatusLiteral = Literal["READY", "BLOCKED", "IN_PROGRESS", "COMPLETED", "ESCALATED"]
 
 
@@ -1148,7 +1143,5 @@ class UnifiedCaseTimelineResponse(BaseModel):
     escalation_history: list[EscalationHistoryItemResponse] = Field(default_factory=list)
     notifications: list[EscalationNotificationItemResponse] = Field(default_factory=list)
     timeline_items: list[UnifiedTimelineNodeResponse] = Field(default_factory=list)
-
->>>>>>> Stashed changes
 
 

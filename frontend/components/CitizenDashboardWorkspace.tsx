@@ -25,15 +25,12 @@ import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
-<<<<<<< Updated upstream
-import { fetchMyGrievances, reopenGrievance, replaceCachedGrievance, supplementMissingGrievanceFields } from "@/lib/grievance-api";
-=======
 import {
   disputeGrievanceApi,
   fetchMyGrievances,
   replaceCachedGrievance,
+  supplementMissingGrievanceFields,
 } from "@/lib/grievance-api";
->>>>>>> Stashed changes
 import {
   useGrievancesStore,
   type SimulatedGrievance,
@@ -42,7 +39,7 @@ import {
 type StatusTab = "PENDING" | "ALL" | "ESCALATED" | "RESOLVED";
 
 const isResolvedTicket = (status: string) =>
-  status === "Resolved" || status === "RESOLVED";
+  status === "Resolved" || status === "RESOLVED" || status === "CLOSED";
 
 const isPendingTicket = (g: SimulatedGrievance) => !isResolvedTicket(g.status);
 
@@ -65,7 +62,6 @@ export default function CitizenDashboardWorkspace() {
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeNotice, setDisputeNotice] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
-<<<<<<< Updated upstream
   const [supplementDrafts, setSupplementDrafts] = useState<Record<string, string>>({});
   const [supplementSubmitting, setSupplementSubmitting] = useState(false);
   const [supplementFeedback, setSupplementFeedback] = useState<{
@@ -73,9 +69,7 @@ export default function CitizenDashboardWorkspace() {
     kind: "ok" | "err";
     text: string;
   } | null>(null);
-=======
   const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
->>>>>>> Stashed changes
   const pageSize = 10;
 
   useEffect(() => {
@@ -85,12 +79,6 @@ export default function CitizenDashboardWorkspace() {
     });
   }, [sessionToken, sessionRole]);
 
-<<<<<<< Updated upstream
-  const isPendingTicket = (g: SimulatedGrievance) =>
-    g.status !== "Resolved" && g.status !== "RESOLVED" && g.status !== "CLOSED";
-
-=======
->>>>>>> Stashed changes
   const counts = useMemo(
     () => ({
       pending: grievances.filter(isPendingTicket).length,
@@ -99,12 +87,9 @@ export default function CitizenDashboardWorkspace() {
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
           g.status === "HUMAN_REVIEW" ||
-<<<<<<< Updated upstream
-          g.status === "HUMAN_VERIFICATION_REQUIRED"
-=======
+          g.status === "HUMAN_VERIFICATION_REQUIRED" ||
           g.status === "REOPENED_ESCALATED" ||
           g.status === "HUMAN_INTERVENTION_REQUIRED"
->>>>>>> Stashed changes
       ).length,
       automated: grievances.filter(
         (g) =>
@@ -128,12 +113,9 @@ export default function CitizenDashboardWorkspace() {
           g.status === "Escalated to Rank #1" ||
           g.status === "Transferred" ||
           g.status === "HUMAN_REVIEW" ||
-<<<<<<< Updated upstream
-          g.status === "HUMAN_VERIFICATION_REQUIRED"
-=======
+          g.status === "HUMAN_VERIFICATION_REQUIRED" ||
           g.status === "REOPENED_ESCALATED" ||
           g.status === "HUMAN_INTERVENTION_REQUIRED"
->>>>>>> Stashed changes
       );
     }
     if (statusTab === "RESOLVED") {
@@ -550,11 +532,7 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-<<<<<<< Updated upstream
-                        <span className="text-[#4B5563]">Location Pin</span>
-                        <span className="font-mono caption-3 text-[#133B6B]">
-=======
-                        <span className="text-[#52525B]">Escalation Owner</span>
+                        <span className="text-[#4B5563]">Escalation Owner</span>
                         <span
                           className={`font-mono caption-3 px-2 py-0.5 rounded border ${
                             getEscalationBadgeMeta({
@@ -579,23 +557,15 @@ export default function CitizenDashboardWorkspace() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#52525B]">Location Pin</span>
-                        <span className="font-mono caption-3 text-[#1D4ED8]">
->>>>>>> Stashed changes
+                        <span className="text-[#4B5563]">Location Pin</span>
+                        <span className="font-mono caption-3 text-[#133B6B]">
                           {selectedGrievance.latitude.toFixed(4)}° N,{" "}
                           {selectedGrievance.longitude.toFixed(4)}° E
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-<<<<<<< Updated upstream
                         <span className="text-[#4B5563]">Target SLA</span>
-                        <span className="font-semibold text-[#138808]">
-                          {selectedGrievance.slaEta}
-                          {selectedGrievance.policyVersionApplied
-                            ? ` · Policy V${selectedGrievance.policyVersionApplied}`
-=======
-                        <span className="text-[#52525B]">Target SLA</span>
-                        <span className="font-semibold text-[#047857]">
+                        <span className="font-semibold text-[#138808] text-right">
                           {selectedGrievance.currentSlaDeadline
                             ? `${new Date(
                                 /(?:Z|[+-]\d{2}:\d{2})$/.test(selectedGrievance.currentSlaDeadline)
@@ -603,17 +573,19 @@ export default function CitizenDashboardWorkspace() {
                                   : `${selectedGrievance.currentSlaDeadline}Z`
                               ).toLocaleString()} (${selectedGrievance.slaEta})`
                             : selectedGrievance.slaEta}
+                          {selectedGrievance.policyVersionApplied
+                            ? ` · Policy V${selectedGrievance.policyVersionApplied}`
+                            : ""}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#52525B]">Original Submission</span>
-                        <span className="font-mono caption-4 text-[#18181B]">
+                        <span className="text-[#4B5563]">Original Submission</span>
+                        <span className="font-mono caption-4 text-[#0B2545] text-right">
                           {new Date(
                             selectedGrievance.originalCreatedAt || selectedGrievance.createdAt
                           ).toLocaleString()}
                           {(selectedGrievance.reopenCount ?? 0) > 0
                             ? ` · Reopened ×${selectedGrievance.reopenCount}`
->>>>>>> Stashed changes
                             : ""}
                         </span>
                       </div>

@@ -27,11 +27,7 @@ from app.core.resilience import (
     get_circuit_breaker_snapshots,
 )
 from app.db.connection import SessionLocal, initialize_database
-<<<<<<< Updated upstream
-from app.routes import actions, ai_router, analytics, authorities, grievance, incidents, intake, observability, policy, sla, verification
-=======
-from app.routes import actions, ai_router, analytics, authorities, escalations, grievance, hotspots, incidents, intake, observability, policy, sla, tasks
->>>>>>> Stashed changes
+from app.routes import actions, ai_router, analytics, authorities, escalations, grievance, hotspots, incidents, intake, observability, policy, sla, tasks, verification
 from app.services.agent_tools import seed_department_assignees_if_empty
 from app.services.analytics_service import load_forecast_models
 from app.services.authority_service import (
@@ -49,12 +45,14 @@ from app.services.webhook_service import run_sla_worker
 
 _app_logger = logging.getLogger("lokvani.api")
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
-<<<<<<< Updated upstream
 _NO_STORE_PREFIXES = (
     "/auth/",
     "/grievance",
     "/api/grievances",
     "/api/verifications",
+    "/api/tasks",
+    "/api/hotspots",
+    "/api/escalations",
     "/incidents",
     "/policy/",
     "/api/policy",
@@ -62,9 +60,6 @@ _NO_STORE_PREFIXES = (
     "/api/actions",
     "/api/observability",
 )
-=======
-_NO_STORE_PREFIXES = ("/auth/", "/grievance", "/incidents", "/policy/", "/api/sla", "/api/actions", "/api/observability", "/api/tasks", "/api/grievances", "/api/hotspots", "/api/escalations")
->>>>>>> Stashed changes
 _JSON_NUL_ESCAPE_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000", re.IGNORECASE)
 
 
@@ -285,13 +280,10 @@ app.include_router(policy.api_router)
 app.include_router(sla.router)
 app.include_router(actions.router)
 app.include_router(observability.router)
-<<<<<<< Updated upstream
 app.include_router(verification.router)
-=======
 app.include_router(tasks.router)
 app.include_router(hotspots.router)
 app.include_router(escalations.router)
->>>>>>> Stashed changes
 
 
 @app.get("/")

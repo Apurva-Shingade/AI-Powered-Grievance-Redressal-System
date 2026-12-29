@@ -111,7 +111,7 @@ class Grievance(Base):
     human_review_required = Column(Boolean, nullable=False, default=False, index=True)
     evidence_mode = Column(String(40), nullable=False, default="default")
     escalation_hours = Column(String(32), nullable=False, default="24|12")
-    escalation_level = Column(Integer, nullable=False, default=0)
+    policy_escalation_level = Column(Integer, nullable=False, default=0)
     escalation_timer_due_at = Column(DateTime, nullable=True, index=True)
     escalation_triggers_json = Column(JSON, nullable=False, default=list)
     overdue_flagged = Column(Boolean, nullable=False, default=False)
@@ -164,13 +164,12 @@ class Grievance(Base):
         cascade="all, delete-orphan",
         order_by="AgentActionLog.created_at",
     )
-<<<<<<< Updated upstream
     verifications = relationship(
         "RepairVerification",
         back_populates="grievance",
         cascade="all, delete-orphan",
         order_by="RepairVerification.created_at.desc()",
-=======
+    )
     tasks = relationship(
         "GrievanceTask",
         back_populates="grievance",
@@ -188,7 +187,6 @@ class Grievance(Base):
         back_populates="grievance",
         cascade="all, delete-orphan",
         order_by="EscalationHistory.triggered_at, EscalationHistory.id",
->>>>>>> Stashed changes
     )
 
 
@@ -634,7 +632,6 @@ class AiAuditLog(Base):
     grievance = relationship("Grievance")
 
 
-<<<<<<< Updated upstream
 class PolicyVersion(Base):
     """Versioned live policy & schema update ledger (V1..V4+) with checksum idempotency."""
 
@@ -730,21 +727,12 @@ class RepairVerification(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     verification_id = Column(String(32), nullable=False, unique=True, index=True)
-=======
-class GrievanceTask(Base):
-    """Linked multi-department child task with dependency rules and loop escalation tracking."""
-
-    __tablename__ = "grievance_tasks"
-
-    task_id = Column(String(32), primary_key=True, index=True)
->>>>>>> Stashed changes
     grievance_id = Column(
         Integer,
         ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-<<<<<<< Updated upstream
     before_photo_url = Column(String(500), nullable=True)
     after_photo_url = Column(String(500), nullable=False)
     before_sha256 = Column(String(64), nullable=True, index=True)
@@ -775,7 +763,20 @@ class GrievanceTask(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance", back_populates="verifications")
-=======
+
+
+class GrievanceTask(Base):
+    """Linked multi-department child task with dependency rules and loop escalation tracking."""
+
+    __tablename__ = "grievance_tasks"
+
+    task_id = Column(String(32), primary_key=True, index=True)
+    grievance_id = Column(
+        Integer,
+        ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     title = Column(String(220), nullable=False)
     description = Column(Text, nullable=False, default="")
     owner_department_id = Column(
@@ -909,7 +910,5 @@ class EscalationHistory(Base):
     triggered_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
     grievance = relationship("Grievance", back_populates="escalation_history")
-
->>>>>>> Stashed changes
 
 

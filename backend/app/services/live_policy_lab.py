@@ -1470,7 +1470,7 @@ def advance_case_escalation(
     ref_now = _naive_utc(now) or datetime.utcnow()
     triggers = list(grievance.escalation_triggers_json or [])
     sup_h, sen_h = _parse_esc_pair(grievance.escalation_hours)
-    level = int(grievance.escalation_level or 0)
+    level = int(grievance.policy_escalation_level or 0)
     membership = grievance.incident_membership
     root_inc_id = membership.root_incident_id if membership else grievance.root_incident_id
 
@@ -1479,7 +1479,7 @@ def advance_case_escalation(
         if trig_key in triggers:
             return {"advanced": False, "overdue_flagged": False}
         triggers.append(trig_key)
-        grievance.escalation_level = 1
+        grievance.policy_escalation_level = 1
         grievance.escalation_timer_due_at = ref_now + timedelta(hours=sup_h)
         grievance.escalation_triggers_json = triggers
         flag_modified(grievance, "escalation_triggers_json")
@@ -1505,7 +1505,7 @@ def advance_case_escalation(
         if trig_key in triggers:
             return {"advanced": False, "overdue_flagged": False}
         triggers.append(trig_key)
-        grievance.escalation_level = 2
+        grievance.policy_escalation_level = 2
         grievance.escalation_timer_due_at = ref_now + timedelta(hours=sen_h)
         grievance.escalation_triggers_json = triggers
         flag_modified(grievance, "escalation_triggers_json")
@@ -1566,7 +1566,7 @@ def run_escalation_sweep(db: Session, *, actor: str = "SYSTEM_ESCALATION_SWEEP",
     flagged = 0
     for g in open_rows:
         checked += 1
-        level = int(g.escalation_level or 0)
+        level = int(g.policy_escalation_level or 0)
         due = (
             _naive_utc(g.sla_deadline or (g.triage.sla_due_at if g.triage else None))
             if level == 0

@@ -87,7 +87,6 @@ def _ensure_schema_columns() -> None:
     table_columns: dict[str, tuple[tuple[str, str], ...]] = {
         "grievances": (
             ("root_incident_id", "INTEGER"),
-<<<<<<< Updated upstream
             ("category_id", "VARCHAR(32)"),
             ("department_id", "VARCHAR(32)"),
             ("policy_version_applied", "INTEGER"),
@@ -100,10 +99,18 @@ def _ensure_schema_columns() -> None:
             ("human_review_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
             ("evidence_mode", "VARCHAR(40) NOT NULL DEFAULT 'default'"),
             ("escalation_hours", "VARCHAR(32) NOT NULL DEFAULT '24|12'"),
-            ("escalation_level", "INTEGER NOT NULL DEFAULT 0"),
+            ("policy_escalation_level", "INTEGER NOT NULL DEFAULT 0"),
             ("escalation_timer_due_at", "TIMESTAMP"),
             ("escalation_triggers_json", "JSON"),
             ("overdue_flagged", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("escalation_level", "INTEGER NOT NULL DEFAULT 1"),
+            ("owner_role", "VARCHAR(40) NOT NULL DEFAULT 'DUTY_OFFICER'"),
+            ("current_owner_name", "VARCHAR(160)"),
+            ("current_owner_email", "VARCHAR(180)"),
+            ("original_created_at", "TIMESTAMP"),
+            ("current_sla_deadline", "TIMESTAMP"),
+            ("human_intervention_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
+            ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
         ),
         "category_policy_rules": (
             ("subcategory", "VARCHAR(220)"),
@@ -114,16 +121,6 @@ def _ensure_schema_columns() -> None:
             ("evidence_mode", "VARCHAR(40) NOT NULL DEFAULT 'default'"),
             ("supervisor_escalation_hours", "INTEGER NOT NULL DEFAULT 24"),
             ("senior_escalation_hours", "INTEGER NOT NULL DEFAULT 12"),
-=======
-            ("escalation_level", "INTEGER NOT NULL DEFAULT 1"),
-            ("owner_role", "VARCHAR(40) NOT NULL DEFAULT 'DUTY_OFFICER'"),
-            ("current_owner_name", "VARCHAR(160)"),
-            ("current_owner_email", "VARCHAR(180)"),
-            ("original_created_at", "TIMESTAMP"),
-            ("current_sla_deadline", "TIMESTAMP"),
-            ("human_intervention_required", "BOOLEAN NOT NULL DEFAULT FALSE"),
-            ("reopen_count", "INTEGER NOT NULL DEFAULT 0"),
->>>>>>> Stashed changes
         ),
         "root_incidents": (
             ("incident_code", "VARCHAR(32)"),
@@ -228,7 +225,6 @@ def _ensure_schema_columns() -> None:
                 "ON webhook_deliveries (event_type, status, created_at)"
             )
         )
-<<<<<<< Updated upstream
         for table_name, index_name, cols, unique in (
             ("grievances", "ix_grievances_status_created", ("status", "created_at"), False),
             ("root_incidents", "ix_root_incidents_status_updated", ("status", "updated_at"), False),
@@ -240,14 +236,21 @@ def _ensure_schema_columns() -> None:
             ("ai_audit_logs", "ix_ai_audit_logs_tier_created", ("policy_tier", "created_at"), False),
             ("grievances", "ix_grievances_category_id", ("category_id",), False),
             ("grievances", "ix_grievances_department_id", ("department_id",), False),
+            ("grievances", "ix_grievances_escalation_level", ("escalation_level", "human_intervention_required"), False),
+            ("grievances", "ix_grievances_taluka", ("taluka",), False),
+            ("grievances", "ix_grievances_escalation_due", ("escalation_timer_due_at",), False),
             ("policy_versions", "ix_policy_versions_version_status", ("version", "status"), False),
             ("category_policy_rules", "ix_category_policy_rules_dept", ("department_id",), False),
             ("repair_verifications", "ix_repair_verifications_grievance_created", ("grievance_id", "created_at"), False),
             ("repair_verifications", "ix_repair_verifications_after_sha256", ("after_sha256",), False),
             ("repair_verifications", "ix_repair_verifications_verdict_decision", ("verdict", "human_decision"), False),
-            ("grievances", "ix_grievances_taluka", ("taluka",), False),
-            ("grievances", "ix_grievances_escalation_due", ("escalation_timer_due_at",), False),
             ("policy_local_rules", "ix_policy_local_rules_cat_taluka", ("category_id", "taluka"), True),
+            ("grievance_tasks", "ix_grievance_tasks_grievance_status", ("grievance_id", "status"), False),
+            ("task_transfer_history", "ix_task_transfer_history_task_time", ("task_id", "transferred_at"), False),
+            ("task_transfer_history", "ix_task_transfer_history_grievance_time", ("grievance_id", "transferred_at"), False),
+            ("hotspot_inspections", "ix_hotspot_inspections_locality", ("locality", "status"), False),
+            ("escalation_history", "ix_escalation_history_trigger_key", ("trigger_key",), True),
+            ("escalation_history", "ix_escalation_history_grievance", ("grievance_id", "triggered_at"), False),
         ):
             if not inspector.has_table(table_name):
                 continue
@@ -255,49 +258,6 @@ def _ensure_schema_columns() -> None:
             if all(col in refreshed_cols for col in cols):
                 kw = "UNIQUE INDEX" if unique else "INDEX"
                 conn.execute(text(f"CREATE {kw} IF NOT EXISTS {index_name} ON {table_name} ({', '.join(cols)})"))
-=======
-        conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ix_mock_grievance_history_grievance_id "
-                "ON mock_grievance_history (grievance_id)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_grievance_created "
-                "ON ai_audit_logs (grievance_id, created_at)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_ai_audit_logs_tier_created "
-                "ON ai_audit_logs (policy_tier, created_at)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_grievance_tasks_grievance_status "
-                "ON grievance_tasks (grievance_id, status)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_task_transfer_history_task_time "
-                "ON task_transfer_history (task_id, transferred_at)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_task_transfer_history_grievance_time "
-                "ON task_transfer_history (grievance_id, transferred_at)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_hotspot_inspections_locality "
-                "ON hotspot_inspections (locality, status)"
-            )
-        )
         if inspector.has_table("grievances"):
             g_cols = {col["name"] for col in inspect(conn).get_columns("grievances")}
             if "created_at" in g_cols and "original_created_at" in g_cols:
@@ -307,25 +267,6 @@ def _ensure_schema_columns() -> None:
                         "WHERE original_created_at IS NULL"
                     )
                 )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_grievances_escalation_level "
-                "ON grievances (escalation_level, human_intervention_required)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ix_escalation_history_trigger_key "
-                "ON escalation_history (trigger_key)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_escalation_history_grievance "
-                "ON escalation_history (grievance_id, triggered_at)"
-            )
-        )
->>>>>>> Stashed changes
 
 
 def initialize_database():

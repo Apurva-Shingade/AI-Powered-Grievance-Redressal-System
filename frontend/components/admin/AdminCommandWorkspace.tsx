@@ -19,11 +19,8 @@ import {
   Clock,
   Crown,
   Edit3,
-<<<<<<< Updated upstream
-  FileCode2,
-=======
   FastForward,
->>>>>>> Stashed changes
+  FileCode2,
   FileSpreadsheet,
   Flame,
   GitMerge,
@@ -108,19 +105,16 @@ import {
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
-<<<<<<< Updated upstream
-export type CommandTabKey = "queue" | "escalations" | "actions" | "judge-csv" | "live-policy" | "hierarchy" | "map" | "analytics";
-=======
 export type CommandTabKey =
   | "queue"
   | "hotspots"
   | "escalations"
   | "actions"
   | "judge-csv"
+  | "live-policy"
   | "hierarchy"
   | "map"
   | "analytics";
->>>>>>> Stashed changes
 
 interface AdminCommandWorkspaceProps {
   initialTab?: CommandTabKey;
@@ -791,11 +785,8 @@ export default function AdminCommandWorkspace({
     tierLevel === "LOCAL_BODY"
       ? ([
           { key: "queue", label: "Assigned Cases & Checklist", icon: ClipboardCheck },
-<<<<<<< Updated upstream
           { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
-=======
           { key: "hotspots", label: "Recurring Hotspots & Root Causes", icon: Flame },
->>>>>>> Stashed changes
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -807,11 +798,8 @@ export default function AdminCommandWorkspace({
             label: tierLevel === "DISTRICT" ? "Live Escalations & Transfer" : "Tahsil Dispatch Queue",
             icon: Layers,
           },
-<<<<<<< Updated upstream
           { key: "live-policy", label: "Policy Lab (V1–V4)", icon: FileCode2 },
-=======
           { key: "hotspots", label: "Recurring Hotspots & Root Causes", icon: Flame },
->>>>>>> Stashed changes
           { key: "escalations", label: "Proactive Escalations & Bottlenecks", icon: ShieldAlert },
           { key: "actions", label: "Autonomous Actions & Dispatch Log", icon: Bot },
           { key: "judge-csv", label: "Judge CSV Runner", icon: FileSpreadsheet },
@@ -974,16 +962,12 @@ export default function AdminCommandWorkspace({
 
       {activeTab === "queue" && (
         <div className="space-y-4">
-<<<<<<< Updated upstream
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E2DED5] p-4 shadow-xs">
-            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
-=======
           {/* Simulated SLA Clock (Demo Mode) Bar */}
-          <div className="rounded-lg border border-[#E4E4E7] bg-white p-4 shadow-xs space-y-3">
+          <div className="rounded-lg border border-[#E2DED5] bg-white p-4 shadow-xs space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-[#1D4ED8]">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-extrabold uppercase tracking-wider text-[#133B6B]">
                     <Clock size={14} />
                     Simulated SLA Clock (Demo Mode)
                   </span>
@@ -991,7 +975,7 @@ export default function AdminCommandWorkspace({
                     className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
                       simulatedOffsetHours > 0
                         ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
-                        : "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                        : "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]"
                     }`}
                   >
                     {simulatedOffsetHours > 0 && simulatedNowIso
@@ -999,7 +983,7 @@ export default function AdminCommandWorkspace({
                       : "Real Time Active"}
                   </span>
                 </div>
-                <p className="text-xs text-[#52525B]">
+                <p className="text-xs text-[#4B5563]">
                   Advance simulated time to test L1 → L2 → L3 → Human Intervention Required SLA escalations without waiting in real time. Each trigger fires strictly once.
                 </p>
               </div>
@@ -1010,9 +994,9 @@ export default function AdminCommandWorkspace({
                     key={hrs}
                     type="button"
                     onClick={() => handleAdvanceSimulatedClock(hrs)}
-                    className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] hover:bg-white text-xs font-mono font-bold text-[#18181B] cursor-pointer"
+                    className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-mono font-bold text-[#0B2545] cursor-pointer"
                   >
-                    <FastForward size={13} className="text-[#1D4ED8]" />
+                    <FastForward size={13} className="text-[#133B6B]" />
                     <span>+{hrs}h</span>
                   </button>
                 ))}
@@ -1020,7 +1004,7 @@ export default function AdminCommandWorkspace({
                   type="button"
                   disabled={simulatedOffsetHours === 0}
                   onClick={handleResetSimulatedClock}
-                  className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D4D4D8] bg-white hover:bg-[#F4F4F5] disabled:opacity-45 text-xs font-semibold text-[#52525B] cursor-pointer"
+                  className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#F7F5F0] disabled:opacity-45 text-xs font-semibold text-[#4B5563] cursor-pointer"
                 >
                   <RotateCcw size={13} />
                   <span>Reset to Real Time</span>
@@ -1029,7 +1013,7 @@ export default function AdminCommandWorkspace({
                   type="button"
                   disabled={slaClockBusy}
                   onClick={() => void handleRunSlaEscalationCheck()}
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
                 >
                   <Play size={13} />
                   <span>
@@ -1042,16 +1026,15 @@ export default function AdminCommandWorkspace({
             {slaClockNotice && (
               <div
                 role="status"
-                className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#1D4ED8]"
+                className="rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-3.5 py-2 text-xs font-semibold text-[#133B6B]"
               >
                 {slaClockNotice}
               </div>
             )}
           </div>
 
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E4E4E7] p-4 shadow-xs">
-            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-1">
->>>>>>> Stashed changes
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-lg bg-white border border-[#E2DED5] p-4 shadow-xs">
+            <div className="flex flex-wrap gap-1.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-1">
               {(
                 [
                   { key: "ALL", label: `All (${scopedGrievances.length})` },
@@ -1318,28 +1301,6 @@ export default function AdminCommandWorkspace({
 
                       {/* Level 3 Local Body gets direct Solved / Not Solved execution controls */}
                       {tierLevel === "LOCAL_BODY" ? (
-<<<<<<< Updated upstream
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleStatusChange(
-                              g.id,
-                              g.status === "Resolved" ? "In Progress" : "Resolved",
-                              g.resolutionNote
-                            )
-                          }
-                          className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-                            g.status === "Resolved"
-                              ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
-                              : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#047857] hover:text-[#047857]"
-                          }`}
-                        >
-                          <CheckCircle2 size={15} />
-                          <span>
-                            {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
-                          </span>
-                        </button>
-=======
                         (() => {
                           const queueBlockedByTasks =
                             g.status !== "Resolved" &&
@@ -1363,8 +1324,8 @@ export default function AdminCommandWorkspace({
                               }
                               className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                                 g.status === "Resolved"
-                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
-                                  : "border-[#D4D4D8] bg-white text-[#18181B] hover:border-[#047857] hover:text-[#047857]"
+                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808] hover:bg-[#D1FAE5]"
+                                  : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#138808] hover:text-[#138808]"
                               }`}
                             >
                               <CheckCircle2 size={15} />
@@ -1374,7 +1335,6 @@ export default function AdminCommandWorkspace({
                             </button>
                           );
                         })()
->>>>>>> Stashed changes
                       ) : (
                         <select
                           aria-label={`Update status for ${g.id}`}
@@ -2125,7 +2085,6 @@ export default function AdminCommandWorkspace({
 
               <OfficerAuditPanel grievanceId={inspected.numericId} />
 
-<<<<<<< Updated upstream
               <FieldVerificationPanel
                 grievance={inspected}
                 onVerificationChanged={() => {
@@ -2133,7 +2092,6 @@ export default function AdminCommandWorkspace({
                 }}
               />
 
-=======
               <UnifiedCaseTimeline
                 key={`admin-timeline-${inspected.numericId}`}
                 grievanceId={inspected.numericId}
@@ -2158,7 +2116,7 @@ export default function AdminCommandWorkspace({
                   }`}
                 >
                   <div className="space-y-0.5 text-xs">
-                    <div className="font-extrabold text-[#18181B]">
+                    <div className="font-extrabold text-[#0B2545]">
                       Parent Closure Gate: {inspectedRequiredCompleted} / {inspectedRequiredTotal} required tasks completed
                     </div>
                     <p className={inspectedBlockedByTasks ? "text-[#B45309] font-medium" : "text-[#0F766E] font-medium"}>
@@ -2178,7 +2136,7 @@ export default function AdminCommandWorkspace({
                         resolutionNoteDraft.trim() || undefined
                       )
                     }
-                    className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#047857] hover:bg-[#065F46] disabled:bg-[#E4E4E7] disabled:text-[#71717A] disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
+                    className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#138808] hover:bg-[#0F6E06] disabled:bg-[#E2DED5] disabled:text-[#6B7280] disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
                   >
                     <CheckCircle2 size={14} />
                     <span>Close Grievance</span>
@@ -2186,7 +2144,6 @@ export default function AdminCommandWorkspace({
                 </div>
               )}
 
->>>>>>> Stashed changes
               {/* Timeline & Dates Card */}
               <div className="rounded-lg border border-[#E2DED5] bg-white p-4 space-y-2.5">
                 <div className="flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">

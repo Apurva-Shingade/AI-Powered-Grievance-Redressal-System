@@ -394,7 +394,7 @@ class LivePolicyLabTests(unittest.TestCase):
                 s1 = run_escalation_sweep(db)
                 self.assertGreaterEqual(s1["advanced_count"], 1)
                 db.refresh(row)
-                self.assertEqual(row.escalation_level, 1)
+                self.assertEqual(row.policy_escalation_level, 1)
                 self.assertEqual(row.created_at, orig_created)
                 self.assertIsNotNone(row.escalation_timer_due_at)
 
@@ -408,7 +408,7 @@ class LivePolicyLabTests(unittest.TestCase):
                 advance_case_escalation(db, row, reason="MISSED_DEADLINE", actor="SYSTEM")
                 db.commit()
                 db.refresh(row)
-                self.assertEqual(row.escalation_level, 2)
+                self.assertEqual(row.policy_escalation_level, 2)
 
                 # Expire Senior timer -> flags once for human intervention
                 row.escalation_timer_due_at = datetime.utcnow() - timedelta(minutes=5)

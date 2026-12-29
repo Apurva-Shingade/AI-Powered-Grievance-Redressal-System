@@ -303,7 +303,6 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "autonomous_actions_count": len(grievance.action_logs or []),
         "audit_url": f"/grievance/{grievance.id}/actions",
         "langfuse_trace_url": policy_details.get("langfuse_trace_url"),
-<<<<<<< Updated upstream
         "category_id": grievance.category_id,
         "department_id": grievance.department_id,
         "policy_version_applied": grievance.policy_version_applied,
@@ -316,10 +315,9 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "human_review_required": bool(grievance.human_review_required),
         "evidence_mode": grievance.evidence_mode or "default",
         "escalation_hours": grievance.escalation_hours or "24|12",
-        "escalation_level": int(grievance.escalation_level or 0),
+        "policy_escalation_level": int(getattr(grievance, "policy_escalation_level", 0) or 0),
         "escalation_timer_due_at": grievance.escalation_timer_due_at,
         "overdue_flagged": bool(grievance.overdue_flagged),
-=======
         "tasks_total": len(tasks),
         "tasks_completed": sum(1 for t in tasks if t.status == "COMPLETED"),
         "required_tasks_total": len(required_tasks),
@@ -333,7 +331,6 @@ def _grievance_payload(grievance: models.Grievance) -> dict:
         "current_sla_deadline": grievance.current_sla_deadline or (triage.sla_due_at if triage else None),
         "human_intervention_required": bool(grievance.human_intervention_required),
         "reopen_count": int(grievance.reopen_count or 0),
->>>>>>> Stashed changes
     }
 
 
@@ -641,7 +638,8 @@ def _process_grievance_submission(
         human_review_required=human_review_required,
         evidence_mode=evidence_mode,
         escalation_hours=escalation_hours,
-        escalation_level=0,
+        escalation_level=1,
+        policy_escalation_level=0,
         escalation_triggers_json=[],
         overdue_flagged=False,
     )
@@ -1526,8 +1524,11 @@ def update_grievance_status(
     if actor_authority.tier_level != "DISTRICT" and triage and triage.assigned_authority_id != actor_authority.id:
         raise HTTPException(status_code=403, detail="Only the assigned authority may update this grievance")
     note = payload.resolution_note.strip() if payload and payload.resolution_note else None
-<<<<<<< Updated upstream
-    is_sensitive = bool((triage and triage.tier == "TYPE_1_SENSITIVE") or grievance.human_review_required or grievance.identity_protected)
+    is_sensitive = bool(
+        (triage and triage.tier == "TYPE_1_SENSITIVE")
+        or grievance.human_review_required
+        or grievance.identity_protected
+    )
     if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
         if (grievance.evidence_mode or "").lower() == "officer_note" and not note:
             raise HTTPException(
@@ -1539,19 +1540,10 @@ def update_grievance_status(
                 status_code=400,
                 detail="A human resolution note is required to resolve a sensitive or protected grievance",
             )
-=======
-    is_sensitive = bool(triage and triage.tier == "TYPE_1_SENSITIVE")
-    if is_sensitive and next_status in {"Resolved", "RESOLVED"} and not note:
-        raise HTTPException(
-            status_code=400,
-            detail="A human resolution note is required to resolve a sensitive grievance",
-        )
-    if next_status in {"Resolved", "RESOLVED"}:
         try:
             assert_parent_can_close(db, grievance.id)
         except ParentClosureBlockedError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
->>>>>>> Stashed changes
 
     root_incident = grievance.incident_membership.root_incident if grievance.incident_membership else None
     updated_grievances: list[models.Grievance]
@@ -1571,12 +1563,8 @@ def update_grievance_status(
         previous_status = grievance.status
         grievance.status = next_status
         if triage:
-<<<<<<< Updated upstream
             if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
-=======
-            if next_status in {"Resolved", "RESOLVED"}:
                 grievance.human_intervention_required = False
->>>>>>> Stashed changes
                 triage.resolved_at = triage.resolved_at or datetime.utcnow()
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"
@@ -1797,7 +1785,7 @@ def reopen_grievance(
     grievance.triage.transferred_at = datetime.utcnow()
     grievance.triage.resolved_at = None
     grievance.triage.solved_by_local_body = False
-    grievance.triage.sla_eta = f"Escalation Level {min(2, int(grievance.escalation_level or 0) + 1)} · {grievance.escalation_hours}"
+    grievance.triage.sla_eta = f"Escalation Level {min(2, int(getattr(grievance, 'policy_escalation_level', 0) or 0) + 1)} · {grievance.escalation_hours}"
     advance_case_escalation(
         db,
         grievance,

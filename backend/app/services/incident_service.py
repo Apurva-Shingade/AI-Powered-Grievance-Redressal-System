@@ -381,7 +381,7 @@ def propagate_incident_status(
     if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"} and not note:
         if any(g.triage and g.triage.tier == "TYPE_1_SENSITIVE" for g in linked_grievances):
             raise ValueError("A human resolution note is required to resolve a sensitive grievance")
-    if target_grievance_status == "Resolved":
+    if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
         from app.services.task_orchestrator import assert_parent_can_close
 
         for linked in linked_grievances:
@@ -400,6 +400,7 @@ def propagate_incident_status(
         triage = grievance.triage
         if triage:
             if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
+                grievance.human_intervention_required = False
                 triage.resolved_at = triage.resolved_at or now
                 triage.solved_by_local_body = bool(
                     triage.authority and triage.authority.tier_level == "LOCAL_BODY"

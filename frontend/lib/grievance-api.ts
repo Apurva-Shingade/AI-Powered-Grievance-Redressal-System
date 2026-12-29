@@ -13,30 +13,24 @@ import {
   type DepartmentBottleneckMetric,
   type DisputeResolutionResult,
   type EscalationAlertItem,
-<<<<<<< Updated upstream
-  type EscalationSweepResponse,
-=======
   type EscalationHistoryItem,
   type EscalationOwnerRole,
+  type EscalationSweepResponse,
   type EscalationTriggerType,
   type EvaluateSlaEscalationsResult,
->>>>>>> Stashed changes
   type GrievanceEventItem,
   type GrievancePriority,
   type GrievanceStatus,
   type GrievanceTaskItem,
   type GrievanceTasksBundle,
   type GrievanceTier,
-<<<<<<< Updated upstream
-  type HumanVerificationDecision,
-  type LivePolicyApplyResponse,
-=======
   type HotspotAnalysisBundle,
   type HotspotAnalysisItem,
   type HotspotInspectionApproval,
   type HotspotPatternType,
   type HotspotReviewStatus,
->>>>>>> Stashed changes
+  type HumanVerificationDecision,
+  type LivePolicyApplyResponse,
   type MatchMetadata,
   type NotificationChannel,
   type NotificationLogItem,
@@ -66,11 +60,8 @@ import {
   type TestWebhookResponse,
   type TransferRecord,
   type TriageEvaluationResult,
-<<<<<<< Updated upstream
-  type VerificationVerdict,
-=======
   type UnifiedGrievanceTimeline,
->>>>>>> Stashed changes
+  type VerificationVerdict,
   type WebhookDeliveryItem,
 } from "@/lib/grievance-store";
 
@@ -170,7 +161,6 @@ interface ApiGrievance {
   autonomous_actions_count?: number | null;
   audit_url?: string | null;
   langfuse_trace_url?: string | null;
-<<<<<<< Updated upstream
   category_id?: string | null;
   department_id?: string | null;
   policy_version_applied?: number | null;
@@ -183,10 +173,9 @@ interface ApiGrievance {
   human_review_required?: boolean | null;
   evidence_mode?: string | null;
   escalation_hours?: string | null;
-  escalation_level?: number | null;
+  policy_escalation_level?: number | null;
   escalation_timer_due_at?: string | null;
   overdue_flagged?: boolean | null;
-=======
   tasks_total?: number | null;
   tasks_completed?: number | null;
   required_tasks_total?: number | null;
@@ -200,7 +189,6 @@ interface ApiGrievance {
   current_sla_deadline?: string | null;
   human_intervention_required?: boolean | null;
   reopen_count?: number | null;
->>>>>>> Stashed changes
 }
 
 interface ApiEvaluation {
@@ -433,7 +421,6 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     autonomousActionsCount: Number(value.autonomous_actions_count ?? 0),
     auditUrl: value.audit_url || undefined,
     langfuseTraceUrl: value.langfuse_trace_url || undefined,
-<<<<<<< Updated upstream
     categoryId: value.category_id || undefined,
     departmentId: value.department_id || undefined,
     policyVersionApplied:
@@ -449,13 +436,12 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     humanReviewRequired: Boolean(value.human_review_required),
     evidenceMode: value.evidence_mode || undefined,
     escalationHours: value.escalation_hours || undefined,
-    escalationLevel:
-      value.escalation_level !== null && value.escalation_level !== undefined
-        ? Number(value.escalation_level)
+    policyEscalationLevel:
+      value.policy_escalation_level !== null && value.policy_escalation_level !== undefined
+        ? Number(value.policy_escalation_level)
         : 0,
     escalationTimerDueAt: value.escalation_timer_due_at || undefined,
     overdueFlagged: Boolean(value.overdue_flagged),
-=======
     tasksTotal: Number(value.tasks_total ?? 0),
     tasksCompleted: Number(value.tasks_completed ?? 0),
     requiredTasksTotal: Number(value.required_tasks_total ?? 0),
@@ -469,7 +455,6 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     currentSlaDeadline: value.current_sla_deadline || value.sla_due_at || undefined,
     humanInterventionRequired: Boolean(value.human_intervention_required),
     reopenCount: Number(value.reopen_count ?? 0),
->>>>>>> Stashed changes
   };
 }
 
@@ -1298,7 +1283,6 @@ export async function uploadJudgeBatchCsv(file: File): Promise<BatchCsvUploadRes
   };
 }
 
-<<<<<<< Updated upstream
 interface ApiActivePolicyResponse {
   active_version: number;
   version_tag: string;
@@ -1332,7 +1316,7 @@ interface ApiPolicyVersionHistoryItem {
   id: number;
   version: number;
   version_tag: string;
-  status: "ACTIVE" | "SUPERSEDED" | "REJECTED";
+  status: "ACTIVE" | "SUPERSEDED" | "REJECTED" | "ROLLED_BACK";
   checksum: string;
   error_message?: string | null;
   migrated_cases_count: number;
@@ -1694,7 +1678,10 @@ export async function fetchC001LabComparison(taluka = "Nanded"): Promise<C001Com
       humanReviewRequired: Boolean(s.human_review_required),
       identityProtected: Boolean(s.identity_protected),
       mockWebhookId: s.mock_webhook_id || undefined,
-=======
+    })),
+  };
+}
+
 interface ApiGrievanceTask {
   task_id: string;
   grievance_db_id: number;
@@ -2411,12 +2398,10 @@ export async function fetchUnifiedGrievanceTimeline(
       notificationStatus: node.notification_status || undefined,
       triggerKey: node.trigger_key || undefined,
       badgeTone: node.badge_tone,
->>>>>>> Stashed changes
     })),
   };
 }
 
-<<<<<<< Updated upstream
 export async function triggerPolicyEscalationSweep(): Promise<EscalationSweepResponse> {
   const { data } = await api.post<{
     checked_count: number;
@@ -2429,5 +2414,3 @@ export async function triggerPolicyEscalationSweep(): Promise<EscalationSweepRes
     overdueFlaggedCount: Number(data.overdue_flagged_count ?? 0),
   };
 }
-=======
->>>>>>> Stashed changes

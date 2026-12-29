@@ -20,14 +20,10 @@ export type GrievanceStatus =
   | "HUMAN_VERIFICATION_REQUIRED"
   | "IN_PROGRESS"
   | "RESOLVED"
-<<<<<<< Updated upstream
   | "CLOSED"
-  | "CLARIFICATION_NEEDED";
-=======
   | "CLARIFICATION_NEEDED"
   | "REOPENED_ESCALATED"
   | "HUMAN_INTERVENTION_REQUIRED";
->>>>>>> Stashed changes
 
 export type GrievancePriority = "Critical" | "High" | "Medium" | "Low" | "None";
 
@@ -363,7 +359,6 @@ export interface SimulatedGrievance {
   autonomousActionsCount?: number;
   auditUrl?: string;
   langfuseTraceUrl?: string;
-<<<<<<< Updated upstream
   categoryId?: string;
   departmentId?: string;
   policyVersionApplied?: number;
@@ -376,10 +371,9 @@ export interface SimulatedGrievance {
   humanReviewRequired?: boolean;
   evidenceMode?: string;
   escalationHours?: string;
-  escalationLevel?: number;
+  policyEscalationLevel?: number;
   escalationTimerDueAt?: string;
   overdueFlagged?: boolean;
-=======
   tasksTotal?: number;
   tasksCompleted?: number;
   requiredTasksTotal?: number;
@@ -393,7 +387,6 @@ export interface SimulatedGrievance {
   currentSlaDeadline?: string;
   humanInterventionRequired?: boolean;
   reopenCount?: number;
->>>>>>> Stashed changes
 }
 
 export interface TriageEvaluationResult {
@@ -818,7 +811,6 @@ export interface BatchCsvUploadResponse {
   results: BatchCsvRowResult[];
 }
 
-<<<<<<< Updated upstream
 export interface PolicyFieldSchema {
   name: string;
   label: string;
@@ -864,7 +856,7 @@ export interface PolicyVersionHistoryItem {
   id: number;
   version: number;
   versionTag: string;
-  status: "ACTIVE" | "SUPERSEDED" | "REJECTED";
+  status: "ACTIVE" | "SUPERSEDED" | "REJECTED" | "ROLLED_BACK";
   checksum: string;
   errorMessage?: string;
   migratedCasesCount: number;
@@ -972,7 +964,6 @@ export interface EscalationSweepResponse {
   overdueFlaggedCount: number;
 }
 
-=======
 export type TaskStatus =
   | "READY"
   | "BLOCKED"
@@ -1305,6 +1296,3 @@ export interface UnifiedGrievanceTimeline {
   notifications: EscalationNotificationItem[];
   timelineItems: UnifiedTimelineNode[];
 }
-
-
->>>>>>> Stashed changes
