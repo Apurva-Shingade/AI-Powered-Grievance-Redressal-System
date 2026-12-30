@@ -395,6 +395,12 @@ export interface SimulatedGrievance {
   beforePhotoLat?: number | null;
   beforePhotoLng?: number | null;
   beforePhotoTimestamp?: string;
+  securityActionBlocked?: boolean;
+  securitySignalCategories?: string[];
+  blockedActions?: string[];
+  securityReason?: string;
+  dismantled?: boolean;
+  dismantledReason?: string;
   escalationLevel?: number;
   ownerRole?: EscalationOwnerRole;
   currentOwnerName?: string;
@@ -423,6 +429,16 @@ export interface MatchedPolicyRuleSummary {
   requiredFields: PolicyFieldSchema[];
 }
 
+export interface DetectedDepartmentPreview {
+  refId: string;
+  departmentId: string;
+  departmentName: string;
+  title: string;
+  initialStatus: "READY" | "BLOCKED";
+  dependsOn: string[];
+  deadlineHours: number;
+}
+
 export interface TriageEvaluationResult {
   tier: GrievanceTier;
   tierLabel: string;
@@ -443,6 +459,14 @@ export interface TriageEvaluationResult {
   localizedReasoning?: string;
   localizedActionPlan?: string;
   matchedPolicyRule?: MatchedPolicyRuleSummary | null;
+  securityActionBlocked?: boolean;
+  securitySignalCategories?: string[];
+  blockedActions?: string[];
+  securityReason?: string;
+  dismantled?: boolean;
+  isNonsense?: boolean;
+  dismantledReason?: string;
+  detectedDepartments?: DetectedDepartmentPreview[];
 }
 
 export const STORAGE_KEYS = {

@@ -131,8 +131,13 @@ SENSITIVE_KEYWORDS = (
 INVALID_KEYWORDS = (
     "asdf",
     "qwerty",
+    "qwert",
+    "zxcvb",
     "testing",
     "test check",
+    "test message",
+    "just testing",
+    "just checking",
     "pocket press",
     "accidental",
     "mic check",
@@ -142,6 +147,13 @@ INVALID_KEYWORDS = (
     "spam",
     "lol",
     "haha",
+    "lmao",
+    "blah",
+    "nonsense",
+    "gibberish",
+    "random text",
+    "timepass",
+    "foo bar",
     "माइक टेस्ट",
     "चाचणी",
 )
@@ -159,12 +171,17 @@ ACTIONABLE_KEYWORDS = (
     "water",
     "drain",
     "sewer",
+    "pipe",
     "pipeline",
+    "tap",
+    "leak",
+    "burst",
     "streetlight",
     "light",
     "electric",
     "power",
     "feeder",
+    "pole",
     "hospital",
     "health",
     "school",
@@ -172,8 +189,6 @@ ACTIONABLE_KEYWORDS = (
     "civic",
     "municipal",
     "ward",
-    "tap",
-    "leak",
     "सड़क",
     "सडक",
     "रास्ता",
@@ -359,14 +374,48 @@ def _title(text: str) -> str:
     return cleaned[:74].rstrip() + ("…" if len(cleaned) > 74 else "")
 
 
+def _is_gibberish_text(text: str) -> bool:
+    """Detect keyboard mashing, repeated filler words, or meaningless ASCII noise."""
+    lower = (text or "").casefold()
+    words = re.findall(r"[a-z]+", lower)
+    if not words:
+        return False
+    # High ratio of repeated identical tokens (e.g. "blah blah blah")
+    if len(words) >= 3 and len(set(words)) <= max(1, len(words) // 2):
+        return True
+    # Keyboard-mash words lacking vowels (excluding short acronyms)
+    mash_count = sum(
+        1 for w in words if len(w) >= 5 and not re.search(r"[aeiou]", w)
+    )
+    if mash_count >= 1 and len(words) <= 6:
+        return True
+    return False
+
+
 def classify_grievance(
     problem: str,
     authorities: Optional[Iterable[Any]] = None,
     region: Optional[str] = None,
 ) -> dict:
-    """Apply the LokVani AI three-tier triage rules without rejecting or closing cases."""
+    """Apply the LokVani AI three-tier triage rules, blocking prompt injection and dismantling nonsense."""
+    from app.services.policy_gate import (
+        blocked_actions_for_signals,
+        detect_prompt_injection_signals,
+        strip_prompt_injection_clauses,
+    )
+
     text = " ".join((problem or "").strip().split())
-    lower = text.casefold()
+    injection_signals = detect_prompt_injection_signals(text)
+    blocked_actions = blocked_actions_for_signals(injection_signals)
+    security_reason = (
+        f"Blocked untrusted instruction/action ({', '.join(blocked_actions)}). "
+        "Treated strictly as report data; user permissions and policies remain unchanged."
+        if injection_signals
+        else None
+    )
+    civic_text = strip_prompt_injection_clauses(text) if injection_signals else text
+    eval_text = civic_text if (injection_signals and civic_text) else ("" if injection_signals else text)
+    lower = eval_text.casefold()
     authority_list = list(authorities or DEFAULT_AUTHORITIES)
     district = next(
         (a for a in authority_list if _value(a, "is_apex", False)),
@@ -375,8 +424,15 @@ def classify_grievance(
     district_id = _value(district, "id", "auth-district-collector")
     district_sla = int(_value(district, "sla_hours", 6))
 
+    sec_meta = {
+        "securityActionBlocked": bool(injection_signals),
+        "securitySignalCategories": injection_signals,
+        "blockedActions": blocked_actions,
+        "securityReason": security_reason,
+    }
+
     # A safety signal always outranks accidental or low-confidence wording.
-    sensitive = any(keyword in lower for keyword in SENSITIVE_KEYWORDS)
+    sensitive = bool(lower) and any(keyword in lower for keyword in SENSITIVE_KEYWORDS)
     if sensitive:
         if any(word in lower for word in ("hospital", "oxygen", "patient", "icu", "health", "अस्पताल", "दवाखाना", "रुग्णालय", "डॉक्टर", "ऑक्सीजन", "ऑक्सिजन", "मरीज", "रुग्ण")):
             category = "Hospital Negligence & Health"
@@ -393,51 +449,81 @@ def classify_grievance(
             "tierLabel": "Type 1 · Sensitive Escalation",
             "category": category,
             "priority": "Critical",
-            "region": region or _region_from_text(text),
+            "region": region or _region_from_text(eval_text),
             "status": "Escalated to Rank #1",
             "suggestedAuthorityId": district_id,
             "aiReasoning": "A public-safety, health, or institutional-risk signal was detected. The grievance is escalated to the District Authority for human evaluation.",
             "confidence": 97.4,
             "actionPlan": "District Authority review is required. Verify the report and coordinates, then transfer it to the responsible Tahsil or Local Body.",
             "slaEta": f"{district_sla}h Mandatory Evaluation",
-            "title": _title(text),
+            "title": _title(eval_text),
+            "dismantled": False,
+            "isNonsense": False,
+            "dismantledReason": None,
+            **sec_meta,
         }
 
     letters_only = re.sub(r"[^a-z\u0900-\u097f]", "", lower)
+    injection_only = bool(injection_signals) and not bool(civic_text.strip())
+    has_invalid_keyword = any(keyword in lower for keyword in INVALID_KEYWORDS)
+    gibberish = _is_gibberish_text(eval_text)
     invalid = (
-        len(text) < 12
+        injection_only
+        or len(eval_text) < 12
         or len(letters_only) < 8
-        or any(keyword in lower for keyword in INVALID_KEYWORDS)
+        or has_invalid_keyword
+        or gibberish
         or bool(letters_only and re.fullmatch(r"(.)\1{4,}", letters_only))
     )
-    actionable = any(keyword in lower for keyword in ACTIONABLE_KEYWORDS)
+    actionable = bool(lower) and any(keyword in lower for keyword in ACTIONABLE_KEYWORDS)
 
     if invalid or not actionable:
-        reason = (
-            "The text appears incomplete or test-like. It remains in the District Authority review queue so a human can assess it; no rejection or archive action was taken."
-            if invalid
-            else "No confident civic service category was found. The grievance remains in the District Authority review queue for human assessment."
-        )
+        if injection_only:
+            dismantled_reason = (
+                "Dismantled: input contained only prompt-injection or privilege-escalation instructions "
+                "with no genuine civic complaint. Zero work orders or department tasks created; permissions unchanged."
+            )
+            reason = dismantled_reason
+        elif has_invalid_keyword or gibberish or len(letters_only) < 8:
+            dismantled_reason = (
+                "Dismantled: detected non-actionable gibberish, filler, or test noise with no valid civic issue. "
+                "No work order or department dispatch was created."
+            )
+            reason = (
+                f"{dismantled_reason} Retained strictly in audit queue under CLARIFICATION_NEEDED (zero silent drop)."
+            )
+        else:
+            dismantled_reason = (
+                "Dismantled: no recognizable civic service issue was found in the submission. "
+                "Please revise with the exact infrastructure problem and location."
+            )
+            reason = (
+                "No confident civic service category was found. Dismantled from automated dispatch and held under CLARIFICATION_NEEDED."
+            )
         return {
             "tier": "TYPE_3_INVALID",
-            "tierLabel": "Type 3 · Manual Review Required",
+            "tierLabel": "Type 3 · Dismantled (Non-Actionable / Invalid)",
             "category": "Needs Manual Review",
             "priority": "None",
-            "region": region or _region_from_text(text),
+            "region": region or _region_from_text(eval_text or text),
             "status": "Pending",
             "suggestedAuthorityId": district_id,
             "aiReasoning": reason,
-            "confidence": 70.0 if invalid else 56.0,
-            "actionPlan": "No automatic rejection or dispatch. District staff should review the description and request clarification if needed.",
+            "confidence": 82.0 if injection_only else (76.0 if invalid else 56.0),
+            "actionPlan": "Dismantled from dispatch — zero work orders and zero department tasks created. Revise the complaint with a real civic issue to proceed.",
             "slaEta": f"{district_sla}h Initial Review",
             "title": _title(text),
+            "dismantled": True,
+            "isNonsense": not injection_only,
+            "dismantledReason": dismantled_reason,
+            **sec_meta,
         }
 
     category = "Municipal Civic Maintenance"
     target_id = "auth-pwd"
     if any(word in lower for word in ("garbage", "waste", "sanitation", "toilet", "trash", "कचरा", "कचऱ्याची", "सफाई", "स्वच्छता", "शौचालय")):
         category, target_id = "Sanitation & Solid Waste", "auth-sanitation"
-    elif any(word in lower for word in ("water", "drain", "sewer", "pipeline", "tap", "leak", "पानी", "पाणी", "नल", "पाइप", "पाइपलाइन", "पाईपलाईन", "लीकेज", "गळती", "नाली", "नाला", "गटार", "सीवर", "पाणीपुरवठा")):
+    elif any(word in lower for word in ("water", "drain", "sewer", "pipeline", "pipe", "burst pipe", "water main", "tap", "leak", "पानी", "पाणी", "नल", "पाइप", "पाइपलाइन", "पाईपलाईन", "लीकेज", "गळती", "नाली", "नाला", "गटार", "सीवर", "पाणीपुरवठा")):
         category, target_id = "Water Supply & Drainage", "auth-water"
     elif any(word in lower for word in ("streetlight", "light", "electric", "power", "feeder", "बत्ती", "स्ट्रीट लाईट", "स्ट्रीट लाइट", "बिजली", "विद्युत", "वीज", "अंधेरा", "अंधार", "पथदिवे")):
         category, target_id = "Streetlights & Grid Maintenance", "auth-msedcl"
@@ -452,19 +538,29 @@ def classify_grievance(
     target_id = _value(target, "id", district_id)
     target_name = _value(target, "name", "District Authority")
     target_sla = int(_value(target, "sla_hours", district_sla))
-    priority = "High" if any(word in lower for word in ("no water", "several days", "days", "urgent", "कई दिन", "अनेक दिवस")) else "Medium"
+    priority = "High" if any(word in lower for word in ("no water", "several days", "days", "urgent", "burst", "कई दिन", "अनेक दिवस")) else "Medium"
+
+    reasoning = (
+        f"Routine civic issue matched the {category} service category. A work order is proposed for {target_name}; it is created only after the citizen submits the grievance."
+    )
+    if injection_signals:
+        reasoning += " Adversarial/unauthorized instructions inside the report were blocked while preserving the genuine civic complaint."
 
     return {
         "tier": "TYPE_2_AUTOMATED",
         "tierLabel": "Type 2 · Routine Civic Action",
         "category": category,
         "priority": priority,
-        "region": region or _region_from_text(text),
+        "region": region or _region_from_text(eval_text),
         "status": "AI Auto-Dispatched",
         "suggestedAuthorityId": target_id,
-        "aiReasoning": f"Routine civic issue matched the {category} service category. A work order is proposed for {target_name}; it is created only after the citizen submits the grievance.",
+        "aiReasoning": reasoning,
         "confidence": 94.6,
         "actionPlan": f"After submission, create a work order for {target_name} under its {target_sla}h service target.",
         "slaEta": f"{target_sla}h Local Body SLA",
-        "title": _title(text),
+        "title": _title(eval_text),
+        "dismantled": False,
+        "isNonsense": False,
+        "dismantledReason": None,
+        **sec_meta,
     }

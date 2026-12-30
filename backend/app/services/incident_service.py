@@ -9,7 +9,10 @@ from sqlalchemy.orm import joinedload, selectinload
 from app import config
 from app.db import models
 from app.services.case_memory_service import (
+    cross_script_similarity,
+    has_devanagari,
     index_incident,
+    phonetic_skeleton_tokens,
     query_incident_similarities,
     text_cosine_similarity,
 )
@@ -32,6 +35,12 @@ ACTIVE_STATUSES = {
 }
 ACTIVE_INCIDENT_STATUSES = {"OPEN", "IN_PROGRESS", "ESCALATED"}
 _GENERIC_LOCALITIES = {"unknown", "current gps location", "nanded"}
+_NANDED_CENTER_LAT = 19.16
+_NANDED_CENTER_LON = 77.31
+_DISTRICT_GPS_SANITY_KM = 85.0
+_PLACE_MARKER_SKELETONS = frozenset({
+    "rd", "mrg", "chvk", "ngr", "vrd", "cln", "gt", "strt", "ln", "bzr", "sctr", "plt", "brdg", "schl", "hsptl",
+})
 
 
 def format_incident_code(incident_id: int) -> str:
@@ -118,6 +127,30 @@ def map_status_for_incident_fanout(raw_status: str) -> tuple[str, str]:
     raise ValueError(f"Unsupported status: {raw_status}")
 
 
+def _is_outside_nanded_district(lat: float, lon: float) -> bool:
+    return haversine_distance(lat, lon, _NANDED_CENTER_LAT, _NANDED_CENTER_LON) > _DISTRICT_GPS_SANITY_KM
+
+
+def _shared_location_qualifier(left: str, right: str) -> bool:
+    """Return True if both texts share a non-marker token adjacent to a road/place marker (e.g., 'dp' + 'rd')."""
+    l_toks = phonetic_skeleton_tokens(left)
+    r_toks = phonetic_skeleton_tokens(right)
+    if not l_toks or not r_toks:
+        return False
+
+    def _named_qualifiers(toks: list[str]) -> set[str]:
+        found: set[str] = set()
+        for idx, tok in enumerate(toks):
+            if tok in _PLACE_MARKER_SKELETONS:
+                if idx > 0 and toks[idx - 1] not in _PLACE_MARKER_SKELETONS and len(toks[idx - 1]) >= 2:
+                    found.add(toks[idx - 1])
+                if idx + 1 < len(toks) and toks[idx + 1] not in _PLACE_MARKER_SKELETONS and len(toks[idx + 1]) >= 2:
+                    found.add(toks[idx + 1])
+        return found
+
+    return bool(_named_qualifiers(l_toks) & _named_qualifiers(r_toks))
+
+
 def find_duplicate_candidate(
     db,
     *,
@@ -132,7 +165,7 @@ def find_duplicate_candidate(
     geo_radius_km: float | None = None,
     similarity_threshold: float | None = None,
 ) -> dict[str, Any] | None:
-    """Evaluate Temporal (72h) + Spatial (Haversine <=1km or ward fallback) + Semantic (>=0.80)."""
+    """Evaluate Temporal (72h) + Spatial (Haversine <=1km, ward fallback, or coarse out-of-district GPS fallback) + Semantic/Cross-Script (>=0.80)."""
     ref_now = _naive_utc(now) or datetime.utcnow()
     window_hours = float(time_window_hours if time_window_hours is not None else config.TIME_WINDOW_HOURS)
     radius_km = float(geo_radius_km if geo_radius_km is not None else config.GEO_RADIUS_KM)
@@ -157,6 +190,8 @@ def find_duplicate_candidate(
     in_lat = _float_or_none(latitude)
     in_lon = _float_or_none(longitude)
     in_loc = _locality_key(ward, region)
+    in_raw_loc = _norm(ward) or _norm(region)
+    in_cat = _norm(category)
 
     spatial_candidates: list[tuple[models.RootIncident, models.Grievance, Optional[float], float, str]] = []
     for incident in active_incidents:
@@ -170,13 +205,27 @@ def find_duplicate_candidate(
 
         cand_lat = incident.latitude if incident.latitude is not None else _float_or_none(root_g.latitude)
         cand_lon = incident.longitude if incident.longitude is not None else _float_or_none(root_g.longitude)
+        cand_ward = incident.ward or (root_g.triage.ward if root_g.triage else None)
         if in_lat is not None and in_lon is not None and cand_lat is not None and cand_lon is not None:
             dist_km = haversine_distance(in_lat, in_lon, cand_lat, cand_lon)
-            if dist_km > radius_km:
-                continue
-            geo_mode = "haversine"
+            if dist_km <= radius_km:
+                geo_mode = "haversine"
+            else:
+                # Handle coarse desktop IP geolocation (e.g. >85 km outside Nanded) when both tickets
+                # explicitly name the same taluka/ward and category and share a road/place qualifier.
+                cand_raw_loc = _norm(cand_ward) or _norm(root_g.region)
+                cand_cat = _norm(incident.category or root_g.category)
+                coarse_ip_gps = (
+                    _is_outside_nanded_district(in_lat, in_lon)
+                    or _is_outside_nanded_district(cand_lat, cand_lon)
+                )
+                same_area = bool(in_raw_loc and cand_raw_loc and in_raw_loc == cand_raw_loc)
+                same_cat = bool(in_cat and cand_cat and in_cat == cand_cat)
+                if coarse_ip_gps and same_area and same_cat:
+                    geo_mode = "out_of_district_gps_fallback"
+                else:
+                    continue
         else:
-            cand_ward = incident.ward or (root_g.triage.ward if root_g.triage else None)
             cand_loc = _locality_key(cand_ward, root_g.region)
             if not (in_loc and cand_loc and in_loc == cand_loc):
                 continue
@@ -201,12 +250,32 @@ def find_duplicate_candidate(
         else:
             # Re-ground against active SQL root_g.description in case shared Chroma cache holds a stale ID.
             semantic = max(chroma_score, text_score) if text_score >= sim_threshold else text_score
+
+        is_cross_script = has_devanagari(description) != has_devanagari(root_g.description)
+        cross_script_hit = False
+        if is_cross_script or geo_mode == "out_of_district_gps_fallback":
+            phonetic_score = cross_script_similarity(description, root_g.description)
+            if phonetic_score > semantic:
+                semantic = phonetic_score
+                cross_script_hit = is_cross_script
+
+        if geo_mode == "out_of_district_gps_fallback":
+            # Require either a shared named road/place qualifier or very high phonetic similarity
+            if not (_shared_location_qualifier(description, root_g.description) or semantic >= 0.85):
+                continue
+
         if semantic < sim_threshold:
             continue
 
         factors = [
-            "semantic_similarity",
-            "geo_proximity_km" if geo_mode == "haversine" else "ward_fallback",
+            "cross_script_phonetic_similarity" if cross_script_hit else "semantic_similarity",
+            (
+                "geo_proximity_km"
+                if geo_mode == "haversine"
+                else "out_of_district_gps_fallback"
+                if geo_mode == "out_of_district_gps_fallback"
+                else "ward_fallback"
+            ),
             "within_time_window",
         ]
         dist_rank = -(dist_km if dist_km is not None else 9999.0)

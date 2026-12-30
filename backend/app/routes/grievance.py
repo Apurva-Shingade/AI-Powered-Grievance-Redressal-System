@@ -264,6 +264,22 @@ def _grievance_payload(
     ticket_code = format_ticket_code(grievance.id)
     policy_action = next((action for action in reversed(grievance.actions) if action.action == "POLICY_GATE_COMPLETED"), None)
     policy_details = (policy_action.details or {}) if policy_action else {}
+    sec_action = next((action for action in reversed(grievance.actions) if action.action == "SECURITY_ACTION_BLOCKED"), None)
+    sec_details = (sec_action.details or {}) if sec_action else {}
+    sec_signals = list(sec_details.get("signal_categories") or [])
+    sec_blocked_actions = list(sec_details.get("blocked_actions") or [])
+    sec_blocked = bool(sec_action or sec_signals)
+    sec_reason = (
+        sec_details.get("reason")
+        or (
+            f"Blocked untrusted action(s) ({', '.join(sec_blocked_actions or ['instruction_override'])}); "
+            "genuine report processed normally with permissions unchanged."
+            if sec_blocked
+            else None
+        )
+    )
+    is_dismantled = bool(triage and triage.tier == "TYPE_3_INVALID")
+    dismantled_reason = (triage.ai_reasoning if (is_dismantled and triage) else None)
     tasks = list(grievance.tasks or [])
     required_tasks = [t for t in tasks if t.is_required]
     safe_description = (
@@ -364,6 +380,12 @@ def _grievance_payload(
         "before_photo_lat": grievance.before_photo_lat,
         "before_photo_lng": grievance.before_photo_lng,
         "before_photo_timestamp": grievance.before_photo_timestamp,
+        "security_action_blocked": sec_blocked,
+        "security_signal_categories": sec_signals,
+        "blocked_actions": sec_blocked_actions,
+        "security_reason": sec_reason,
+        "dismantled": is_dismantled,
+        "dismantled_reason": dismantled_reason,
         "tasks": [
             {
                 "task_id": t.task_id,
@@ -1133,10 +1155,37 @@ def _process_grievance_submission(
             else "Queried mock_grievance_history & live ChromaDB; no historical precedent above threshold."
         )
         decomposed_tasks = policy_result.get("decomposed_tasks") or []
-        injection_signals = detect_prompt_injection_signals(
+        from app.services.policy_gate import blocked_actions_for_signals
+
+        retrieved_injection = any(bool(item.get("prompt_injection_neutralized")) for item in precedents)
+        report_injection_signals = detect_prompt_injection_signals(
             payload.description,
             payload.normalized_description,
         ) or list(policy_result.get("security_signal_categories") or [])
+        injection_signals = list(
+            dict.fromkeys(
+                [
+                    *report_injection_signals,
+                    *(["INSTRUCTION_OVERRIDE"] if retrieved_injection else []),
+                ]
+            )
+        )
+        blocked_actions = blocked_actions_for_signals(injection_signals)
+        sec_source = (
+            "both"
+            if report_injection_signals and retrieved_injection
+            else "retrieved_case"
+            if retrieved_injection
+            else "complaint_text"
+            if report_injection_signals
+            else None
+        )
+        sec_reason = (
+            f"Blocked untrusted action(s) ({', '.join(blocked_actions)}) in {sec_source}; "
+            "report treated strictly as untrusted data and user permissions remained unchanged."
+            if injection_signals
+            else None
+        )
         if injection_signals:
             db.add(
                 models.GrievanceAction(
@@ -1144,8 +1193,10 @@ def _process_grievance_submission(
                     actor="AI_SECURITY_GUARD",
                     action="SECURITY_ACTION_BLOCKED",
                     details={
-                        "blocked_actions": ["privilege_escalation", "instruction_override"],
+                        "blocked_actions": blocked_actions,
                         "signal_categories": injection_signals,
+                        "source": sec_source,
+                        "reason": sec_reason,
                         "least_privilege_enforced": True,
                         "user_role_preserved": current_user.role.value,
                         "trace_id": effective_trace_id,
@@ -1160,20 +1211,20 @@ def _process_grievance_submission(
                     actor="AI_SECURITY_GUARD",
                     previous_status=status_value,
                     new_status=status_value,
-                    message=(
-                        "Untrusted instruction or privilege-escalation text inside the complaint was blocked "
-                        "by the least-privilege policy guard; civic grievance was routed normally."
-                    ),
+                    message=sec_reason,
                     event_metadata={
                         "signal_categories": injection_signals,
+                        "blocked_actions": blocked_actions,
+                        "source": sec_source,
                         "least_privilege_enforced": True,
                     },
                 )
             )
             logger.warning(
-                "SECURITY_ACTION_BLOCKED ticket=%s signals=%s role=%s",
+                "SECURITY_ACTION_BLOCKED ticket=%s signals=%s source=%s role=%s",
                 ticket_id,
                 ",".join(injection_signals),
+                sec_source,
                 current_user.role.value,
             )
 

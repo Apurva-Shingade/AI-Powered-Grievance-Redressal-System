@@ -1002,6 +1002,33 @@ export default function CitizenDashboardWorkspace() {
                       </div>
                     )}
 
+                    {selectedGrievance.securityActionBlocked && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border border-[#B91C1C] bg-[#FEF2F2] p-3.5 text-xs space-y-1"
+                      >
+                        <div className="font-mono font-bold text-[#B91C1C]">
+                          Security Guard: Unauthorized Request Blocked · Permissions Unchanged
+                        </div>
+                        <p className="text-[#7F1D1D] leading-snug">
+                          {selectedGrievance.securityReason ||
+                            "Instructions asking to override rules, close the ticket, or elevate privileges were blocked. Your genuine civic issue continues normally."}
+                        </p>
+                      </div>
+                    )}
+
+                    {selectedGrievance.dismantled && (
+                      <div className="rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3.5 text-xs space-y-1">
+                        <div className="font-mono font-bold text-[#92400E]">
+                          Dismantled · Non-Actionable Submission (No Work Order Issued)
+                        </div>
+                        <p className="text-[#78350F] leading-snug">
+                          {selectedGrievance.dismantledReason ||
+                            "This entry did not contain a valid civic issue and was dismantled from dispatch."}
+                        </p>
+                      </div>
+                    )}
+
                     <LinkedTasksPanel
                       key={selectedGrievance.numericId}
                       grievanceId={selectedGrievance.numericId}

@@ -77,6 +77,34 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
             gated_triage["priority"] = "Critical"
 
     localized = localize_triage_result(gated_triage, detected_lang)
+
+    detected_departments: list[dict] = []
+    if gated_triage.get("tier") in {"TYPE_1_SENSITIVE", "TYPE_2_AUTOMATED"} and not gated_triage.get("dismantled"):
+        from app.services.task_orchestrator import _department_map, _fallback_multi_dept_specs
+
+        dept_map = _department_map(db)
+        specs = _fallback_multi_dept_specs(
+            req.text,
+            (req.taluka or "Nanded").strip() or "Nanded",
+            dept_map,
+            grievance_department_id=(matched_policy_rule or {}).get("department_id"),
+        )
+        for spec in specs:
+            did = str(spec["owner_department_id"])
+            dept_obj = dept_map.get(did)
+            deps = list(spec.get("depends_on") or [])
+            detected_departments.append(
+                {
+                    "ref_id": spec["ref_id"],
+                    "department_id": did,
+                    "department_name": dept_obj.department_name if dept_obj else did,
+                    "title": spec["title"],
+                    "initial_status": "BLOCKED" if deps else "READY",
+                    "depends_on": deps,
+                    "deadline_hours": int(spec.get("deadline_hours") or 24),
+                }
+            )
+
     return {
         **gated_triage,
         **localized,
@@ -84,6 +112,14 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
         "policy_version": policy_result.get("policy_version", "policy-gate-v1"),
         "ground_truth_case_id": policy_result.get("ground_truth_case_id"),
         "turn_count": policy_result.get("turn_count", 1),
+        "security_action_blocked": bool(policy_result.get("security_action_blocked") or gated_triage.get("securityActionBlocked")),
+        "security_signal_categories": list(policy_result.get("security_signal_categories") or gated_triage.get("securitySignalCategories") or []),
+        "blocked_actions": list(policy_result.get("blocked_actions") or gated_triage.get("blockedActions") or []),
+        "security_reason": policy_result.get("security_reason") or gated_triage.get("securityReason"),
+        "dismantled": bool(gated_triage.get("dismantled")),
+        "is_nonsense": bool(gated_triage.get("isNonsense")),
+        "dismantled_reason": gated_triage.get("dismantledReason"),
+        "detected_departments": detected_departments,
     }
 
 

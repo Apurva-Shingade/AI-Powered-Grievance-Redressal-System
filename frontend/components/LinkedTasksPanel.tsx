@@ -27,6 +27,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractApiError } from "@/lib/api";
+import { playAlert } from "@/lib/sound";
 import {
   decomposeGrievanceTasks,
   fetchGrievanceTasks,
@@ -53,27 +54,27 @@ function taskStatusStyle(status: TaskStatus): {
   switch (status) {
     case "READY":
       return {
-        label: "READY",
-        classes: "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]",
+        label: "READY · Can Start Now",
+        classes: "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]",
       };
     case "BLOCKED":
       return {
-        label: "BLOCKED",
-        classes: "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]",
+        label: "BLOCKED · Must Wait",
+        classes: "border-[#FCD34D] bg-[#FFFBEB] text-[#B45309]",
       };
     case "IN_PROGRESS":
       return {
-        label: "IN_PROGRESS",
-        classes: "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]",
+        label: "IN PROGRESS",
+        classes: "border-[#BFDBFE] bg-[#EFF6FF] text-[#133B6B]",
       };
     case "COMPLETED":
       return {
         label: "COMPLETED",
-        classes: "border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E]",
+        classes: "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]",
       };
     case "ESCALATED":
       return {
-        label: "ESCALATED",
+        label: "ESCALATED · Loop Stopped",
         classes: "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]",
       };
   }
@@ -149,6 +150,27 @@ export default function LinkedTasksPanel({
       active = false;
     };
   }, [grievanceId]);
+
+  const handlePresetDecompose = async (preset: "auto" | "burst_pipe_demo") => {
+    if (busyKey) return;
+    setBusyKey(`decompose:${preset}`);
+    setError("");
+    setBannerNotice("");
+    try {
+      const next = await decomposeGrievanceTasks(grievanceId, { preset });
+      setBundle(next);
+      onTasksChanged?.(next);
+      setBannerNotice(
+        preset === "burst_pipe_demo"
+          ? "Created 3 linked demo tasks: Water Supply (READY), Electricity (READY in parallel), and Road Repairs (BLOCKED until pipe is fixed)."
+          : `Auto-split into ${next.tasks.length} linked department task(s) with dependency enforcement.`
+      );
+    } catch (cause) {
+      setError(extractApiError(cause, "Could not decompose grievance into linked tasks."));
+    } finally {
+      setBusyKey(null);
+    }
+  };
 
   const handleAddCustomTask = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -263,6 +285,7 @@ export default function LinkedTasksPanel({
       onTasksChanged?.(res.bundle);
       setTransferModalTask(null);
       if (res.loopDetected) {
+        playAlert();
         setLoopBanner(
           "Transfer Loop Detected (A → B → A without progress). Transfers halted and escalated to District Collector / Senior Nodal Officer."
         );
@@ -293,12 +316,12 @@ export default function LinkedTasksPanel({
 
   return (
     <TooltipProvider delay={100}>
-      <section className="rounded-lg border border-[#E4E4E7] bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E4E4E7] pb-3.5">
+      <section className="rounded-lg border border-[#E2DED5] bg-[#FCFBFA] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2DED5] pb-3.5">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <GitBranch size={16} className="text-[#1D4ED8]" />
-              <h3 className="text-sm sm:text-base font-extrabold text-[#18181B]">
+              <GitBranch size={16} className="text-[#133B6B]" />
+              <h3 className="text-sm sm:text-base font-extrabold text-[#0B2545]">
                 Linked Department Tasks &amp; Dependencies
               </h3>
               {requiredTotal > 0 && (
@@ -306,8 +329,8 @@ export default function LinkedTasksPanel({
                   variant="outline"
                   className={`font-mono text-[11px] font-bold ${
                     requiredCompleted === requiredTotal
-                      ? "border-[#99F6E4] bg-[#F0FDFA] text-[#0F766E]"
-                      : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                      ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]"
+                      : "border-[#BFDBFE] bg-[#EFF6FF] text-[#133B6B]"
                   }`}
                 >
                   <CountUp to={requiredCompleted} duration={0.4} trigger="load" /> /{" "}
@@ -315,7 +338,7 @@ export default function LinkedTasksPanel({
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-[#52525B]">
+            <p className="text-xs text-[#4B5563]">
               {mode === "admin"
                 ? "Coordinate multi-department execution, enforce prerequisite dependencies, and halt A → B → A hand-off loops."
                 : "Track linked department work streams, prerequisites, and escalations for your complaint."}
@@ -327,7 +350,7 @@ export default function LinkedTasksPanel({
               type="button"
               disabled={loading || Boolean(busyKey)}
               onClick={() => void loadTasks()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#D4D4D8] bg-white px-2.5 text-xs font-semibold text-[#18181B] hover:bg-[#F4F4F5] disabled:opacity-50 cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#D1CCC0] bg-white px-2.5 text-xs font-semibold text-[#0B2545] hover:bg-[#F7F5F0] disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
                 size={12}
@@ -341,7 +364,7 @@ export default function LinkedTasksPanel({
                 type="button"
                 disabled={Boolean(busyKey)}
                 onClick={() => setShowCustomForm((prev) => !prev)}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-[#D4D4D8] bg-[#FAFAFA] px-2.5 text-xs font-bold text-[#18181B] hover:bg-white cursor-pointer"
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-2.5 text-xs font-bold text-[#0B2545] hover:bg-white cursor-pointer"
               >
                 <Plus size={13} />
                 <span>{showCustomForm ? "Close Form" : "Add Task"}</span>
@@ -512,13 +535,45 @@ export default function LinkedTasksPanel({
             <span>Loading linked tasks…</span>
           </div>
         ) : tasks.length === 0 ? (
-          <div className="rounded-md border border-dashed border-[#D4D4D8] bg-[#FAFAFA] p-4 text-center space-y-1.5">
-            <p className="text-xs sm:text-sm font-semibold text-[#18181B]">
-              Single-department complaint — no multi-department split required during AI intake.
-            </p>
-            <p className="text-xs text-[#52525B]">
-              When a citizen submits a complaint spanning multiple departments, Gemini 2.5 Flash &amp; LangGraph automatically create linked READY/BLOCKED department tasks on submission.
-            </p>
+          <div className="rounded-md border border-dashed border-[#D1CCC0] bg-[#F7F5F0] p-4 text-center space-y-3">
+            <div className="space-y-1">
+              <p className="text-xs sm:text-sm font-semibold text-[#0B2545]">
+                No linked child tasks yet for this complaint.
+              </p>
+              <p className="text-xs text-[#4B5563]">
+                Complaints spanning multiple departments auto-split on intake. Officers can also split manually or run the Water + Electricity + Road burst-pipe dependency demo below.
+              </p>
+            </div>
+            {mode === "admin" && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handlePresetDecompose("auto")}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#0B2545] px-3.5 text-xs font-bold text-white hover:bg-[#133B6B] disabled:opacity-50 cursor-pointer"
+                >
+                  <GitBranch size={13} />
+                  <span>
+                    {busyKey === "decompose:auto"
+                      ? "Splitting…"
+                      : "Auto-Split Multi-Dept Tasks"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handlePresetDecompose("burst_pipe_demo")}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[#133B6B] bg-white px-3.5 text-xs font-bold text-[#133B6B] hover:bg-[#EFF6FF] disabled:opacity-50 cursor-pointer"
+                >
+                  <Play size={13} />
+                  <span>
+                    {busyKey === "decompose:burst_pipe_demo"
+                      ? "Creating Demo…"
+                      : "Burst Pipe Demo (Water + Electric + Road)"}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-3">

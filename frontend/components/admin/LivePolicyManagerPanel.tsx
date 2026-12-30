@@ -20,6 +20,7 @@ import {
 import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
 import { useAdminSession } from "@/lib/admin-auth";
+import { playAlert, playNotification } from "@/lib/sound";
 import {
   activatePolicyLabSnapshot,
   applyLivePolicyUpdate,
@@ -210,6 +211,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         message: res.message,
         detail: res,
       });
+      playNotification();
       await loadAll(previewTaluka);
       onPolicyApplied?.();
     } catch (cause) {
@@ -217,6 +219,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         kind: "rejected",
         message: `${extractApiError(cause, `Snapshot ${versionTag} validation failed.`)} Previous version kept active.`,
       });
+      playAlert();
       await loadAll(previewTaluka);
     } finally {
       setApplying(false);
@@ -234,6 +237,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         message: res.message,
         detail: res,
       });
+      playNotification();
       await loadAll(previewTaluka);
       onPolicyApplied?.();
     } catch (cause) {
@@ -241,6 +245,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         kind: "rejected",
         message: `${extractApiError(cause, `invalid_V3/${selectedInvalidFixture} validation rejected.`)} Previous version kept active.`,
       });
+      playAlert();
       await loadAll(previewTaluka);
     } finally {
       setApplying(false);
@@ -273,6 +278,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         message: res.message,
         detail: res,
       });
+      playNotification();
       await loadAll(previewTaluka);
       onPolicyApplied?.();
     } catch (cause) {
@@ -280,6 +286,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
         kind: "rejected",
         message: `${extractApiError(cause, "CSV snapshot validation rejected.")} Previous version kept active.`,
       });
+      playAlert();
       await loadAll(previewTaluka);
     } finally {
       setApplying(false);

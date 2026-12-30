@@ -283,6 +283,12 @@ class GrievanceResponse(BaseModel):
     before_photo_lat: Optional[float] = None
     before_photo_lng: Optional[float] = None
     before_photo_timestamp: Optional[datetime] = None
+    security_action_blocked: bool = False
+    security_signal_categories: list[str] = Field(default_factory=list)
+    blocked_actions: list[str] = Field(default_factory=list)
+    security_reason: Optional[str] = None
+    dismantled: bool = False
+    dismantled_reason: Optional[str] = None
     tasks: list[dict[str, Any]] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)

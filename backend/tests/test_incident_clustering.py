@@ -471,6 +471,81 @@ class IncidentClusteringAndFanoutTests(unittest.TestCase):
             self.assertIn("distance_km", {c["name"] for c in insp.get_columns("incident_memberships")})
             legacy_engine.dispose()
 
+    def test_cross_script_marathi_and_coarse_ip_gps_grouping(self) -> None:
+        now = datetime.utcnow()
+        with SessionLocal() as db:
+            c1 = self._load_user(db, self.c1_id)
+            root_g = models.Grievance(
+                user_id=c1.id,
+                description="Dp road vr pipeline futli",
+                category="Water Supply",
+                priority="Medium",
+                region="Nanded",
+                latitude="20.7276",
+                longitude="76.5660",
+                status="AI Auto-Dispatched",
+                created_at=now - timedelta(minutes=10),
+            )
+            db.add(root_g)
+            db.flush()
+            db.add(
+                models.GrievanceTriage(
+                    grievance_id=root_g.id,
+                    tier="TYPE_2_AUTOMATED",
+                    tier_label="Type 2 · Routine Civic Action",
+                    title="DP road pipeline burst",
+                    confidence=0.92,
+                    ai_reasoning="Routine water pipeline leak.",
+                    action_plan="Dispatch water crew.",
+                    ward="Nanded",
+                    assigned_authority_id="auth-water",
+                )
+            )
+            root_inc = models.RootIncident(
+                root_grievance_id=root_g.id,
+                incident_code="INC-9099",
+                status="IN_PROGRESS",
+                category="Water Supply",
+                ward="Nanded",
+                latitude=20.7276,
+                longitude=76.5660,
+                linked_count=1,
+                created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=10),
+            )
+            db.add(root_inc)
+            db.commit()
+
+            # Positive match: Devanagari Marathi report in Nanded matches Romanized report with coarse IP GPS
+            matched = incident_service.find_duplicate_candidate(
+                db,
+                description="डीपी रोडवरील पाईपलाईन फुटली.",
+                category="Water Supply",
+                region="Nanded",
+                ward="Nanded",
+                latitude=19.1117,
+                longitude=77.2950,
+                now=now,
+            )
+            self.assertIsNotNone(matched)
+            self.assertEqual(matched["root_incident"].incident_code, "INC-9099")
+            self.assertEqual(matched["geo_match_mode"], "out_of_district_gps_fallback")
+            self.assertIn("cross_script_phonetic_similarity", matched["factors"])
+            self.assertGreaterEqual(matched["semantic_score"], 0.80)
+
+            # Negative control: different street/issue with coarse IP GPS must NOT merge
+            unrelated = incident_service.find_duplicate_candidate(
+                db,
+                description="स्टेशन रोडवर कचरा साचला आहे.",
+                category="Water Supply",
+                region="Nanded",
+                ward="Nanded",
+                latitude=19.1117,
+                longitude=77.2950,
+                now=now,
+            )
+            self.assertIsNone(unrelated)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

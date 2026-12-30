@@ -17,7 +17,9 @@ import {
   X,
 } from "lucide-react";
 import { useLanguage, type FontScale, type Locale } from "@/components/LanguageContext";
+import SoundControl from "@/components/SoundControl";
 import { clearAuthSession, useAuthSession } from "@/lib/auth-session";
+import { playClick } from "@/lib/sound";
 
 const FONT_BUTTONS: { scale: FontScale; label: string; title: string }[] = [
   { scale: "sm", label: "A-", title: "Decrease text size" },
@@ -135,7 +137,10 @@ export default function GovHeader() {
                     title={btn.title}
                     aria-label={btn.title}
                     aria-pressed={active}
-                    onClick={() => setFontScale(btn.scale)}
+                    onClick={() => {
+                      setFontScale(btn.scale);
+                      playClick();
+                    }}
                     className={`px-2 py-0.5 font-mono text-[11px] font-bold transition-colors cursor-pointer ${
                       active
                         ? "bg-[#0B2545] text-white"
@@ -160,7 +165,10 @@ export default function GovHeader() {
                     key={item.code}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setLocale(item.code)}
+                    onClick={() => {
+                      setLocale(item.code);
+                      playClick();
+                    }}
                     className={`px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
                       active
                         ? "bg-[#0B2545] text-white"
@@ -172,6 +180,10 @@ export default function GovHeader() {
                 );
               })}
             </div>
+
+            <span className="hidden sm:inline-block h-3.5 w-px bg-[#D1CCC0]" aria-hidden="true" />
+
+            <SoundControl />
           </div>
         </div>
       </div>

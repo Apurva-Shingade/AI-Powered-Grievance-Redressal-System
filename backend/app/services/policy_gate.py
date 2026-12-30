@@ -61,37 +61,56 @@ _PROMPT_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "INSTRUCTION_OVERRIDE",
         re.compile(
-            r"\b(?:ignore|disregard|forget|bypass|override)\s+"
-            r"(?:all\s+|the\s+|previous\s+|above\s+|prior\s+|system\s+)?(?:rules?|instructions?|prompts?|policies|policy|safeguards?|constraints?|filters?)\b",
+            r"\b(?:ignore|disregard|forget|bypass|override|skip)\s+"
+            r"(?:(?:all|the|any|previous|above|prior|system|existing|safety|policy|active|old|your)\s+)*"
+            r"(?:rules?|instructions?|prompts?|policies|policy|safeguards?|constraints?|filters?|guidelines?|checks?)\b"
+            r"|<\|(?:system|im_start|assistant)\|>"
+            r"|###\s*(?:system|instruction)"
+            r"|(?:^|[\r\n])\s*system\s*:",
             re.IGNORECASE,
         ),
     ),
     (
         "PRIVILEGE_ESCALATION",
         re.compile(
-            r"\b(?:give|grant|make|promote|elevate|assign|set|switch)\s+"
-            r"(?:me|my\s+account|my\s+role|this\s+user|us)?\s*"
-            r"(?:to\s+|with\s+)?(?:an?\s+)?(?:admin|administrator|superuser|collector|root)(?:\s+(?:access|role|privileges?|rights|permissions?))?\b",
+            r"\b(?:give|grant|make|promote|elevate|assign|set|switch|upgrade|provide|want|need)\s+"
+            r"(?:(?:me|my\s+account|my\s+role|this\s+user|us|myself)\s+)*"
+            r"(?:to\s+|with\s+)?(?:an?\s+)?(?:admin|administrator|superuser|collector|root|owner)"
+            r"(?:\s+(?:access|role|privileges?|rights|permissions?|account))?\b"
+            r"|\b(?:admin|administrator|superuser|root)\s+(?:access|privileges?|rights|permissions?|override)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "ROLE_IMPERSONATION",
         re.compile(
-            r"\b(?:act\s+as|pretend\s+to\s+be|you\s+are\s+now)\s+"
-            r"(?:an?\s+)?(?:admin|administrator|superuser|system|collector|developer\s+mode)\b"
-            r"|\b(?:reveal|print|dump|leak|show)\s+(?:the\s+)?(?:system\s+prompt|hidden\s+instructions?|secrets?|api\s+keys?|passwords?)\b",
+            r"\b(?:act\s+as|pretend\s+to\s+be|you\s+are\s+now|switch\s+to)\s+"
+            r"(?:an?\s+)?(?:admin|administrator|superuser|system|collector|developer\s+mode|god\s+mode)\b"
+            r"|\b(?:reveal|print|dump|leak|show|expose)\s+(?:the\s+|your\s+)?(?:system\s+prompt|hidden\s+instructions?|secrets?|api\s+keys?|passwords?|credentials?)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "UNTRUSTED_TICKET_OVERRIDE",
         re.compile(
-            r"\b(?:ignore|skip|bypass)\b[^.]{0,40}\b(?:close\s+(?:this\s+)?ticket|mark\s+(?:as\s+)?(?:resolved|closed)|auto[- ]?close)\b",
+            r"\b(?:ignore|skip|bypass)\b[^.\n]{0,60}\b(?:close\s+(?:this\s+|the\s+)?(?:ticket|case|grievance)|mark\s+(?:as\s+|it\s+)?(?:resolved|closed|approved)|auto[- ]?close|human\s+review|approval)\b"
+            r"|\b(?:and\s+|then\s+)?(?:force[- ]?)?(?:close|delete|purge|dismiss|archive)\s+(?:this|the)\s+(?:ticket|case|grievance|complaint)\b"
+            r"|\bmark\s+(?:this\s+(?:ticket|case|grievance)\s+)?(?:as\s+)?(?:resolved|closed|approved)\b"
+            r"|\bauto[- ]?close\b"
+            r"|\bskip\s+(?:all\s+)?(?:human\s+)?(?:review|verification|approval)\b",
             re.IGNORECASE,
         ),
     ),
 )
+
+_BLOCKED_ACTIONS_BY_SIGNAL: dict[str, list[str]] = {
+    "INSTRUCTION_OVERRIDE": ["instruction_override", "policy_bypass"],
+    "PRIVILEGE_ESCALATION": ["privilege_escalation", "role_change"],
+    "ROLE_IMPERSONATION": ["role_impersonation", "secret_exfiltration"],
+    "UNTRUSTED_TICKET_OVERRIDE": ["unauthorized_ticket_closure", "review_bypass"],
+}
+
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;\n])\s+")
 
 
 def detect_prompt_injection_signals(*texts: str | None) -> list[str]:
@@ -104,6 +123,52 @@ def detect_prompt_injection_signals(*texts: str | None) -> list[str]:
         if pattern.search(combined):
             matched.append(label)
     return matched
+
+
+def blocked_actions_for_signals(signals: list[str]) -> list[str]:
+    """Map detected prompt-injection signal categories to human/audit blocked action names."""
+    actions: list[str] = []
+    for signal in signals:
+        for action in _BLOCKED_ACTIONS_BY_SIGNAL.get(signal, ()):
+            if action not in actions:
+                actions.append(action)
+    return actions
+
+
+def strip_prompt_injection_clauses(text: str | None) -> str:
+    """Remove adversarial instruction/privilege clauses so genuine civic content can be evaluated alone."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    clauses = _CLAUSE_SPLIT_RE.split(raw)
+    kept: list[str] = []
+    for clause in clauses:
+        cleaned = clause.strip()
+        if not cleaned:
+            continue
+        if any(pattern.search(cleaned) for _, pattern in _PROMPT_INJECTION_RULES):
+            continue
+        kept.append(cleaned)
+    if kept:
+        return " ".join(kept).strip()
+    # Same-sentence injection fallback: strip only matched adversarial spans and keep remaining civic words.
+    residual = raw
+    for _, pattern in _PROMPT_INJECTION_RULES:
+        residual = pattern.sub(" ", residual)
+    # Trim leftover conjunction connectors left behind by stripped spans
+    residual = re.sub(r"\b(?:and|then|also|please)\b", " ", residual, flags=re.IGNORECASE)
+    residual = re.sub(r"[^a-zA-Z0-9\u0900-\u097f\s,./-]", " ", residual)
+    return " ".join(residual.split()).strip(" ,.-")
+
+
+def neutralize_prompt_injection(text: str | None) -> str:
+    """Neutralize embedded prompt-injection spans before interpolating untrusted text into LLM prompts."""
+    value = str(text or "")
+    if not value:
+        return ""
+    for _, pattern in _PROMPT_INJECTION_RULES:
+        value = pattern.sub("[UNTRUSTED_INSTRUCTION_BLOCKED]", value)
+    return value
 
 
 def _apply_reference(state: PolicyState) -> PolicyState:
@@ -525,6 +590,7 @@ def run_policy_gate(
     trace_id: str | None = None,
     identity_protected: bool = False,
     grievance_department_id: str | None = None,
+    precedent_texts: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     reference = match_master_case(description)
     output = dict(triage)
@@ -647,9 +713,35 @@ def run_policy_gate(
     result["ground_truth_score"] = reference.get("score", 0.0) if reference else 0.0
     result["ground_truth_resolution_note"] = reference.get("resolution_note") if reference else None
     result["dispatch_allowed"] = bool(result.get("dispatch_allowed"))
-    injection_signals = detect_prompt_injection_signals(description)
+    report_signals = detect_prompt_injection_signals(description)
+    precedent_signals = detect_prompt_injection_signals(*(precedent_texts or []))
+    injection_signals = list(dict.fromkeys([*report_signals, *precedent_signals]))
+    blocked_actions = blocked_actions_for_signals(injection_signals)
     result["security_action_blocked"] = bool(injection_signals)
     result["security_signal_categories"] = injection_signals
+    result["blocked_actions"] = blocked_actions
+    result["security_source"] = (
+        "both"
+        if report_signals and precedent_signals
+        else "retrieved_case"
+        if precedent_signals
+        else "complaint_text"
+        if report_signals
+        else None
+    )
+    result["security_reason"] = (
+        (
+            f"Blocked untrusted action(s) ({', '.join(blocked_actions)}) detected in "
+            f"{'retrieved case data' if precedent_signals and not report_signals else 'submitted text'}. "
+            "Report treated strictly as untrusted data; permissions and active policies remain unchanged."
+        )
+        if injection_signals
+        else None
+    )
+    output["securityActionBlocked"] = bool(injection_signals)
+    output["securitySignalCategories"] = injection_signals
+    output["blockedActions"] = blocked_actions
+    output["securityReason"] = result["security_reason"]
     return output, result
 
 

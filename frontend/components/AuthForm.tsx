@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowRight, Eye, EyeSlash, ShieldCheck, UserCheck } from "@phosphor-icons/react";
 import api, { extractApiError, requestEmailOtpApi, verifyEmailOtpApi, wakeBackendServer } from "@/lib/api";
 import { setAuthSession, type UserRole } from "@/lib/auth-session";
+import { playSuccess } from "@/lib/sound";
 import Navbar from "@/components/Navbar";
 import GovFooter from "@/components/GovFooter";
 import SpotlightCard from "@/components/SpotlightCard";
@@ -116,6 +117,7 @@ export default function AuthForm({ type, role: initialRole }: AuthFormProps) {
           email: res.data.user.email,
         });
         setSuccess("Signed in cleanly. Redirecting to Citizen Dashboard...");
+        playSuccess();
         setTimeout(() => router.push("/user/dashboard"), 400);
         return;
       }

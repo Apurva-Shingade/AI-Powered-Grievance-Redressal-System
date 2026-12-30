@@ -194,6 +194,12 @@ interface ApiGrievance {
   before_photo_lat?: number | null;
   before_photo_lng?: number | null;
   before_photo_timestamp?: string | null;
+  security_action_blocked?: boolean | null;
+  security_signal_categories?: string[] | null;
+  blocked_actions?: string[] | null;
+  security_reason?: string | null;
+  dismantled?: boolean | null;
+  dismantled_reason?: string | null;
   tasks?: {
     task_id: string;
     title: string;
@@ -250,6 +256,22 @@ interface ApiEvaluation {
     policy_version: number;
     required_fields?: PolicyFieldSchema[] | null;
   } | null;
+  security_action_blocked?: boolean | null;
+  security_signal_categories?: string[] | null;
+  blocked_actions?: string[] | null;
+  security_reason?: string | null;
+  dismantled?: boolean | null;
+  is_nonsense?: boolean | null;
+  dismantled_reason?: string | null;
+  detected_departments?: {
+    ref_id: string;
+    department_id: string;
+    department_name: string;
+    title: string;
+    initial_status: "READY" | "BLOCKED";
+    depends_on?: string[] | null;
+    deadline_hours?: number | null;
+  }[] | null;
 }
 
 interface ApiAuthority {
@@ -499,6 +521,14 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     beforePhotoLat: value.before_photo_lat ?? null,
     beforePhotoLng: value.before_photo_lng ?? null,
     beforePhotoTimestamp: value.before_photo_timestamp || undefined,
+    securityActionBlocked: Boolean(value.security_action_blocked),
+    securitySignalCategories: Array.isArray(value.security_signal_categories)
+      ? value.security_signal_categories
+      : [],
+    blockedActions: Array.isArray(value.blocked_actions) ? value.blocked_actions : [],
+    securityReason: value.security_reason || undefined,
+    dismantled: Boolean(value.dismantled),
+    dismantledReason: value.dismantled_reason || undefined,
     tasksPreview: (value.tasks || []).map(
       (t): GrievanceTaskPreview => ({
         taskId: t.task_id,
@@ -570,6 +600,26 @@ export function mapEvaluationFromApi(value: ApiEvaluation): TriageEvaluationResu
             : [],
         }
       : null,
+    securityActionBlocked: Boolean(value.security_action_blocked),
+    securitySignalCategories: Array.isArray(value.security_signal_categories)
+      ? value.security_signal_categories
+      : [],
+    blockedActions: Array.isArray(value.blocked_actions) ? value.blocked_actions : [],
+    securityReason: value.security_reason || undefined,
+    dismantled: Boolean(value.dismantled),
+    isNonsense: Boolean(value.is_nonsense),
+    dismantledReason: value.dismantled_reason || undefined,
+    detectedDepartments: Array.isArray(value.detected_departments)
+      ? value.detected_departments.map((d) => ({
+          refId: d.ref_id,
+          departmentId: d.department_id,
+          departmentName: d.department_name,
+          title: d.title,
+          initialStatus: d.initial_status === "BLOCKED" ? "BLOCKED" : "READY",
+          dependsOn: Array.isArray(d.depends_on) ? d.depends_on : [],
+          deadlineHours: Number(d.deadline_hours ?? 24),
+        }))
+      : [],
   };
 }
 

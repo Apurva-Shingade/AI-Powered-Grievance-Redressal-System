@@ -63,6 +63,7 @@ import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap"
 import { useDebounce } from "@/hooks/use-debounce";
 import { useAdminSession } from "@/lib/admin-auth";
 import api, { extractApiError } from "@/lib/api";
+import { playAlert, playNotification } from "@/lib/sound";
 import {
   batchUpdateAuthorityRanks,
   checkSilentFollowupsApi,
@@ -288,6 +289,9 @@ export default function AdminCommandWorkspace({
           result.humanInterventionCount
         } flagged as Needs District Collector Intervention.`
       );
+      if (result.escalatedCount > 0 || result.humanInterventionCount > 0) {
+        playAlert();
+      }
       await fetchAdminGrievances();
       setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
@@ -313,6 +317,11 @@ export default function AdminCommandWorkspace({
           res.autoClosedCount
         } closed. ${res.note}`
       );
+      if (res.needsAttentionCount > 0) {
+        playAlert();
+      } else if (res.remindersSentCount > 0) {
+        playNotification();
+      }
       await fetchAdminGrievances();
       setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
@@ -2467,6 +2476,39 @@ export default function AdminCommandWorkspace({
                         : "Request Citizen Reply"}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {inspected.securityActionBlocked && (
+                <div
+                  role="alert"
+                  className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] p-4 space-y-1.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono font-extrabold text-[#B91C1C]">
+                      <ShieldAlert size={14} />
+                      SECURITY_ACTION_BLOCKED · Least-Privilege Enforced
+                    </span>
+                    <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-[#FECACA] text-[#991B1B]">
+                      Permissions Unchanged
+                    </span>
+                  </div>
+                  <p className="text-[#7F1D1D] leading-relaxed">
+                    {inspected.securityReason ||
+                      "Adversarial instruction or privilege-escalation text inside the complaint or retrieved case was blocked. The genuine civic report proceeded under normal policy."}
+                  </p>
+                </div>
+              )}
+
+              {inspected.dismantled && (
+                <div className="rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3.5 text-xs space-y-1">
+                  <div className="font-mono font-extrabold text-[#92400E]">
+                    DISMANTLED · Non-Actionable / Invalid Submission (0 Work Orders · 0 Tasks)
+                  </div>
+                  <p className="text-[#78350F]">
+                    {inspected.dismantledReason ||
+                      "No valid civic issue was found. Dismantled from automated dispatch and retained solely for audit transparency."}
+                  </p>
                 </div>
               )}
 

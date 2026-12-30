@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { extractApiError } from "@/lib/api";
+import { playAlert, playSuccess } from "@/lib/sound";
 import {
   fetchGrievanceVerifications,
   fetchVerificationPhotoObjectUrl,
@@ -214,6 +215,9 @@ export default function FieldVerificationPanel({
       setStatusMsg(
         `Automated forensic & Vision checks complete (${created.verificationId}: ${created.verdict}). Ticket routed to HUMAN_VERIFICATION_REQUIRED.`
       );
+      if (created.verdict === "SUSPICIOUS_HOLD") {
+        playAlert();
+      }
       onVerificationChanged?.();
     } catch (cause) {
       setErrorMsg(
@@ -251,6 +255,9 @@ export default function FieldVerificationPanel({
           ? `Human reviewer approved ${updated.verificationId}. Case marked CLOSED.`
           : `Requested more evidence for ${updated.verificationId}. Case returned to In Progress.`
       );
+      if (decision === "APPROVED") {
+        playSuccess();
+      }
       setReviewerNote("");
       onVerificationChanged?.();
     } catch (cause) {

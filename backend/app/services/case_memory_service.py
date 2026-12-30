@@ -27,6 +27,18 @@ def sanitize_case_text(text: str) -> str:
     return " ".join(value.split())[:5000]
 
 
+def sanitize_retrieved_case_text(text: str) -> tuple[str, bool]:
+    """Redact PII and neutralize embedded prompt-injection text in retrieved RAG cases."""
+    from app.services.policy_gate import detect_prompt_injection_signals, neutralize_prompt_injection
+
+    cleaned = sanitize_case_text(text)
+    signals = detect_prompt_injection_signals(cleaned)
+    if not signals:
+        return cleaned, False
+    neutralized = neutralize_prompt_injection(cleaned)
+    return " ".join(neutralized.split())[:5000], True
+
+
 def _embedding(text: str) -> list[float]:
     # Small deterministic multilingual hashing embedding; no external embedding API.
     normalized = f"  {sanitize_case_text(text).casefold()}  "
@@ -41,6 +53,134 @@ def _embedding(text: str) -> list[float]:
             values[bucket] += weight if number & 1 else -weight
     norm = math.sqrt(sum(value * value for value in values))
     return [value / norm for value in values] if norm else values
+
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097f]")
+_DEV_CONS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "f", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "ळ": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "क़": "q", "ख़": "kh", "ग़": "g", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+}
+_DEV_VOWELS = {
+    "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+    "ऑ": "o", "ॲ": "a", "ऍ": "e",
+}
+_DEV_MATRAS = {
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u",
+    "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+    "ॉ": "o", "ॅ": "a", "्": "", "ं": "n", "ँ": "n", "ः": "h", "़": "",
+}
+_DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_DEV_POSTPOSITION_SUFFIX_RE = re.compile(
+    r"(?:वरील|वतील|मधून|मधील|पासून|जवळ|वर|ला|ने|चे|ची|चा|तील|मध्ये|यात|आत)$"
+)
+_PHONETIC_STOPWORDS = frozenset({
+    "vr", "var", "varil", "vril", "on", "at", "near", "in", "of", "the", "a", "an",
+    "is", "are", "was", "pe", "par", "se", "ko", "ka", "ki", "ke", "ahe", "aahe",
+    "hai", "and", "to", "for", "from", "with", "not", "no", "very",
+})
+
+
+def has_devanagari(text: str | None) -> bool:
+    return bool(text and _DEVANAGARI_RE.search(text))
+
+
+def transliterate_devanagari_to_latin(text: str) -> str:
+    """Deterministically transliterate Devanagari (Marathi/Hindi) text to approximate Latin phonetics."""
+    cleaned = sanitize_case_text(text).translate(_DEV_DIGITS)
+    # Detach common Marathi/Hindi case suffixes attached to Devanagari nouns (e.g. रोडवरील -> रोड)
+    normalized_tokens: list[str] = []
+    for raw_tok in cleaned.split():
+        if _DEVANAGARI_RE.search(raw_tok) and len(raw_tok) >= 4:
+            stripped = _DEV_POSTPOSITION_SUFFIX_RE.sub("", raw_tok)
+            if len(stripped) >= 2:
+                raw_tok = stripped
+        normalized_tokens.append(raw_tok)
+    s = " ".join(normalized_tokens)
+
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch in _DEV_CONS:
+            out.append(_DEV_CONS[ch])
+            nxt = s[i + 1] if i + 1 < n else ""
+            if nxt == "्":
+                i += 2
+                continue
+            if nxt in _DEV_MATRAS:
+                out.append(_DEV_MATRAS[nxt])
+                i += 2
+                continue
+            if nxt in _DEV_CONS or nxt in _DEV_VOWELS:
+                out.append("a")
+            i += 1
+        elif ch in _DEV_VOWELS:
+            out.append(_DEV_VOWELS[ch])
+            i += 1
+        elif ch in _DEV_MATRAS:
+            out.append(_DEV_MATRAS[ch])
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def phonetic_skeleton_tokens(text: str) -> list[str]:
+    """Return consonant-skeleton tokens for cross-script Devanagari ↔ Romanized Hinglish/Marathi matching."""
+    latin = transliterate_devanagari_to_latin(text).casefold()
+    tokens: list[str] = []
+    for tok in re.findall(r"[a-z0-9]+", latin):
+        if tok in _PHONETIC_STOPWORDS:
+            continue
+        t = tok.replace("ph", "f").replace("w", "v").replace("ck", "k").replace("q", "k")
+        # Normalize common Marathi/Hindi/English road & utility spellings
+        t = re.sub(r"[aeiouy]+", "", t)
+        t = re.sub(r"(.)\1+", r"\1", t)
+        if t:
+            tokens.append(t)
+    return tokens
+
+
+def phonetic_skeleton_text(text: str) -> str:
+    return " ".join(phonetic_skeleton_tokens(text))
+
+
+def cross_script_similarity(left: str, right: str) -> float:
+    """Compute cosine similarity between transliterated consonant skeletons of two texts."""
+    s_left = phonetic_skeleton_text(left)
+    s_right = phonetic_skeleton_text(right)
+    if not s_left or not s_right:
+        return 0.0
+
+    def _skel_embed(s: str) -> list[float]:
+        padded = f"  {s}  "
+        dimensions = 384
+        values = [0.0] * dimensions
+        for size, weight in ((2, 0.45), (3, 1.0), (4, 0.65)):
+            for idx in range(max(0, len(padded) - size + 1)):
+                gram = padded[idx : idx + size]
+                raw = hashlib.blake2b(gram.encode("utf-8"), digest_size=8).digest()
+                number = int.from_bytes(raw, "big")
+                bucket = number % dimensions
+                values[bucket] += weight if number & 1 else -weight
+        norm = math.sqrt(sum(val * val for val in values))
+        return [val / norm for val in values] if norm else values
+
+    a, b = _skel_embed(s_left), _skel_embed(s_right)
+    cos = max(0.0, min(1.0, sum(x * y for x, y in zip(a, b))))
+    tok_a, tok_b = set(s_left.split()), set(s_right.split())
+    jaccard = len(tok_a & tok_b) / len(tok_a | tok_b) if (tok_a | tok_b) else 0.0
+    # Blend skeleton cosine with token overlap so exact transliterated matches score cleanly >= 0.80.
+    return max(cos, 0.55 * cos + 0.45 * jaccard)
 
 
 def text_cosine_similarity(left: str, right: str) -> float:
@@ -301,6 +441,8 @@ def search_historical_cases(
         matches: list[dict[str, Any]] = []
         for identifier, document, metadata, distance in zip(ids, docs, metas, distances):
             meta = metadata or {}
+            safe_doc, doc_inj = sanitize_retrieved_case_text(document or "")
+            safe_res, res_inj = sanitize_retrieved_case_text(str(meta.get("resolution_text") or ""))
             matches.append(
                 {
                     "ticket_id": str(meta.get("grievance_id") or identifier),
@@ -312,8 +454,9 @@ def search_historical_cases(
                     "taluka": meta.get("broad_location_taluka") or None,
                     "submission_date": meta.get("submission_date") or None,
                     "resolution_date": meta.get("resolution_date") or None,
-                    "description": sanitize_case_text(document or "")[:1200],
-                    "resolution_note": sanitize_case_text(str(meta.get("resolution_text") or ""))[:1200],
+                    "description": safe_doc[:1200],
+                    "resolution_note": safe_res[:1200],
+                    "prompt_injection_neutralized": bool(doc_inj or res_inj),
                     "source": "mock_grievance_history_chroma",
                 }
             )
@@ -342,23 +485,28 @@ def _search_sql_historical_cases(db, description: str, *, limit: int = 8) -> lis
         if score >= 0.25:
             scored.append((score, row))
     scored.sort(key=lambda item: item[0], reverse=True)
-    return [
-        {
-            "ticket_id": row.grievance_id or f"HIST-{row.id:05d}",
-            "similarity": round(score, 4),
-            "category": row.category,
-            "category_id": row.category_id,
-            "department_id": row.department_id,
-            "locality": row.broad_location_locality,
-            "taluka": row.broad_location_taluka,
-            "submission_date": row.submission_date.isoformat() if row.submission_date else None,
-            "resolution_date": row.resolution_date.isoformat() if row.resolution_date else None,
-            "description": sanitize_case_text(row.complaint_text or "")[:1200],
-            "resolution_note": sanitize_case_text(row.resolution_text or "")[:1200],
-            "source": "mock_grievance_history_sql",
-        }
-        for score, row in scored[:limit]
-    ]
+    results: list[dict[str, Any]] = []
+    for score, row in scored[:limit]:
+        safe_doc, doc_inj = sanitize_retrieved_case_text(row.complaint_text or "")
+        safe_res, res_inj = sanitize_retrieved_case_text(row.resolution_text or "")
+        results.append(
+            {
+                "ticket_id": row.grievance_id or f"HIST-{row.id:05d}",
+                "similarity": round(score, 4),
+                "category": row.category,
+                "category_id": row.category_id,
+                "department_id": row.department_id,
+                "locality": row.broad_location_locality,
+                "taluka": row.broad_location_taluka,
+                "submission_date": row.submission_date.isoformat() if row.submission_date else None,
+                "resolution_date": row.resolution_date.isoformat() if row.resolution_date else None,
+                "description": safe_doc[:1200],
+                "resolution_note": safe_res[:1200],
+                "prompt_injection_neutralized": bool(doc_inj or res_inj),
+                "source": "mock_grievance_history_sql",
+            }
+        )
+    return results
 
 
 def find_precedents(db, description: str, *, exclude_grievance_id: int | None = None, limit: int = 3) -> list[dict[str, Any]]:
@@ -393,12 +541,15 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
                 continue
             ticket_code = f"GRV-{grievance.id:06d}"
             seen_tickets.add(ticket_code)
+            safe_doc, doc_inj = sanitize_retrieved_case_text(grievance.description)
+            safe_res, res_inj = sanitize_retrieved_case_text(triage.resolution_note or "") if triage else ("", False)
             candidates.append({
                 "ticket_id": ticket_code,
                 "similarity": round(float(similarity_by_id.get(grievance.id, item["similarity"])), 4),
                 "category": grievance.category,
-                "description": sanitize_case_text(grievance.description)[:1200],
-                "resolution_note": sanitize_case_text(triage.resolution_note or "")[:1200] if triage else "",
+                "description": safe_doc[:1200],
+                "resolution_note": safe_res[:1200],
+                "prompt_injection_neutralized": bool(doc_inj or res_inj),
                 "source": "grievance_case_memory",
             })
     else:
@@ -417,12 +568,15 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
             if score >= 0.25:
                 ticket_code = f"GRV-{grievance.id:06d}"
                 seen_tickets.add(ticket_code)
+                safe_doc, doc_inj = sanitize_retrieved_case_text(grievance.description)
+                safe_res, res_inj = sanitize_retrieved_case_text(triage.resolution_note or "") if triage else ("", False)
                 candidates.append({
                     "ticket_id": ticket_code,
                     "similarity": round(score, 4),
                     "category": grievance.category,
-                    "description": sanitize_case_text(grievance.description)[:1200],
-                    "resolution_note": sanitize_case_text(triage.resolution_note or "")[:1200] if triage else "",
+                    "description": safe_doc[:1200],
+                    "resolution_note": safe_res[:1200],
+                    "prompt_injection_neutralized": bool(doc_inj or res_inj),
                     "source": "grievance_sql_memory",
                 })
 

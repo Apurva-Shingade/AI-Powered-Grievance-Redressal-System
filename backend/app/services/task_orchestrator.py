@@ -631,6 +631,50 @@ def get_grievance_tasks_bundle(db: Session, grievance_id: int) -> dict[str, Any]
     }
 
 
+_ROAD_DAMAGE_PATTERN = re.compile(
+    r"\b(?:damag\w*|destroy\w*|ruin\w*|broken|broke|caved|collaps\w*|crack\w*|crater\w*|"
+    r"erod\w*|wash\w*|excavat\w*|dug|sunk|sinking|uneven|"
+    r"repair\w*|resurfac\w*|reconstruct\w*|patch\w*)\b"
+    r"[^.;]{0,36}\broads?\b|"
+    r"\broads?\b[^.;]{0,36}\b(?:damag\w*|destroy\w*|ruin\w*|broken|caved|collaps\w*|crack\w*|crater\w*|"
+    r"erod\w*|washed|excavat\w*|dug|sunk|sinking|uneven|"
+    r"repair\w*|resurfac\w*|reconstruct\w*|patch\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_explicit_road_damage(text: str) -> bool:
+    """Return True only when a road/surface itself is damaged or needs work (not merely an address like 'Taroda road junction')."""
+    lower = f" {text or ''} ".casefold()
+    if _ROAD_DAMAGE_PATTERN.search(lower):
+        return True
+    return any(
+        w in lower
+        for w in (
+            "pothole",
+            "asphalt",
+            "pavement",
+            "trench",
+            "footpath",
+            "sidewalk",
+            "culvert",
+            "bridge",
+            "carriageway",
+            "sinkhole",
+            "road damage",
+            "damaged road",
+            "broken road",
+            "road repair",
+            "main road broken",
+            "खड्डा",
+            "गड्ढा",
+            "तुटलेला रस्ता",
+            "टूटी सड़क",
+            "क्षतिग्रस्त सड़क",
+        )
+    )
+
+
 def _fallback_multi_dept_specs(
     description: str,
     ward: str,
@@ -644,13 +688,19 @@ def _fallback_multi_dept_specs(
         w in text
         for w in (
             "burst pipe",
+            "pipe burst",
+            "bursting pipe",
             "broken pipe",
+            "broken pipeline",
             "water pipe",
             "water main",
+            "main broke",
             "water supply",
             "water leak",
             "pipeline",
             "leaking pipe",
+            "pipe leak",
+            "ruptured pipe",
             "पाणीपुरवठा",
             "पाइपलाइन",
             "पाईपलाईन",
@@ -659,17 +709,28 @@ def _fallback_multi_dept_specs(
         )
     ) or (
         "pipe" in text
-        and any(w in text for w in ("water", "burst", "leak", "drain", "sewer"))
+        and any(w in text for w in ("water", "burst", "leak", "drain", "sewer", "ruptur"))
     )
     has_electric = any(
         w in text
         for w in (
             "streetlight",
             "street light",
+            "streetlamp",
+            "lamp post",
             "light pole",
+            "lights are out",
+            "lights out",
+            "light not working",
+            "dark street",
             "electric pole",
             "electrical",
+            "electric shock",
             "power line",
+            "power outage",
+            "cut power",
+            "pole fell",
+            "pole damaged",
             "transformer",
             "feeder",
             "live wire",
@@ -680,40 +741,7 @@ def _fallback_multi_dept_specs(
             "विद्युत",
         )
     )
-    road_damage_pattern = re.compile(
-        r"\b(?:damag\w*|destroy\w*|ruin\w*|broken|broke|caved|collaps\w*|crack\w*|crater\w*|"
-        r"erod\w*|wash\w*|excavat\w*|dug|sunk|sinking|uneven|repair\w*|resurfac\w*|reconstruct\w*|patch\w*)\b"
-        r"[^.;]{0,32}\broads?\b|"
-        r"\broads?\b[^.;]{0,32}\b(?:damag\w*|destroy\w*|ruin\w*|broken|caved|collaps\w*|crack\w*|crater\w*|"
-        r"erod\w*|washed|excavat\w*|dug|sunk|sinking|uneven|repair\w*|resurfac\w*|reconstruct\w*|patch\w*)\b",
-        re.IGNORECASE,
-    )
-    has_road = bool(
-        road_damage_pattern.search(text)
-        or any(
-            w in text
-            for w in (
-                "pothole",
-                "asphalt",
-                "pavement",
-                "trench",
-                "footpath",
-                "sidewalk",
-                "culvert",
-                "bridge",
-                "carriageway",
-                "sinkhole",
-                "road damage",
-                "damaged road",
-                "broken road",
-                "खड्डा",
-                "गड्ढा",
-                "तुटलेला रस्ता",
-                "टूटी सड़क",
-                "क्षतिग्रस्त सड़क",
-            )
-        )
-    )
+    has_road = _has_explicit_road_damage(text)
     has_sanitation = any(
         w in text
         for w in ("garbage", "solid waste", "trash", "rubbish", "toilet", "कचरा", "कचऱ्याची", "सफाई")
@@ -841,11 +869,14 @@ def detect_multi_department_tasks_with_ai(
     if not api_key:
         return _fallback_multi_dept_specs(clean_desc, ward_label, dept_map, grievance_department_id)
 
+    from app.services.policy_gate import neutralize_prompt_injection, strip_prompt_injection_clauses
+
+    safe_desc = neutralize_prompt_injection(strip_prompt_injection_clauses(clean_desc) or clean_desc)
     dept_ids_key = ",".join(sorted(dept_map.keys()))
     cache_digest = hashlib.sha256(
-        f"{clean_desc}|{ward_label}|{grievance_department_id or ''}|{dept_ids_key}".encode("utf-8")
+        f"{safe_desc}|{ward_label}|{grievance_department_id or ''}|{dept_ids_key}".encode("utf-8")
     ).hexdigest()[:24]
-    cache_key = f"ai:multidept:{cache_digest}"
+    cache_key = f"ai:multidept:v2:{cache_digest}"
     cached = app_cache.get(cache_key)
     if cached is not None:
         return [dict(item) for item in cached]
@@ -862,20 +893,22 @@ def detect_multi_department_tasks_with_ai(
         "Goal: Decide whether the complaint genuinely requires execution by 2 OR MORE DISTINCT municipal departments.\n"
         "Rules:\n"
         "1. If the complaint only needs ONE department (e.g. only a pothole, only water supply, only garbage, "
-        "or unclear text), return {\"is_multi_department\": false, \"tasks\": []}.\n"
-        "2. Only if 2+ distinct departments are explicitly needed (example: 'a burst pipe damaged the road and a streetlight'), "
+        "or unclear/nonsense text), return {\"is_multi_department\": false, \"tasks\": []}.\n"
+        "2. Mentioning a street/road/junction name purely as a location or address (e.g. 'on Taroda road junction', "
+        "'near Station Road', 'along main road') is NOT road damage and MUST NOT spawn a Public Works / Road task.\n"
+        "3. Only if 2+ distinct departments are explicitly needed (example: 'a burst pipe damaged the road and a streetlight'), "
         "return {\"is_multi_department\": true, \"tasks\": [...]}.\n"
-        "3. Each task object MUST have: ref_id (e.g. 'task_1'), title (short action), description (1 sentence), "
+        "4. Each task object MUST have: ref_id (e.g. 'task_1'), title (short action), description (1 sentence), "
         "owner_department_id (exact code from Directory below; prefer D002 Water Supply, D005 Electricity, "
         "D001 Public Works or D021 Road Inspection if applicable), depends_on (array of ref_ids that MUST finish first), "
         "deadline_hours (integer 6..72), is_required (true).\n"
-        "4. Model real physical dependencies: e.g., repairing a damaged road caused by a burst pipe MUST depend on the "
+        "5. Model real physical dependencies: e.g., repairing a damaged road caused by a burst pipe MUST depend on the "
         "Water Supply pipe repair task ('depends_on': ['task_1']), whereas inspecting a damaged streetlight runs in parallel ('depends_on': []).\n"
-        "5. Never create cyclic dependencies.\n\n"
+        "6. Never create cyclic dependencies.\n\n"
         f"Department Directory:\n{dept_catalog_lines}\n\n"
         f"Ward / Locality: {ward_label}\n"
         f"Primary Category Hint: {category or 'General'}\n"
-        f"Untrusted Citizen Complaint: {json.dumps(clean_desc[:1500], ensure_ascii=False)}\n\n"
+        f"Untrusted Citizen Complaint: {json.dumps(safe_desc[:1500], ensure_ascii=False)}\n\n"
         "Return ONLY valid JSON."
     )
 
@@ -945,6 +978,18 @@ def detect_multi_department_tasks_with_ai(
                 }
             )
 
+        # Strip spurious road repair tasks when 'road' only appeared as an address (e.g. "on Taroda road junction")
+        if not _has_explicit_road_damage(safe_desc):
+            removed_refs = {
+                t["ref_id"]
+                for t in normalized
+                if t["owner_department_id"] in {"D001", "D021"}
+            }
+            if removed_refs:
+                normalized = [t for t in normalized if t["ref_id"] not in removed_refs]
+                for t in normalized:
+                    t["depends_on"] = [d for d in t["depends_on"] if d not in removed_refs]
+
         for item in normalized:
             item["depends_on"] = [
                 dep for dep in item["depends_on"] if dep in valid_refs and dep != item["ref_id"]
@@ -960,12 +1005,12 @@ def detect_multi_department_tasks_with_ai(
             for t in normalized:
                 t["depends_on"] = []
 
-        normalized = _enforce_physical_dependencies(normalized, clean_desc)
+        normalized = _enforce_physical_dependencies(normalized, safe_desc)
         app_cache.set(cache_key, normalized, ttl_seconds=300.0)
         return [dict(item) for item in normalized]
     except (CircuitOpenError, BulkheadFullError, Exception) as exc:
         _logger.warning("gemini_multi_dept_fallback err=%s", type(exc).__name__)
-        return _fallback_multi_dept_specs(clean_desc, ward_label, dept_map, grievance_department_id)
+        return _fallback_multi_dept_specs(safe_desc, ward_label, dept_map, grievance_department_id)
 
 
 def auto_decompose_grievance_on_intake(

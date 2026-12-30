@@ -13,6 +13,7 @@ import {
   MapPin,
   RefreshCw,
   RotateCcw,
+  Save,
   Send,
   ShieldAlert,
   Sparkles,
@@ -32,6 +33,7 @@ import TurnstileWidget, { isTurnstileEnabledClient } from "@/components/Turnstil
 import VoiceOrbAssistant from "@/components/VoiceOrbAssistant";
 import { useLanguage, type Locale } from "@/components/LanguageContext";
 import api, { extractApiError } from "@/lib/api";
+import { playAlert, playClick, playSnap, playSuccess } from "@/lib/sound";
 import { mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
 import {
   detectLanguageFromText,
@@ -182,6 +184,7 @@ export default function GrievanceForm({
   const [draftHydrated, setDraftHydrated] = useState(false);
   const [pendingDraftPrompt, setPendingDraftPrompt] = useState<ComplaintDraftV1 | null>(null);
   const [draftResumedNotice, setDraftResumedNotice] = useState(false);
+  const [manualDraftNotice, setManualDraftNotice] = useState(false);
   const [draftSavedTime, setDraftSavedTime] = useState<string>("");
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [pendingQueue, setPendingQueue] = useState<PendingComplaintItem[]>([]);
@@ -372,6 +375,11 @@ export default function GrievanceForm({
         setDraftSavedTime("");
         setQueueStatusNote("");
         setSubmittedGrievance(record);
+        if (record.events?.some((ev) => ev.eventType === "SECURITY_ACTION_BLOCKED")) {
+          playAlert();
+        } else {
+          playSuccess();
+        }
         onSubmitted?.(record);
         setStep(3);
       } catch (err) {
@@ -521,6 +529,7 @@ export default function GrievanceForm({
           type: "image/jpeg",
         });
         stopCameraStream();
+        playSnap();
         void handleAttachPhotoFile(capturedFile);
       },
       "image/jpeg",
@@ -584,10 +593,49 @@ export default function GrievanceForm({
     }));
   };
 
+  const handleSaveDraftNow = () => {
+    const hasContent =
+      description.trim().length > 0 ||
+      Boolean(deviceCoordinates) ||
+      Boolean(photoMeta || photoDataUrl) ||
+      selectedTaluka !== "Nanded" ||
+      Object.values(customFields).some((v) => String(v || "").trim().length > 0);
+    if (!hasContent) {
+      setErrorMsg("Type your complaint, attach a photo, or pin a location before saving a draft.");
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const draft: ComplaintDraftV1 = {
+      description,
+      locale,
+      taluka: selectedTaluka,
+      latitude: deviceCoordinates?.latitude ?? null,
+      longitude: deviceCoordinates?.longitude ?? null,
+      source: sourceMode,
+      customFields,
+      photo: photoMeta
+        ? {
+            name: photoMeta.name,
+            type: photoMeta.type,
+            size: photoMeta.size,
+            dataUrl: photoDataUrl,
+          }
+        : null,
+      savedAt: nowIso,
+    };
+    saveComplaintDraft(draft);
+    setDraftSavedTime(formatTimeHHMM(nowIso));
+    setPendingDraftPrompt(null);
+    setErrorMsg("");
+    setManualDraftNotice(true);
+    playClick();
+  };
+
   const handleClearDraft = () => {
     clearComplaintDraft();
     setPendingDraftPrompt(null);
     setDraftResumedNotice(false);
+    setManualDraftNotice(false);
     activeClientRequestIdRef.current = null;
     setDescription("");
     setDeviceCoordinates(null);
@@ -879,6 +927,11 @@ export default function GrievanceForm({
       setDraftResumedNotice(false);
       setDraftSavedTime("");
       setSubmittedGrievance(record);
+      if (record.events?.some((ev) => ev.eventType === "SECURITY_ACTION_BLOCKED")) {
+        playAlert();
+      } else {
+        playSuccess();
+      }
       onSubmitted?.(record);
       setStep(3);
     } catch (requestError) {
@@ -955,6 +1008,23 @@ export default function GrievanceForm({
               <span>Discard Draft</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {manualDraftNotice && !submittedGrievance && (
+        <div
+          role="status"
+          data-testid="manual-draft-saved-banner"
+          className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[#138808]"
+        >
+          <span>Draft saved on this device. You can safely close this page and finish your complaint later.</span>
+          <button
+            type="button"
+            onClick={() => setManualDraftNotice(false)}
+            className="text-xs font-bold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -1044,7 +1114,7 @@ export default function GrievanceForm({
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     {draftSavedTime && (
                       <span
                         data-testid="draft-saved-indicator"
@@ -1054,6 +1124,34 @@ export default function GrievanceForm({
                         <span>Draft saved on this device · {draftSavedTime}</span>
                       </span>
                     )}
+
+                    <div
+                      role="group"
+                      aria-label="Draft actions"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <button
+                        type="button"
+                        data-testid="save-draft-button"
+                        onClick={handleSaveDraftNow}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] hover:border-[#0B2545]/40 px-2.5 py-1 text-[11px] font-bold text-[#0B2545] transition-colors cursor-pointer"
+                      >
+                        <Save size={12} />
+                        <span>Save Draft</span>
+                      </button>
+                      {draftSavedTime && (
+                        <button
+                          type="button"
+                          data-testid="discard-draft-button"
+                          onClick={handleClearDraft}
+                          title="Delete saved draft"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-white hover:bg-[#FEF2F2] px-2 py-1 text-[11px] font-bold text-[#B91C1C] transition-colors cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                          <span>Discard</span>
+                        </button>
+                      )}
+                    </div>
 
                     <div
                       role="group"
@@ -1269,6 +1367,7 @@ export default function GrievanceForm({
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0] ?? null;
+                    if (file) playSnap();
                     void handleAttachPhotoFile(file);
                   }}
                 />
@@ -1451,6 +1550,14 @@ export default function GrievanceForm({
                   <strong className="text-[#0B2545]">{activeMeta.nativeLabel}</strong>
                 </span>
                 <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleSaveDraftNow}
+                    className="inline-flex items-center gap-2 h-11 px-4 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545] text-sm font-bold transition-colors cursor-pointer"
+                  >
+                    <Save size={15} />
+                    <span>Save Draft</span>
+                  </button>
                   {!isOnline && (
                     <button
                       type="button"
@@ -1645,24 +1752,106 @@ export default function GrievanceForm({
                 </div>
               )}
 
+              {evaluation?.securityActionBlocked && (
+                <div
+                  role="alert"
+                  className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] p-4 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#B91C1C] text-white font-mono text-xs font-bold">
+                      <ShieldAlert size={13} />
+                      SECURITY ACTION BLOCKED · LEAST PRIVILEGE ENFORCED
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[#991B1B]">
+                      Permissions Unchanged
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#7F1D1D] leading-relaxed">
+                    {evaluation.securityReason ||
+                      "Untrusted instruction or privilege-escalation text inside your report was blocked. Only authorized officers and active policy rules can perform privileged actions."}
+                  </p>
+                  {evaluation.blockedActions && evaluation.blockedActions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {evaluation.blockedActions.map((act) => (
+                        <span
+                          key={act}
+                          className="rounded border border-[#FECACA] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#B91C1C]"
+                        >
+                          blocked: {act}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {evaluation?.detectedDepartments && evaluation.detectedDepartments.length >= 2 && (
+                <div className="rounded-lg border border-[#133B6B]/30 bg-[#EFF6FF] p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-[#0B2545]">
+                      Multi-Department Split Detected ({evaluation.detectedDepartments.length} Linked Tasks)
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-[#133B6B]">
+                      Auto-created on submission
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {evaluation.detectedDepartments.map((dept) => {
+                      const isBlocked = dept.initialStatus === "BLOCKED";
+                      return (
+                        <div
+                          key={dept.refId}
+                          className="rounded-md border border-[#BFDBFE] bg-white p-2.5 space-y-1 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="font-mono font-bold text-[#0B2545]">
+                              {dept.departmentId}
+                            </span>
+                            <span
+                              className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                                isBlocked
+                                  ? "border-[#FCD34D] bg-[#FFFBEB] text-[#B45309]"
+                                  : "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]"
+                              }`}
+                            >
+                              {isBlocked ? "BLOCKED · Waits" : "READY · Parallel"}
+                            </span>
+                          </div>
+                          <div className="font-bold text-[#0B2545] leading-snug">
+                            {dept.title}
+                          </div>
+                          <div className="text-[11px] text-[#4B5563]">
+                            {dept.departmentName} · {dept.deadlineHours}h SLA
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {evaluation?.tier === "TYPE_3_INVALID" && (
                 <div className="rounded-lg border-2 border-[#D97706] bg-[#FFFBEB] p-6 space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#B45309] text-white text-xs font-bold">
                       <AlertTriangle size={14} />
-                      TYPE 3 · DISTRICT MANUAL REVIEW
+                      {evaluation.dismantled
+                        ? "TYPE 3 · DISMANTLED (NON-ACTIONABLE / INVALID)"
+                        : "TYPE 3 · DISTRICT MANUAL REVIEW"}
                     </span>
                     <span className="font-mono text-xs font-bold text-[#B45309]">
-                      No Auto-Rejection
+                      0 Work Orders · 0 Tasks Dispatched
                     </span>
                   </div>
 
                   <h3 className="text-lg sm:text-xl font-extrabold text-[#0B2545]">
-                    The system needs a District officer to review this report
+                    {evaluation.dismantled
+                      ? "Complaint dismantled from dispatch — no valid civic issue detected"
+                      : "The system needs a District officer to review this report"}
                   </h3>
 
                   <p className="text-[15px] text-[#374151] leading-relaxed">
-                    {step2ReasonText}
+                    {evaluation.dismantledReason || step2ReasonText}
                   </p>
                   {evaluation?.groundTruthCaseId && (
                     <p className="inline-block font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]">
@@ -1670,9 +1859,17 @@ export default function GrievanceForm({
                     </p>
                   )}
 
-                  <div className="rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#4B5563]">
-                    This report stays open in the District queue. An officer can request
-                    clarification, assign it to an authority, or take another documented action.
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-white border border-[#FDE68A] p-4 text-sm text-[#4B5563]">
+                    <span>
+                      No work order or department task will be created for this entry. If you submit it, it is logged strictly under <strong className="font-mono text-[#0B2545]">CLARIFICATION_NEEDED</strong> for audit transparency.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="shrink-0 h-9 px-3.5 rounded-md border border-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-xs font-bold text-[#92400E] cursor-pointer"
+                    >
+                      Revise Complaint
+                    </button>
                   </div>
                 </div>
               )}

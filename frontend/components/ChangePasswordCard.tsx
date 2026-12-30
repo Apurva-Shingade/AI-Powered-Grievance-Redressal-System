@@ -9,6 +9,7 @@ import {
   requestEmailOtpApi,
   verifyEmailOtpApi,
 } from "@/lib/api";
+import { playSuccess } from "@/lib/sound";
 
 interface ChangePasswordCardProps {
   userEmail: string;
@@ -77,6 +78,7 @@ export default function ChangePasswordCard({ userEmail }: ChangePasswordCardProp
         otpVerificationToken: verified.verification_token,
       });
       setSuccess(res.message || "Your password has been updated cleanly.");
+      playSuccess();
       setCurrentPassword("");
       setNewPassword("");
       setOtpCode("");
