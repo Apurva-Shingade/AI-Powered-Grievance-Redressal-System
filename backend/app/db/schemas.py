@@ -158,15 +158,39 @@ class IntakeDraftRequest(BaseModel):
 class IntakeDraftResponse(BaseModel):
     language: Literal["en", "hi", "mr"]
     original_description: str
+    cleaned_original: str = ""
     normalized_description: str
+    category: str = "General"
+    description: str = ""
+    location: Optional[str] = None
+    urgency: Literal["Critical", "High", "Medium", "Low"] = "Medium"
     missing_details: list[Literal["issue", "location"]]
     ready_to_submit: bool
     assistant_message: str
+    injection_detected: bool = False
     triage: Optional[dict[str, Any]] = None
     precedent_count: int = 0
     ground_truth_case_id: Optional[str] = None
     policy_version: str = "policy-gate-v1"
     turn_count: int = 0
+
+
+class VoiceCleanupRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1, max_length=5000)
+    language: Literal["en", "hi", "mr"] = "en"
+    use_ai: bool = True
+
+
+class VoiceCleanupResponse(BaseModel):
+    language: Literal["en", "hi", "mr"]
+    raw_text: str
+    cleaned_text: str
+    removed_count: int = 0
+    corrected_words: list[str] = Field(default_factory=list)
+    method: Literal["gemini_refiner", "deterministic_cleanup"] = "deterministic_cleanup"
+    changed: bool = False
+    injection_detected: bool = False
+    security_signals: list[str] = Field(default_factory=list)
 
 
 class MatchMetadataResponse(BaseModel):
@@ -966,6 +990,75 @@ class EscalationSweepResponse(BaseModel):
     checked_count: int = 0
     advanced_count: int = 0
     overdue_flagged_count: int = 0
+
+
+class BatchStateBreakdown(BaseModel):
+    total: int = 0
+    local_rule_overrides_hit: int = 0
+    master_fallback_hits: int = 0
+    human_review_required_count: int = 0
+    identity_protected_count: int = 0
+    overdue_count: int = 0
+    valid_answers_count: int = 0
+    missing_or_invalid_count: int = 0
+    invalid_type_or_range_count: int = 0
+    evidence_mode_counts: dict[str, int] = Field(default_factory=dict)
+    escalation_hours_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class BatchVersionComparisonItem(BaseModel):
+    version_tag: str
+    demo_date: str
+    total_evaluated: int = 0
+    departments_count: int = 0
+    categories_count: int = 0
+    local_rules_table_count: int = 0
+    fields_count: int = 0
+    overdue_open_count: int = 0
+    overdue_new_count: int = 0
+    elapsed_ms: float = 0.0
+    by_state: dict[str, BatchStateBreakdown] = Field(default_factory=dict)
+
+
+class PolicyBatchCompareResponse(BaseModel):
+    demo_date: str
+    versions: list[BatchVersionComparisonItem] = Field(default_factory=list)
+    invalid_v3_rejected_count: int = 0
+    llm_calls_made: int = 0
+    db_writes_made: int = 0
+
+
+class SurgeForecastPoint(BaseModel):
+    date: str
+    predicted_grievances: float
+    lower_bound: float
+    upper_bound: float
+
+
+class TalukaSlaRiskItem(BaseModel):
+    taluka: str
+    open_cases: int
+    overdue_cases: int
+    risk_level: str
+
+
+class DepartmentSlaRiskItem(BaseModel):
+    department_id: str
+    department_name: str
+    open_cases: int
+    overdue_cases: int
+    risk_level: str
+
+
+class PolicySurgeForecastResponse(BaseModel):
+    engine: str
+    engine_note: str
+    anchor_date: str
+    days_ahead: int
+    historical_days_observed: int
+    daily_forecast: list[SurgeForecastPoint] = Field(default_factory=list)
+    taluka_sla_risks: list[TalukaSlaRiskItem] = Field(default_factory=list)
+    department_sla_risks: list[DepartmentSlaRiskItem] = Field(default_factory=list)
 
 
 TaskStatusLiteral = Literal["READY", "BLOCKED", "IN_PROGRESS", "COMPLETED", "ESCALATED"]

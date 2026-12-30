@@ -7,7 +7,7 @@ from app.core.resilience import rate_limit
 from app.db import schemas
 from app.db.connection import get_db
 from app.services.authority_service import get_cached_public_authorities
-from app.services.intake_service import draft_intake
+from app.services.intake_service import draft_intake, refine_voice_transcript
 from app.services.case_memory_service import find_precedents
 from app.services.observability_service import observe_policy
 from app.services.policy_gate import run_policy_gate
@@ -52,3 +52,17 @@ def create_intake_draft(payload: schemas.IntakeDraftRequest, db: Session = Depen
         draft["triage"] = triage
         draft["precedent_count"] = len(find_precedents(db, draft["normalized_description"], limit=3))
     return draft
+
+
+@router.post(
+    "/clean-voice",
+    response_model=schemas.VoiceCleanupResponse,
+    dependencies=[Depends(rate_limit("intake-clean-voice", max_requests=40, window_seconds=60))],
+)
+def clean_voice_transcript_endpoint(payload: schemas.VoiceCleanupRequest):
+    """Filter filler words, stutters, repeated chunks, and ASR typos from voice-dictated complaints."""
+    return refine_voice_transcript(
+        payload.raw_text,
+        language=payload.language,
+        use_ai=payload.use_ai,
+    )

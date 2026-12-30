@@ -138,7 +138,7 @@ export const LOCALE_META: Record<
     sampleButtonLabel: "English Sample",
     sampleText:
       "Drinking water pipeline near Vazirabad Main Chowk is leaking sewage contamination since morning.",
-    speakButtonLabel: "Speak in English",
+    speakButtonLabel: "Speak",
     listeningLabel: "Listening in English (en-IN)…",
     placeholder:
       "Describe the civic problem, landmark, or urgency in English, हिंदी, or मराठी — or tap Speak to dictate live…",

@@ -18,6 +18,11 @@ import {
   pickSpeechVoice,
   toBcp47Locale,
 } from "@/lib/language-detect";
+import {
+  appendWithOverlapDedupe,
+  cleanVoiceTranscript,
+  mergeSpeechSegments,
+} from "@/lib/voice-cleanup";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -86,10 +91,35 @@ export default function CitizenReplyDialog({
   const [listening, setListening] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [localError, setLocalError] = useState("");
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string>("");
+  const [audioSeconds, setAudioSeconds] = useState<number>(0);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioTimerRef = useRef<number | null>(null);
   const baseTextRef = useRef("");
   const autoStartedRef = useRef(false);
+
+  const stopAudioRecorder = () => {
+    if (audioTimerRef.current !== null) {
+      window.clearInterval(audioTimerRef.current);
+      audioTimerRef.current = null;
+    }
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      // Ignore already-stopped recorder
+    }
+    mediaRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+  };
 
   const stopListening = () => {
     try {
@@ -98,6 +128,7 @@ export default function CitizenReplyDialog({
       // Ignore stop errors when already inactive
     }
     recognitionRef.current = null;
+    stopAudioRecorder();
     setListening(false);
     setInterimText("");
   };
@@ -129,28 +160,26 @@ export default function CitizenReplyDialog({
       baseTextRef.current = replyText.trim();
 
       recognition.onresult = (event) => {
-        let finalChunk = "";
-        let interimChunk = "";
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const segments: Array<{ text: string; isFinal: boolean }> = [];
+        for (let i = 0; i < event.results.length; i += 1) {
           const result = event.results[i];
-          const text = result?.[0]?.transcript || "";
-          if (result.isFinal) {
-            finalChunk += `${text} `;
-          } else {
-            interimChunk += text;
-          }
+          const text = result?.[0]?.transcript?.trim() || "";
+          if (!text) continue;
+          segments.push({ text, isFinal: Boolean(result.isFinal) });
         }
-        if (finalChunk.trim()) {
-          const combined = [baseTextRef.current, finalChunk.trim()]
-            .filter(Boolean)
-            .join(" ");
-          baseTextRef.current = combined;
-          setReplyText(combined);
+        const merged = mergeSpeechSegments(segments);
+        const combinedRaw = appendWithOverlapDedupe(baseTextRef.current, merged.finalText);
+        const cleaned = cleanVoiceTranscript(combinedRaw, targetLang, {
+          finalizePunctuation: false,
+        });
+        const display = cleaned.cleanedText || combinedRaw;
+        if (merged.finalText.trim()) {
+          setReplyText(display);
           setInputMode("VOICE");
-          const detected = detectLanguageFromText(combined, targetLang);
+          const detected = detectLanguageFromText(display, targetLang);
           if (detected !== targetLang) setLocale(detected);
         }
-        setInterimText(interimChunk.trim());
+        setInterimText(merged.interimText.trim());
       };
 
       recognition.onerror = (event) => {
@@ -173,6 +202,47 @@ export default function CitizenReplyDialog({
       recognitionRef.current = recognition;
       recognition.start();
       setListening(true);
+
+      // Record playable audio preview alongside dictation when MediaRecorder is available.
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.mediaDevices?.getUserMedia &&
+        typeof MediaRecorder !== "undefined"
+      ) {
+        audioChunksRef.current = [];
+        setAudioSeconds(0);
+        void navigator.mediaDevices
+          .getUserMedia({ audio: true })
+          .then((stream) => {
+            mediaStreamRef.current = stream;
+            const recorder = new MediaRecorder(stream);
+            mediaRecorderRef.current = recorder;
+            recorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) {
+                audioChunksRef.current.push(ev.data);
+              }
+            };
+            recorder.onstop = () => {
+              if (audioChunksRef.current.length > 0) {
+                const blob = new Blob(audioChunksRef.current, {
+                  type: recorder.mimeType || "audio/webm",
+                });
+                setAudioPreviewUrl((prev) => {
+                  if (prev) URL.revokeObjectURL(prev);
+                  return URL.createObjectURL(blob);
+                });
+              }
+              stream.getTracks().forEach((t) => t.stop());
+            };
+            recorder.start();
+            audioTimerRef.current = window.setInterval(() => {
+              setAudioSeconds((s) => s + 1);
+            }, 1000);
+          })
+          .catch(() => {
+            // Dictation continues smoothly even if recorder stream isn't granted separately.
+          });
+      }
     } catch {
       setVoiceError("Could not start microphone right now. Please type your reply below.");
       setListening(false);
@@ -235,14 +305,23 @@ export default function CitizenReplyDialog({
       return;
     }
     setLocalError("");
-    const effectiveLang = detectLanguageFromText(combined, locale);
+    const cleaned = cleanVoiceTranscript(combined, detectLanguageFromText(combined, locale), {
+      finalizePunctuation: true,
+    });
+    const finalMessage = cleaned.cleanedText || combined;
+    const effectiveLang = detectLanguageFromText(finalMessage, locale);
     await onSubmit({
-      message: combined,
+      message: finalMessage,
       inputMode,
       language: effectiveLang,
     });
     setReplyText("");
     setInterimText("");
+    if (audioPreviewUrl) {
+      URL.revokeObjectURL(audioPreviewUrl);
+      setAudioPreviewUrl("");
+    }
+    setAudioSeconds(0);
   };
 
   return (
@@ -347,14 +426,22 @@ export default function CitizenReplyDialog({
               <div className="min-w-0">
                 <div className="text-xs sm:text-sm font-bold text-[#0B2545]">
                   {listening
-                    ? activeMeta.listeningLabel
-                    : `Dictate Reply (${activeMeta.nativeLabel} · ${activeMeta.bcp47})`}
+                    ? `${activeMeta.listeningLabel}${audioSeconds > 0 ? ` (${audioSeconds}s)` : ""}`
+                    : `Record Audio / Dictate (${activeMeta.nativeLabel} · ${activeMeta.bcp47})`}
                 </div>
                 <p className="text-[11px] text-[#4B5563]">
                   {listening
                     ? "Speak clearly into your microphone. Click Stop when done."
-                    : "Tap the mic to speak your reply directly into the box below."}
+                    : "Tap the mic to speak your reopen reason & preview audio below."}
                 </p>
+                {audioPreviewUrl && !listening && (
+                  <audio
+                    controls
+                    src={audioPreviewUrl}
+                    className="mt-2 h-8 w-full max-w-[260px]"
+                    aria-label="Recorded voice reason playback"
+                  />
+                )}
               </div>
             </div>
 

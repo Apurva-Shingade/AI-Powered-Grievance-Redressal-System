@@ -8,7 +8,10 @@ import {
   type AuthorityNode,
   type AuthorityTierLevel,
   type BatchCsvUploadResponse,
+  type BatchStateBreakdown,
   type C001ComparisonResponse,
+  type PolicyBatchCompareResponse,
+  type PolicySurgeForecastResponse,
   type CheckSilentFollowupsResult,
   type ChecklistItem,
   type CitizenReplyStatus,
@@ -2060,6 +2063,141 @@ export async function fetchC001LabComparison(taluka = "Nanded"): Promise<C001Com
   };
 }
 
+export async function fetchPolicyBatchCompare(
+  demoDate = "2026-12-29"
+): Promise<PolicyBatchCompareResponse> {
+  const data = await fetchPublicObservabilityJson<{
+    demo_date: string;
+    invalid_v3_rejected_count: number;
+    llm_calls_made: number;
+    db_writes_made: number;
+    versions: {
+      version_tag: string;
+      demo_date: string;
+      total_evaluated: number;
+      departments_count: number;
+      categories_count: number;
+      local_rules_table_count: number;
+      fields_count: number;
+      overdue_open_count: number;
+      overdue_new_count: number;
+      elapsed_ms: number;
+      by_state: Record<
+        string,
+        {
+          total: number;
+          local_rule_overrides_hit: number;
+          master_fallback_hits: number;
+          human_review_required_count: number;
+          identity_protected_count: number;
+          overdue_count: number;
+          valid_answers_count: number;
+          missing_or_invalid_count: number;
+          invalid_type_or_range_count: number;
+          evidence_mode_counts: Record<string, number>;
+          escalation_hours_counts: Record<string, number>;
+        }
+      >;
+    }[];
+  }>("/api/policy/lab/batch-compare", { demo_date: demoDate });
+
+  const mapState = (
+    raw: (typeof data.versions)[number]["by_state"][string]
+  ): BatchStateBreakdown => ({
+    total: Number(raw?.total ?? 0),
+    localRuleOverridesHit: Number(raw?.local_rule_overrides_hit ?? 0),
+    masterFallbackHits: Number(raw?.master_fallback_hits ?? 0),
+    humanReviewRequiredCount: Number(raw?.human_review_required_count ?? 0),
+    identityProtectedCount: Number(raw?.identity_protected_count ?? 0),
+    overdueCount: Number(raw?.overdue_count ?? 0),
+    validAnswersCount: Number(raw?.valid_answers_count ?? 0),
+    missingOrInvalidCount: Number(raw?.missing_or_invalid_count ?? 0),
+    invalidTypeOrRangeCount: Number(raw?.invalid_type_or_range_count ?? 0),
+    evidenceModeCounts: raw?.evidence_mode_counts ?? {},
+    escalationHoursCounts: raw?.escalation_hours_counts ?? {},
+  });
+
+  return {
+    demoDate: data.demo_date,
+    invalidV3RejectedCount: Number(data.invalid_v3_rejected_count ?? 0),
+    llmCallsMade: Number(data.llm_calls_made ?? 0),
+    dbWritesMade: Number(data.db_writes_made ?? 0),
+    versions: (data.versions || []).map((v) => ({
+      versionTag: v.version_tag,
+      demoDate: v.demo_date,
+      totalEvaluated: Number(v.total_evaluated ?? 0),
+      departmentsCount: Number(v.departments_count ?? 0),
+      categoriesCount: Number(v.categories_count ?? 0),
+      localRulesTableCount: Number(v.local_rules_table_count ?? 0),
+      fieldsCount: Number(v.fields_count ?? 0),
+      overdueOpenCount: Number(v.overdue_open_count ?? 0),
+      overdueNewCount: Number(v.overdue_new_count ?? 0),
+      elapsedMs: Number(v.elapsed_ms ?? 0),
+      byState: Object.fromEntries(
+        Object.entries(v.by_state || {}).map(([k, val]) => [k, mapState(val)])
+      ),
+    })),
+  };
+}
+
+export async function fetchPolicySurgeForecast(
+  daysAhead = 7
+): Promise<PolicySurgeForecastResponse> {
+  const data = await fetchPublicObservabilityJson<{
+    engine: string;
+    engine_note: string;
+    anchor_date: string;
+    days_ahead: number;
+    historical_days_observed: number;
+    daily_forecast: {
+      date: string;
+      predicted_grievances: number;
+      lower_bound: number;
+      upper_bound: number;
+    }[];
+    taluka_sla_risks: {
+      taluka: string;
+      open_cases: number;
+      overdue_cases: number;
+      risk_level: string;
+    }[];
+    department_sla_risks: {
+      department_id: string;
+      department_name: string;
+      open_cases: number;
+      overdue_cases: number;
+      risk_level: string;
+    }[];
+  }>("/api/policy/lab/surge-forecast", { days_ahead: daysAhead });
+
+  return {
+    engine: data.engine,
+    engineNote: data.engine_note,
+    anchorDate: data.anchor_date,
+    daysAhead: Number(data.days_ahead ?? daysAhead),
+    historicalDaysObserved: Number(data.historical_days_observed ?? 0),
+    dailyForecast: (data.daily_forecast || []).map((pt) => ({
+      date: pt.date,
+      predictedGrievances: Number(pt.predicted_grievances ?? 0),
+      lowerBound: Number(pt.lower_bound ?? 0),
+      upperBound: Number(pt.upper_bound ?? 0),
+    })),
+    talukaSlaRisks: (data.taluka_sla_risks || []).map((t) => ({
+      taluka: t.taluka,
+      openCases: Number(t.open_cases ?? 0),
+      overdueCases: Number(t.overdue_cases ?? 0),
+      riskLevel: t.risk_level,
+    })),
+    departmentSlaRisks: (data.department_sla_risks || []).map((d) => ({
+      departmentId: d.department_id,
+      departmentName: d.department_name,
+      openCases: Number(d.open_cases ?? 0),
+      overdueCases: Number(d.overdue_cases ?? 0),
+      riskLevel: d.risk_level,
+    })),
+  };
+}
+
 interface ApiGrievanceTask {
   task_id: string;
   grievance_db_id: number;
@@ -3008,5 +3146,105 @@ export async function checkSilentFollowupsApi(
       message: item.message,
     })),
     langfuseTraceUrl: data.langfuse_trace_url ?? null,
+  };
+}
+
+export interface VoiceCleanupApiResult {
+  language: "en" | "hi" | "mr";
+  rawText: string;
+  cleanedText: string;
+  removedCount: number;
+  correctedWords: string[];
+  method: "gemini_refiner" | "deterministic_cleanup";
+  changed: boolean;
+  injectionDetected: boolean;
+  securitySignals: string[];
+}
+
+export async function cleanVoiceTranscriptApi(
+  rawText: string,
+  language: "en" | "hi" | "mr" = "en",
+  useAi = true
+): Promise<VoiceCleanupApiResult> {
+  const { data } = await api.post<{
+    language: "en" | "hi" | "mr";
+    raw_text: string;
+    cleaned_text: string;
+    removed_count: number;
+    corrected_words: string[];
+    method: "gemini_refiner" | "deterministic_cleanup";
+    changed: boolean;
+    injection_detected: boolean;
+    security_signals: string[];
+  }>("/intake/clean-voice", {
+    raw_text: rawText,
+    language,
+    use_ai: useAi,
+  });
+  return {
+    language: data.language,
+    rawText: data.raw_text,
+    cleanedText: data.cleaned_text,
+    removedCount: Number(data.removed_count ?? 0),
+    correctedWords: Array.isArray(data.corrected_words) ? data.corrected_words : [],
+    method: data.method,
+    changed: Boolean(data.changed),
+    injectionDetected: Boolean(data.injection_detected),
+    securitySignals: Array.isArray(data.security_signals) ? data.security_signals : [],
+  };
+}
+
+export interface IntakeDraftApiResult {
+  language: "en" | "hi" | "mr";
+  originalDescription: string;
+  cleanedOriginal: string;
+  normalizedDescription: string;
+  category: string;
+  description: string;
+  location: string | null;
+  urgency: "Critical" | "High" | "Medium" | "Low";
+  missingDetails: Array<"issue" | "location">;
+  readyToSubmit: boolean;
+  assistantMessage: string;
+  injectionDetected: boolean;
+}
+
+export async function createIntakeDraftApi(
+  message: string,
+  language: "en" | "hi" | "mr" = "en",
+  sessionId?: string
+): Promise<IntakeDraftApiResult> {
+  const { data } = await api.post<{
+    language: "en" | "hi" | "mr";
+    original_description: string;
+    cleaned_original?: string;
+    normalized_description: string;
+    category?: string;
+    description?: string;
+    location?: string | null;
+    urgency?: "Critical" | "High" | "Medium" | "Low";
+    missing_details?: Array<"issue" | "location">;
+    ready_to_submit?: boolean;
+    assistant_message?: string;
+    injection_detected?: boolean;
+  }>("/intake/draft", {
+    message,
+    language,
+    session_id: sessionId,
+    conversation: [],
+  });
+  return {
+    language: data.language,
+    originalDescription: data.original_description,
+    cleanedOriginal: data.cleaned_original || data.original_description,
+    normalizedDescription: data.normalized_description,
+    category: data.category || "General",
+    description: data.description || data.normalized_description,
+    location: data.location || null,
+    urgency: data.urgency || "Medium",
+    missingDetails: Array.isArray(data.missing_details) ? data.missing_details : [],
+    readyToSubmit: Boolean(data.ready_to_submit),
+    assistantMessage: data.assistant_message || "",
+    injectionDetected: Boolean(data.injection_detected),
   };
 }

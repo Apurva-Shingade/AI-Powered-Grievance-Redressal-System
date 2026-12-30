@@ -722,6 +722,39 @@ class LivePolicyLabTests(unittest.TestCase):
         self.assertIn("evidence_mode", diff_map["V2->V3"])
         self.assertIn("escalation_hours", diff_map["V3->V4"])
 
+    def test_10_batch_compare_and_surge_forecast_endpoints(self) -> None:
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            batch_res = client.get("/api/policy/lab/batch-compare", params={"demo_date": "2026-12-29"})
+            self.assertEqual(batch_res.status_code, 200, batch_res.text)
+            b_body = batch_res.json()
+            self.assertEqual(b_body["demo_date"], "2026-12-29")
+            self.assertEqual(b_body["llm_calls_made"], 0)
+            self.assertEqual(b_body["db_writes_made"], 0)
+            self.assertEqual(b_body["invalid_v3_rejected_count"], 4)
+            self.assertEqual([v["version_tag"] for v in b_body["versions"]], ["V2", "V3", "V4"])
+            for v in b_body["versions"]:
+                self.assertEqual(v["total_evaluated"], 8000)
+                self.assertIn("NEW", v["by_state"])
+                self.assertIn("OPEN", v["by_state"])
+
+            bad_date = client.get("/api/policy/lab/batch-compare", params={"demo_date": "not-a-date"})
+            self.assertEqual(bad_date.status_code, 400)
+
+            surge_res = client.get("/api/policy/lab/surge-forecast", params={"days_ahead": 7})
+            self.assertEqual(surge_res.status_code, 200, surge_res.text)
+            s_body = surge_res.json()
+            self.assertIn(s_body["engine"], {"prophet", "seasonal_fallback"})
+            self.assertEqual(len(s_body["daily_forecast"]), 7)
+            self.assertIn("taluka_sla_risks", s_body)
+            self.assertIn("department_sla_risks", s_body)
+            # Ensure zero citizen PII leaked
+            raw_json = str(s_body)
+            self.assertNotIn("meena.lab@example.test", raw_json)
+            self.assertNotIn("Meena Shinde", raw_json)
+
 
 if __name__ == "__main__":
     unittest.main()

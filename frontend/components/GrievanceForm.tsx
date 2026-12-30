@@ -16,7 +16,6 @@ import {
   Save,
   Send,
   ShieldAlert,
-  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -34,7 +33,12 @@ import VoiceOrbAssistant from "@/components/VoiceOrbAssistant";
 import { useLanguage, type Locale } from "@/components/LanguageContext";
 import api, { extractApiError } from "@/lib/api";
 import { playAlert, playClick, playSnap, playSuccess } from "@/lib/sound";
-import { mapEvaluationFromApi, submitGrievance } from "@/lib/grievance-api";
+import {
+  createIntakeDraftApi,
+  mapEvaluationFromApi,
+  submitGrievance,
+  type IntakeDraftApiResult,
+} from "@/lib/grievance-api";
 import {
   detectLanguageFromText,
   LOCALE_META,
@@ -179,6 +183,8 @@ export default function GrievanceForm({
 
   // Triage & Submission state
   const [evaluation, setEvaluation] = useState<TriageEvaluationResult | null>(null);
+  const [structuredDraft, setStructuredDraft] = useState<IntakeDraftApiResult | null>(null);
+  const [draftConfirmed, setDraftConfirmed] = useState(false);
   const [submittedGrievance, setSubmittedGrievance] = useState<SimulatedGrievance | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [evaluating, setEvaluating] = useState(false);
@@ -196,13 +202,6 @@ export default function GrievanceForm({
   const [pendingQueue, setPendingQueue] = useState<PendingComplaintItem[]>([]);
   const [retryingQueue, setRetryingQueue] = useState(false);
   const [queueStatusNote, setQueueStatusNote] = useState<string>("");
-  const [sampleFeedbackBanner, setSampleFeedbackBanner] = useState<string>("");
-  const [orbFeedback, setOrbFeedback] = useState<{
-    key: number;
-    locale: Locale;
-    text: string;
-    speak?: boolean;
-  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mobileCameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -651,28 +650,12 @@ export default function GrievanceForm({
 
   const handleDescriptionChange = (nextText: string) => {
     setDescription(nextText);
-    setSampleFeedbackBanner("");
+    setDraftConfirmed(false);
     setErrorMsg("");
     const autoLang = detectLanguageFromText(nextText, locale);
     if (autoLang !== locale) {
       setLocale(autoLang);
     }
-  };
-
-  const handleSelectSample = (sampleLang: Locale) => {
-    setLocale(sampleLang);
-    const meta = LOCALE_META[sampleLang];
-    setDescription(meta.sampleText);
-    setSourceMode("Voice Dictation");
-    setErrorMsg("");
-    setEvaluation(null);
-    setSampleFeedbackBanner(meta.sampleAppliedFeedback);
-    setOrbFeedback((prev) => ({
-      key: (prev?.key ?? 0) + 1,
-      locale: sampleLang,
-      text: meta.sampleAppliedFeedback,
-      speak: true,
-    }));
   };
 
   const handleSaveDraftNow = () => {
@@ -731,7 +714,6 @@ export default function GrievanceForm({
     setSubmittedGrievance(null);
     setSourceMode("Web Portal");
     setErrorMsg("");
-    setSampleFeedbackBanner("");
     setDraftSavedTime("");
     setStep(1);
   };
@@ -913,14 +895,22 @@ export default function GrievanceForm({
     }
 
     setErrorMsg("");
+    setDraftConfirmed(false);
     setEvaluating(true);
     try {
-      const { data } = await api.post("/ai/classify", {
-        text: trimmed,
-        language: effectiveLocale,
-        taluka: selectedTaluka || "Nanded",
-      });
-      const mapped = mapEvaluationFromApi(data);
+      const [classifyRes, draftRes] = await Promise.allSettled([
+        api.post("/ai/classify", {
+          text: trimmed,
+          language: effectiveLocale,
+          taluka: selectedTaluka || "Nanded",
+        }),
+        createIntakeDraftApi(trimmed, effectiveLocale),
+      ]);
+      if (classifyRes.status === "rejected") {
+        throw classifyRes.reason;
+      }
+      const mapped = mapEvaluationFromApi(classifyRes.value.data);
+      const draftData = draftRes.status === "fulfilled" ? draftRes.value : null;
       lastClassifiedRef.current = {
         text: trimmed,
         taluka: selectedTaluka,
@@ -928,6 +918,10 @@ export default function GrievanceForm({
         result: mapped,
       };
       setEvaluation(mapped);
+      setStructuredDraft(draftData);
+      if (draftData?.location && !landmarkInput.trim()) {
+        setLandmarkInput(draftData.location);
+      }
       setStep(2);
     } catch (requestError) {
       if (isRetryableNetworkFailure(requestError)) {
@@ -1274,21 +1268,21 @@ export default function GrievanceForm({
                       aria-label="Complaint input language selector"
                       className="inline-flex items-center overflow-hidden rounded-md border border-[#D1CCC0] bg-white p-0.5"
                     >
-                      {(["en", "hi", "mr"] as const).map((langCode) => {
-                        const active = locale === langCode;
+                      {(["en", "hi", "mr"] as Locale[]).map((langCode) => {
+                        const isSelected = locale === langCode;
                         return (
                           <button
                             key={langCode}
                             type="button"
-                            aria-pressed={active}
+                            aria-pressed={isSelected}
                             onClick={() => {
                               setLocale(langCode);
-                              setSampleFeedbackBanner("");
+                              playClick();
                             }}
-                            className={`px-3 py-1 rounded text-xs font-bold transition-colors cursor-pointer ${
-                              active
+                            className={`px-3 py-1 rounded text-xs font-bold cursor-pointer transition-colors ${
+                              isSelected
                                 ? "bg-[#0B2545] text-white"
-                                : "text-[#4B5563] hover:bg-[#EFECE6] hover:text-[#0B2545]"
+                                : "text-[#0B2545] hover:bg-[#EFECE6]"
                             }`}
                           >
                             {LOCALE_META[langCode].nativeLabel}
@@ -1308,47 +1302,39 @@ export default function GrievanceForm({
                   }}
                   onLiveTranscript={(fullText, meta) => {
                     setDescription(fullText);
+                    setDraftConfirmed(false);
                     setSourceMode(meta.source);
-                    setSampleFeedbackBanner("");
                     setErrorMsg("");
                   }}
-                  externalFeedback={orbFeedback}
                 />
 
-                {/* 3 Multilingual Sample Chips Right Above the Single Textarea */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-mono uppercase text-[#4B5563] mr-1">
+                {/* Quick Multilingual Samples (English / हिंदी / मराठी) */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#4B5563]">
                     Quick Samples:
                   </span>
-                  {(["en", "hi", "mr"] as const).map((langCode) => {
-                    const meta = LOCALE_META[langCode];
-                    const active = locale === langCode;
-                    return (
-                      <button
-                        key={langCode}
-                        type="button"
-                        onClick={() => handleSelectSample(langCode)}
-                        className={`inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? "border-[#133B6B] bg-[#EBF2FA] text-[#0B2545]"
-                            : "border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545]"
-                        }`}
-                      >
-                        <Sparkles size={13} className="text-[#133B6B]" />
-                        <span>{meta.sampleButtonLabel}</span>
-                      </button>
-                    );
-                  })}
+                  {(["en", "hi", "mr"] as Locale[]).map((langCode) => (
+                    <button
+                      key={langCode}
+                      type="button"
+                      onClick={() => {
+                        setLocale(langCode);
+                        setDescription(LOCALE_META[langCode].sampleText);
+                        setSourceMode("Web Portal");
+                        setDraftConfirmed(false);
+                        setErrorMsg("");
+                        playSnap();
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                        locale === langCode
+                          ? "border-[#0B2545] bg-[#EBF2FA] text-[#0B2545]"
+                          : "border-[#D1CCC0] bg-white text-[#374151] hover:bg-[#EFECE6]"
+                      }`}
+                    >
+                      <span>{LOCALE_META[langCode].sampleButtonLabel}</span>
+                    </button>
+                  ))}
                 </div>
-
-                {sampleFeedbackBanner && (
-                  <div
-                    role="status"
-                    className="rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-3.5 py-2 text-xs font-semibold text-[#0B2545]"
-                  >
-                    {sampleFeedbackBanner}
-                  </div>
-                )}
 
                 {/* ONE Single Multilingual Complaint Textarea */}
                 <div className="space-y-1.5">
@@ -1812,6 +1798,110 @@ export default function GrievanceForm({
                       )}
                     </div>
                   )}
+
+                  {/* Structured Draft Confirmation Card (Category, Description, Location, Urgency, Missing Details) */}
+                  <div className="rounded-lg border border-[#D1CCC0] bg-white p-4 space-y-3 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DED5] pb-2">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-[#0B2545]">
+                          Structured Complaint Draft · Please Confirm Before Submitting
+                        </h3>
+                        <p className="text-[11px] text-[#4B5563]">
+                          Extracted from your {sourceMode === "Voice Dictation" ? "voice dictation" : "complaint"} in{" "}
+                          {LOCALE_META[structuredDraft?.language || evaluation.detectedLanguage || locale].nativeLabel}.
+                        </p>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded border font-mono text-[11px] font-bold ${
+                          (structuredDraft?.urgency || evaluation.priority) === "Critical"
+                            ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                            : (structuredDraft?.urgency || evaluation.priority) === "High"
+                            ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                            : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                        }`}
+                      >
+                        Urgency: {structuredDraft?.urgency || evaluation.priority || "Medium"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded border border-[#E2DED5] bg-[#F7F5F0] p-2.5 space-y-0.5">
+                        <span className="font-mono text-[10px] font-bold uppercase text-[#4B5563] block">
+                          Category
+                        </span>
+                        <span className="text-sm font-bold text-[#0B2545]">
+                          {structuredDraft?.category || evaluation.category}
+                        </span>
+                      </div>
+
+                      <div className="rounded border border-[#E2DED5] bg-[#F7F5F0] p-2.5 space-y-0.5">
+                        <span className="font-mono text-[10px] font-bold uppercase text-[#4B5563] block">
+                          Location
+                        </span>
+                        <span className="text-sm font-bold text-[#0B2545]">
+                          {structuredDraft?.location || landmarkInput.trim() || selectedTaluka || "Not specified"}
+                        </span>
+                        <span className="block font-mono text-[10px] text-[#4B5563]">
+                          Taluka: {selectedTaluka}
+                          {deviceCoordinates
+                            ? ` · GPS ${deviceCoordinates.latitude.toFixed(4)}, ${deviceCoordinates.longitude.toFixed(4)}`
+                            : ""}
+                        </span>
+                      </div>
+
+                      <div className="sm:col-span-2 rounded border border-[#E2DED5] bg-[#F7F5F0] p-2.5 space-y-1">
+                        <span className="font-mono text-[10px] font-bold uppercase text-[#4B5563] block">
+                          Structured Description
+                        </span>
+                        <p className="text-xs sm:text-sm text-[#0B2545] leading-relaxed">
+                          {structuredDraft?.description || evaluation.englishText || description}
+                        </p>
+                        {structuredDraft?.injectionDetected && (
+                          <p className="text-[11px] font-semibold text-[#B91C1C]">
+                            Unauthorized command text was stripped so only your civic issue is submitted.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-2 rounded border border-[#E2DED5] bg-[#F7F5F0] p-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-mono text-[10px] font-bold uppercase text-[#4B5563] block">
+                            Missing Details
+                          </span>
+                          {(() => {
+                            const policyMissing = (
+                              evaluation.matchedPolicyRule?.requiredFields ?? []
+                            )
+                              .filter((f) => f.required && !(customFields[f.name] || "").trim())
+                              .map((f) => f.label);
+                            const draftMissing = (structuredDraft?.missingDetails ?? []).filter(
+                              (m) => !(m === "location" && (landmarkInput.trim() || deviceCoordinates))
+                            );
+                            const allMissing = [...draftMissing, ...policyMissing];
+                            if (allMissing.length === 0) {
+                              return (
+                                <span className="text-xs font-semibold text-[#138808]">
+                                  All required details captured — ready to confirm.
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="text-xs font-semibold text-[#B45309]">
+                                Still needed: {allMissing.join(", ")}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setStep(1)}
+                          className="h-8 px-2.5 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[11px] font-semibold text-[#0B2545] cursor-pointer"
+                        >
+                          Edit Details
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -2194,6 +2284,21 @@ export default function GrievanceForm({
                 resetTrigger={turnstileReset}
               />
 
+              <label className="flex items-start gap-2.5 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3.5 py-2.5 text-xs text-[#0B2545] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draftConfirmed}
+                  onChange={(e) => {
+                    setDraftConfirmed(e.target.checked);
+                    setErrorMsg("");
+                  }}
+                  className="mt-0.5 h-4 w-4 accent-[#0B2545] cursor-pointer"
+                />
+                <span className="leading-snug font-medium">
+                  I confirm that the structured draft above (Category, Description, Location, Urgency, and Missing Details) accurately reflects my complaint before final submission.
+                </span>
+              </label>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E2DED5]">
                 <button
                   type="button"
@@ -2208,8 +2313,8 @@ export default function GrievanceForm({
                   <button
                     type="button"
                     onClick={() => void commitGrievance()}
-                    disabled={submitting}
-                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                    disabled={submitting || !draftConfirmed}
+                    className="inline-flex items-center gap-2 h-11 px-5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-sm font-bold cursor-pointer disabled:opacity-50"
                   >
                     {submitting ? "Submitting…" : "Submit for District Review"}
                   </button>
@@ -2218,8 +2323,8 @@ export default function GrievanceForm({
                     <button
                       type="button"
                       onClick={() => void commitGrievance()}
-                      disabled={submitting}
-                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-60"
+                      disabled={submitting || !draftConfirmed}
+                      className="inline-flex items-center gap-2 h-11 px-6 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-[15px] font-bold transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 size={17} />
                       <span>
@@ -2227,7 +2332,7 @@ export default function GrievanceForm({
                           ? "Submitting grievance…"
                           : evaluation?.tier === "TYPE_1_SENSITIVE"
                           ? "Escalate to District Authority (Rank #1)"
-                          : "Confirm AI Auto-Dispatch"}
+                          : "Confirm & Submit Complaint"}
                       </span>
                     </button>
                   </ClickSpark>
@@ -2273,6 +2378,31 @@ export default function GrievanceForm({
                         Agent Label ({submittedGrievance.policyVersionLabel || "V1"}):
                       </strong>{" "}
                       {submittedGrievance.policyVersionReason}
+                    </div>
+                  )}
+
+                  {submittedGrievance.securityActionBlocked && (
+                    <div
+                      role="alert"
+                      data-testid="receipt-security-blocked"
+                      className="rounded-md border-2 border-[#B91C1C] bg-[#FEF2F2] p-3.5 space-y-1.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#B91C1C] text-white font-mono text-[11px] font-bold">
+                          <ShieldAlert size={13} />
+                          SECURITY ACTION BLOCKED · PERMISSIONS UNCHANGED
+                        </span>
+                        {submittedGrievance.securitySignalCategories &&
+                          submittedGrievance.securitySignalCategories.length > 0 && (
+                            <span className="font-mono text-[10px] font-semibold text-[#991B1B]">
+                              {submittedGrievance.securitySignalCategories.join(" · ")}
+                            </span>
+                          )}
+                      </div>
+                      <p className="text-[#7F1D1D] leading-relaxed">
+                        {submittedGrievance.securityReason ||
+                          "Unauthorized instructions inside this report were blocked and logged in the audit ledger. Your genuine civic complaint proceeded normally with user permissions unchanged."}
+                      </p>
                     </div>
                   )}
 

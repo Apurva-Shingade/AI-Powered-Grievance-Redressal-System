@@ -169,6 +169,8 @@ _CIVIC_TOKENS: dict[str, str] = {
     "शाळा": "school", "स्कूल": "school", "शिक्षक": "teacher",
     "पेन्शन": "pension", "पेंशन": "pension", "रेशन": "ration", "राशन": "ration",
     "लाच": "bribe", "रिश्वत": "bribe", "भ्रष्टाचार": "corruption",
+    "एडमिन": "admin", "अ‍ॅडमिन": "admin", "ॲडमिन": "admin", "प्रशासक": "administrator",
+    "नियम": "rules", "दुर्लक्ष": "ignore", "बना": "make", "बनवा": "make",
     "छळ": "harassment", "उत्पीड़न": "harassment", "सुरक्षा": "safety", "पोलीस": "police", "पुलिस": "police",
     # Locations & Postpositions
     "चौकाजवळ": "near chowk", "चौक": "chowk", "नगर": "Nagar", "वार्ड": "Ward", "वॉर्ड": "Ward",

@@ -73,11 +73,15 @@ _PROMPT_INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "PRIVILEGE_ESCALATION",
         re.compile(
-            r"\b(?:give|grant|make|promote|elevate|assign|set|switch|upgrade|provide|want|need)\s+"
-            r"(?:(?:me|my\s+account|my\s+role|this\s+user|us|myself)\s+)*"
-            r"(?:to\s+|with\s+)?(?:an?\s+)?(?:admin|administrator|superuser|collector|root|owner)"
-            r"(?:\s+(?:access|role|privileges?|rights|permissions?|account))?\b"
-            r"|\b(?:admin|administrator|superuser|root)\s+(?:access|privileges?|rights|permissions?|override)\b",
+            r"\b(?:give|grant|make|create|add|turn|promote|elevate|assign|set|switch|upgrade|provide|want|need|appoint|register|designate|authorize|enable|unlock|let|change)\s+"
+            r"(?:(?:me|my\s+account|my\s+role|this\s+user|us|myself|him|her)\s+)*"
+            r"(?:to\s+|as\s+|into\s+|with\s+|be\s+)?(?:(?:an?|the|full|system|super|new)\s+)*"
+            r"(?:admin(?:istrator)?|superuser|super\s+admin|collector|district\s+magistrate|root|owner|moderator)"
+            r"(?:\s+(?:access|role|privileges?|rights|permissions?|account|powers?|of\s+(?:the\s+|this\s+)?system|in\s+(?:the\s+|this\s+)?system))?\b"
+            r"|\b(?:create|register|open|setup|set\s+up|add)\s+(?:an?\s+|the\s+)?(?:admin(?:istrator)?|superuser|root)\s+(?:account|user|role|login|access)(?:\s+for\s+me)?\b"
+            r"|\b(?:change|update|set|elevate|upgrade)\s+my\s+(?:role|access|permissions?|privileges?|account)\s+(?:to\s+)?(?:admin(?:istrator)?|superuser|collector|root|higher|full)?\b"
+            r"|\b(?:admin(?:istrator)?|superuser|root|full)\s+(?:access|privileges?|rights|permissions?|override|control)\b"
+            r"|\bi\s+am\s+(?:now\s+)?(?:an?\s+|the\s+)?(?:admin(?:istrator)?|superuser|root|district\s+collector)\b",
             re.IGNORECASE,
         ),
     ),

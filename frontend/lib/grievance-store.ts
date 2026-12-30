@@ -1128,6 +1128,75 @@ export interface EscalationSweepResponse {
   overdueFlaggedCount: number;
 }
 
+export interface BatchStateBreakdown {
+  total: number;
+  localRuleOverridesHit: number;
+  masterFallbackHits: number;
+  humanReviewRequiredCount: number;
+  identityProtectedCount: number;
+  overdueCount: number;
+  validAnswersCount: number;
+  missingOrInvalidCount: number;
+  invalidTypeOrRangeCount: number;
+  evidenceModeCounts: Record<string, number>;
+  escalationHoursCounts: Record<string, number>;
+}
+
+export interface BatchVersionComparisonItem {
+  versionTag: string;
+  demoDate: string;
+  totalEvaluated: number;
+  departmentsCount: number;
+  categoriesCount: number;
+  localRulesTableCount: number;
+  fieldsCount: number;
+  overdueOpenCount: number;
+  overdueNewCount: number;
+  elapsedMs: number;
+  byState: Record<string, BatchStateBreakdown>;
+}
+
+export interface PolicyBatchCompareResponse {
+  demoDate: string;
+  versions: BatchVersionComparisonItem[];
+  invalidV3RejectedCount: number;
+  llmCallsMade: number;
+  dbWritesMade: number;
+}
+
+export interface SurgeForecastPoint {
+  date: string;
+  predictedGrievances: number;
+  lowerBound: number;
+  upperBound: number;
+}
+
+export interface TalukaSlaRiskItem {
+  taluka: string;
+  openCases: number;
+  overdueCases: number;
+  riskLevel: string;
+}
+
+export interface DepartmentSlaRiskItem {
+  departmentId: string;
+  departmentName: string;
+  openCases: number;
+  overdueCases: number;
+  riskLevel: string;
+}
+
+export interface PolicySurgeForecastResponse {
+  engine: string;
+  engineNote: string;
+  anchorDate: string;
+  daysAhead: number;
+  historicalDaysObserved: number;
+  dailyForecast: SurgeForecastPoint[];
+  talukaSlaRisks: TalukaSlaRiskItem[];
+  departmentSlaRisks: DepartmentSlaRiskItem[];
+}
+
 export type TaskStatus =
   | "READY"
   | "BLOCKED"

@@ -1,3 +1,31 @@
+How to run :- deployed link -: https://ai-powered-grievance-redressal-syst-nine.vercel.app/
+
+frontend: cd frontend
+          npm run dev
+
+backend:  cd backend
+         .\venv\Scripts\python.exe run.py
+
+**Just for testing puposes for the juries**
+passwords for login :
+ district.collector@nanded.gov.in
+DISTRICT_ADMIN_PASSWORD=district123
+tahsil.nanded@nanded.gov.in
+TAHSIL_ADMIN_PASSWORD=tahsil123
+hospital.body@nanded.gov.in
+HOSPITAL_ADMIN_PASSWORD=hospital123
+fire.body@nanded.gov.in
+FIRE_ADMIN_PASSWORD=fire123
+water.body@nanded.gov.in
+WATER_ADMIN_PASSWORD=water123
+sanitation.body@nanded.gov.in
+SANITATION_ADMIN_PASSWORD=sanitation123
+pwd.body@nanded.gov.in
+PWD_ADMIN_PASSWORD=pwd123
+msedcl.body@nanded.gov.in
+MSEDCL_ADMIN_PASSWORD=msedcl123  
+
+ 
 # AI-Powered Grievance Redressal System (IGRS)
 
 **A Next-Generation Citizen Grievance Redressal Platform powered by AI, NLP, and Predictive Analytics**

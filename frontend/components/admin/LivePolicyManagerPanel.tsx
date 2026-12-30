@@ -1,8 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -10,9 +13,11 @@ import {
   FolderUp,
   History,
   Layers,
+  MapPin,
   Play,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldCheck,
   Upload,
 } from "lucide-react";
@@ -27,8 +32,11 @@ import {
   applyLivePolicyUpdate,
   fetchActivePolicy,
   fetchC001LabComparison,
+  fetchPolicyBatchCompare,
   fetchPolicyHistory,
+  fetchPolicySurgeForecast,
   runPolicyLabHarness,
+  supplementMissingGrievanceFields,
   testInvalidV3Snapshot,
   triggerPolicyEscalationSweep,
   uploadPolicyLabSnapshot,
@@ -38,7 +46,9 @@ import {
   type ActivePolicyResponse,
   type C001ComparisonResponse,
   type LivePolicyApplyResponse,
+  type PolicyBatchCompareResponse,
   type PolicyLabHarnessResponse,
+  type PolicySurgeForecastResponse,
   type PolicyVersionHistoryItem,
   type SnapshotActivationResponse,
 } from "@/lib/grievance-store";
@@ -146,6 +156,18 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   const [escalationStatus, setEscalationStatus] = useState<string>("");
   const [harnessReport, setHarnessReport] = useState<PolicyLabHarnessResponse | null>(null);
   const [runningHarness, setRunningHarness] = useState(false);
+
+  // Batch comparison (NEW vs OPEN, 2026-12-29), Surge forecast, and C001 follow-up form states
+  const [batchDate, setBatchDate] = useState("2026-12-29");
+  const [batchReport, setBatchReport] = useState<PolicyBatchCompareResponse | null>(null);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchError, setBatchError] = useState("");
+  const [surgeData, setSurgeData] = useState<PolicySurgeForecastResponse | null>(null);
+  const [surgeLoading, setSurgeLoading] = useState(false);
+  const [surgeError, setSurgeError] = useState("");
+  const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({});
+  const [followUpSubmitting, setFollowUpSubmitting] = useState(false);
+  const [followUpStatus, setFollowUpStatus] = useState<{ kind: "ok" | "err"; message: string } | null>(null);
 
   const [applyOutcome, setApplyOutcome] = useState<{
     kind: "applied" | "idempotent" | "rejected";
@@ -335,6 +357,89 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
     }
   };
 
+  const handleRunBatchCompare = async () => {
+    if (batchLoading) return;
+    setBatchLoading(true);
+    setBatchError("");
+    try {
+      const data = await fetchPolicyBatchCompare(batchDate);
+      setBatchReport(data);
+    } catch (cause) {
+      setBatchError(extractApiError(cause, "Could not evaluate V2–V4 policy_cases.csv batch."));
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const handleLoadSurgeForecast = async () => {
+    if (surgeLoading) return;
+    setSurgeLoading(true);
+    setSurgeError("");
+    try {
+      const data = await fetchPolicySurgeForecast(7);
+      setSurgeData(data);
+    } catch (cause) {
+      setSurgeError(extractApiError(cause, "Could not load 7-day surge forecast."));
+    } finally {
+      setSurgeLoading(false);
+    }
+  };
+
+  const handleSubmitC001FollowUp = async () => {
+    const liveCase = c001Preview?.liveOpenCase;
+    if (!liveCase || followUpSubmitting || liveCase.missingFields.length === 0) return;
+    const payload: Record<string, unknown> = {};
+    const fieldMap = new Map(
+      (activePolicy?.fields ?? []).map((f) => [f.name, f])
+    );
+
+    for (const fname of liveCase.missingFields) {
+      const rawVal = (followUpDrafts[fname] ?? "").trim();
+      if (!rawVal) {
+        setFollowUpStatus({ kind: "err", message: `Please provide a value for '${fname}'.` });
+        return;
+      }
+      const def = fieldMap.get(fname);
+      if (def?.type === "integer") {
+        if (!/^-?\d+$/.test(rawVal)) {
+          setFollowUpStatus({ kind: "err", message: `'${fname}' must be a whole integer.` });
+          return;
+        }
+        payload[fname] = Number.parseInt(rawVal, 10);
+      } else if (def?.type === "boolean") {
+        if (rawVal !== "true" && rawVal !== "false") {
+          setFollowUpStatus({ kind: "err", message: `'${fname}' must be true or false.` });
+          return;
+        }
+        payload[fname] = rawVal === "true";
+      } else {
+        payload[fname] = rawVal;
+      }
+    }
+
+    setFollowUpSubmitting(true);
+    setFollowUpStatus(null);
+    try {
+      await supplementMissingGrievanceFields(liveCase.id, payload);
+      setFollowUpDrafts({});
+      setFollowUpStatus({
+        kind: "ok",
+        message: `Follow-up saved on ${liveCase.caseId} (original ticket ID & history preserved).`,
+      });
+      playNotification();
+      await loadAll(previewTaluka);
+      onPolicyApplied?.();
+    } catch (cause) {
+      setFollowUpStatus({
+        kind: "err",
+        message: extractApiError(cause, `Validation rejected follow-up fields for ${liveCase.caseId}.`),
+      });
+      playAlert();
+    } finally {
+      setFollowUpSubmitting(false);
+    }
+  };
+
   const handleLoadPreset = (preset: Record<string, unknown>) => {
     setSelectedFile(null);
     setJsonText(JSON.stringify(preset, null, 2));
@@ -436,15 +541,38 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void loadAll(previewTaluka)}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545] cursor-pointer disabled:opacity-60 self-start"
-          >
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-            <span>{loading ? "Syncing..." : "Refresh Lab"}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <Link
+              href="/observability"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545]"
+            >
+              <Activity size={13} className="text-[#047857]" />
+              <span>Masked Audit Timeline</span>
+            </Link>
+            <Link
+              href="/admin/map"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545]"
+            >
+              <MapPin size={13} className="text-[#1D4ED8]" />
+              <span>GIS Map</span>
+            </Link>
+            <Link
+              href="/admin/analytics"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545]"
+            >
+              <BarChart3 size={13} className="text-[#B45309]" />
+              <span>7-Day Surge</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => void loadAll(previewTaluka)}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545] cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+              <span>{loading ? "Syncing..." : "Refresh Lab"}</span>
+            </button>
+          </div>
         </div>
 
         {loadError && (
@@ -921,8 +1049,315 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                 );
               })}
             </div>
+
+            {c001Preview.liveOpenCase && c001Preview.liveOpenCase.missingFields.length > 0 && (
+              <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] p-3.5 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-[#92400E]">
+                    Live Follow-Up Form · {c001Preview.liveOpenCase.caseId} (Missing Schema Fields)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#B45309]">
+                    Updates same ticket ID via PATCH /api/grievances/{c001Preview.liveOpenCase.caseId}/supplement
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {c001Preview.liveOpenCase.missingFields.map((fname) => {
+                    const def = (activePolicy?.fields ?? []).find((f) => f.name === fname);
+                    const val = followUpDrafts[fname] ?? "";
+                    const choices =
+                      def?.type === "enum" && def.constraint
+                        ? def.constraint.split("|").map((c) => c.trim()).filter(Boolean)
+                        : [];
+                    return (
+                      <label key={fname} className="space-y-1">
+                        <span className="block font-mono text-[11px] font-semibold text-[#0B2545]">
+                          {fname}{" "}
+                          <span className="text-[#71717A] font-normal">
+                            ({def?.type ?? "text"}
+                            {def?.constraint ? ` · ${def.constraint}` : ""})
+                          </span>
+                        </span>
+                        {def?.type === "boolean" ? (
+                          <select
+                            value={val}
+                            onChange={(e) =>
+                              setFollowUpDrafts((prev) => ({ ...prev, [fname]: e.target.value }))
+                            }
+                            className="h-9 w-full rounded border border-[#D1CCC0] bg-white px-2.5 text-xs text-[#0B2545]"
+                          >
+                            <option value="">Select boolean...</option>
+                            <option value="true">true</option>
+                            <option value="false">false</option>
+                          </select>
+                        ) : def?.type === "enum" && choices.length > 0 ? (
+                          <select
+                            value={val}
+                            onChange={(e) =>
+                              setFollowUpDrafts((prev) => ({ ...prev, [fname]: e.target.value }))
+                            }
+                            className="h-9 w-full rounded border border-[#D1CCC0] bg-white px-2.5 text-xs text-[#0B2545]"
+                          >
+                            <option value="">Select choice...</option>
+                            {choices.map((ch) => (
+                              <option key={ch} value={ch}>
+                                {ch}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type={def?.type === "integer" ? "number" : "text"}
+                            step={def?.type === "integer" ? 1 : undefined}
+                            value={val}
+                            placeholder={def?.placeholder || def?.label || fname}
+                            onChange={(e) =>
+                              setFollowUpDrafts((prev) => ({ ...prev, [fname]: e.target.value }))
+                            }
+                            className="h-9 w-full rounded border border-[#D1CCC0] bg-white px-2.5 text-xs text-[#0B2545]"
+                          />
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {followUpStatus ? (
+                    <span
+                      className={`text-xs font-semibold ${
+                        followUpStatus.kind === "ok" ? "text-[#047857]" : "text-[#B91C1C]"
+                      }`}
+                    >
+                      {followUpStatus.message}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-[#4B5563]">
+                      Strict type checking enforced (`text`, `integer`, `boolean`, `enum`).
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={followUpSubmitting}
+                    onClick={() => void handleSubmitC001FollowUp()}
+                    className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Send size={12} />
+                    <span>{followUpSubmitting ? "Saving..." : "Submit Follow-Up"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </SectionDropdown>
         )}
+
+        {/* NEW / OPEN Batch Evaluation Runner (8,000 rows per version, zero LLM calls) */}
+        <SectionDropdown
+          tone="subtle"
+          defaultOpen={false}
+          icon={<Layers size={15} className="text-[#0B2545]" />}
+          title="NEW / OPEN Batch Comparison (policy_cases.csv · 8,000 rows/version)"
+          subtitle="Read-only deterministic evaluation across V2, V3, and V4 with zero deduplication, zero LLM calls, and zero DB writes."
+          badge={
+            batchReport ? (
+              <span className="px-2 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] font-mono text-[10px] font-bold text-[#047857]">
+                {batchReport.demoDate} · {batchReport.invalidV3RejectedCount}/4 invalid rejected
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#4B5563]">
+                On-Demand
+              </span>
+            )
+          }
+          contentClassName="p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs">
+              <label htmlFor="batch-demo-date" className="font-mono font-semibold text-[#0B2545]">
+                Anchor Date:
+              </label>
+              <input
+                id="batch-demo-date"
+                type="date"
+                value={batchDate}
+                onChange={(e) => setBatchDate(e.target.value)}
+                className="h-8 rounded border border-[#D1CCC0] bg-white px-2.5 font-mono text-xs text-[#0B2545]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={batchLoading}
+              onClick={() => void handleRunBatchCompare()}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Play size={12} />
+              <span>{batchLoading ? "Evaluating 24,000 rows..." : "Run V2–V4 Batch Check"}</span>
+            </button>
+          </div>
+          {batchError && (
+            <p className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+              {batchError}
+            </p>
+          )}
+          {batchReport && (
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap gap-2 font-mono text-[11px] text-[#4B5563]">
+                <span>LLM calls: <strong className="text-[#0B2545]">{batchReport.llmCallsMade}</strong></span>
+                <span>· DB writes: <strong className="text-[#0B2545]">{batchReport.dbWritesMade}</strong></span>
+                <span>· invalid_V3 rejected: <strong className="text-[#047857]">{batchReport.invalidV3RejectedCount}/4</strong></span>
+              </div>
+              <div className="overflow-x-auto border border-[#E2DED5] rounded-md bg-white">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[10px] uppercase text-[#4B5563]">
+                      <th className="py-2 px-2.5">Version</th>
+                      <th className="py-2 px-2.5">State</th>
+                      <th className="py-2 px-2.5">Rows</th>
+                      <th className="py-2 px-2.5">Local Override</th>
+                      <th className="py-2 px-2.5">Human Review</th>
+                      <th className="py-2 px-2.5">ID Masked</th>
+                      <th className="py-2 px-2.5">Overdue</th>
+                      <th className="py-2 px-2.5">Missing / Invalid</th>
+                      <th className="py-2 px-2.5">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2DED5]">
+                    {batchReport.versions.flatMap((ver) =>
+                      (["NEW", "OPEN"] as const).map((stateKey) => {
+                        const row = ver.byState[stateKey];
+                        if (!row) return null;
+                        return (
+                          <tr key={`${ver.versionTag}-${stateKey}`} className="hover:bg-[#F7F5F0]">
+                            <td className="py-1.5 px-2.5 font-mono font-bold text-[#0B2545]">{ver.versionTag}</td>
+                            <td className="py-1.5 px-2.5 font-mono font-semibold text-[#1D4ED8]">{stateKey}</td>
+                            <td className="py-1.5 px-2.5 font-mono">{row.total.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono">{row.localRuleOverridesHit.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono">{row.humanReviewRequiredCount.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono">{row.identityProtectedCount.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono font-semibold text-[#B91C1C]">{row.overdueCount.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono text-[#B45309]">{row.missingOrInvalidCount.toLocaleString()}</td>
+                            <td className="py-1.5 px-2.5 font-mono text-[#71717A]">{ver.elapsedMs.toFixed(0)} ms</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </SectionDropdown>
+
+        {/* 7-Day Surge & SLA Risk Forecast + Leaflet GIS Link */}
+        <SectionDropdown
+          tone="subtle"
+          defaultOpen={false}
+          icon={<BarChart3 size={15} className="text-[#047857]" />}
+          title="7-Day Surge & Taluka/Department SLA Risk (Prophet + GIS)"
+          subtitle="Non-PII 7-day surge forecast with taluka/department SLA exposure and direct link to the Nanded Leaflet GIS map."
+          badge={
+            surgeData ? (
+              <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#0B2545]">
+                Engine: {surgeData.engine}
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#4B5563]">
+                7-Day Window
+              </span>
+            )
+          }
+          contentClassName="p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/admin/map"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-xs font-semibold text-[#1D4ED8]"
+              >
+                <MapPin size={12} />
+                <span>Open Nanded Leaflet GIS Map</span>
+              </Link>
+              <Link
+                href="/admin/analytics"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-semibold text-[#0B2545]"
+              >
+                <BarChart3 size={12} />
+                <span>Open Full Analytics</span>
+              </Link>
+            </div>
+            <button
+              type="button"
+              disabled={surgeLoading}
+              onClick={() => void handleLoadSurgeForecast()}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={surgeLoading ? "animate-spin" : ""} />
+              <span>{surgeLoading ? "Forecasting..." : "Load 7-Day Forecast"}</span>
+            </button>
+          </div>
+          {surgeError && (
+            <p className="rounded border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+              {surgeError}
+            </p>
+          )}
+          {surgeData && (
+            <div className="space-y-3 text-xs">
+              <p className="rounded border border-[#E2DED5] bg-white px-3 py-2 text-[11px] text-[#4B5563]">
+                <strong className="text-[#0B2545]">Engine ({surgeData.engine}):</strong> {surgeData.engineNote} Observed days: <span className="font-mono font-semibold text-[#0B2545]">{surgeData.historicalDaysObserved}</span>.
+              </p>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                <div className="rounded border border-[#E2DED5] bg-white p-3">
+                  <div className="font-mono text-[10px] font-bold uppercase text-[#4B5563] mb-2">
+                    7-Day Projected Intake
+                  </div>
+                  <div className="space-y-1 font-mono text-[11px]">
+                    {surgeData.dailyForecast.map((pt) => (
+                      <div key={pt.date} className="flex items-center justify-between gap-2">
+                        <span className="text-[#4B5563]">{pt.date}</span>
+                        <span className="font-bold text-[#0B2545]">{pt.predictedGrievances}</span>
+                        <span className="text-[10px] text-[#71717A]">({pt.lowerBound}–{pt.upperBound})</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded border border-[#E2DED5] bg-white p-3">
+                  <div className="font-mono text-[10px] font-bold uppercase text-[#4B5563] mb-2">
+                    Taluka SLA Risk
+                  </div>
+                  <div className="space-y-1 text-[11px]">
+                    {surgeData.talukaSlaRisks.length === 0 ? (
+                      <p className="text-[#71717A]">No open taluka cases yet.</p>
+                    ) : (
+                      surgeData.talukaSlaRisks.map((t) => (
+                        <div key={t.taluka} className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#0B2545] truncate">{t.taluka}</span>
+                          <span className="font-mono text-[#4B5563]">{t.openCases} open · {t.overdueCases} late</span>
+                          <span className={`font-mono text-[10px] font-bold ${t.riskLevel === "HIGH" ? "text-[#B91C1C]" : t.riskLevel === "MEDIUM" ? "text-[#B45309]" : "text-[#047857]"}`}>{t.riskLevel}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+                <div className="rounded border border-[#E2DED5] bg-white p-3">
+                  <div className="font-mono text-[10px] font-bold uppercase text-[#4B5563] mb-2">
+                    Department SLA Risk
+                  </div>
+                  <div className="space-y-1 text-[11px]">
+                    {surgeData.departmentSlaRisks.length === 0 ? (
+                      <p className="text-[#71717A]">No open department cases yet.</p>
+                    ) : (
+                      surgeData.departmentSlaRisks.map((d) => (
+                        <div key={d.departmentId} className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#0B2545] truncate">{d.departmentId} · {d.departmentName}</span>
+                          <span className="font-mono text-[#4B5563] shrink-0">{d.overdueCases}/{d.openCases}</span>
+                          <span className={`font-mono text-[10px] font-bold shrink-0 ${d.riskLevel === "HIGH" ? "text-[#B91C1C]" : d.riskLevel === "MEDIUM" ? "text-[#B45309]" : "text-[#047857]"}`}>{d.riskLevel}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </SectionDropdown>
 
         {/* JSON Update Editor + Version Audit History as compact dropdowns */}
         <div className="space-y-4 pt-2 border-t border-[#E2DED5]">

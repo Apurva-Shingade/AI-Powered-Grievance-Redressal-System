@@ -61,18 +61,18 @@ export function getEscalationBadgeMeta(params: {
   const level = params.escalationLevel ?? 1;
   if (level >= 3 || params.ownerRole === "SENIOR_OFFICER") {
     return {
-      label: "Senior Officer",
+      label: "Senior Officer (District)",
       className: "border-[#BFDBFE] bg-[#EBF2FA] text-[#133B6B]",
     };
   }
   if (level === 2 || params.ownerRole === "SUPERVISOR") {
     return {
-      label: "Supervisor",
+      label: "Supervisor (Tahsil)",
       className: "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]",
     };
   }
   return {
-    label: "Duty Officer",
+    label: "Duty Officer (Local Body)",
     className: "border-[#E2DED5] bg-[#F7F5F0] text-[#0B2545]",
   };
 }
@@ -184,7 +184,6 @@ export default function UnifiedCaseTimeline({
     status: timeline.status,
   });
 
-  let escalationCounter = 0;
 
   return (
     <div className="rounded-lg border border-[#E2DED5] bg-white p-4 sm:p-5 space-y-4">
@@ -322,16 +321,19 @@ export default function UnifiedCaseTimeline({
 
       {/* Chronological Vertical Timeline */}
       <ol className="relative space-y-3 pl-6 before:absolute before:left-[11px] before:top-2 before:bottom-2 before:w-px before:bg-[#E2DED5]">
-        {timeline.timelineItems.map((node) => {
+        {timeline.timelineItems.map((node, idx) => {
           const { dotClass, cardClass, Icon } = nodeIconAndColors(node);
           const isMissedStep =
             node.nodeType === "ESCALATION" || node.nodeType === "HUMAN_INTERVENTION";
-          if (node.nodeType === "ESCALATION") {
-            escalationCounter += 1;
-          }
+          const escalationIndex =
+            node.nodeType === "ESCALATION"
+              ? timeline.timelineItems
+                  .slice(0, idx + 1)
+                  .filter((item) => item.nodeType === "ESCALATION").length
+              : 0;
           const escalationLabel =
             node.nodeType === "ESCALATION"
-              ? `Escalation #${escalationCounter}: `
+              ? `Escalation #${escalationIndex}: `
               : "";
           const isActiveDeadline =
             Boolean(node.newDeadline && timeline.currentSlaDeadline) &&

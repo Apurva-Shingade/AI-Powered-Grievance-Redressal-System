@@ -1373,7 +1373,12 @@ export default function CitizenDashboardWorkspace() {
                     </SectionDropdown>
 
                     <SectionDropdown
-                      defaultOpen={false}
+                      key={`timeline-dd-${selectedGrievance.numericId}-${selectedGrievance.reopenCount ?? 0}-${selectedGrievance.escalationLevel ?? 1}`}
+                      defaultOpen={Boolean(
+                        (selectedGrievance.reopenCount ?? 0) > 0 ||
+                          (selectedGrievance.escalationLevel ?? 1) > 1 ||
+                          selectedGrievance.humanInterventionRequired
+                      )}
                       icon={<Clock size={16} className="text-[#0B2545]" />}
                       title="Full Case History & Escalation Timeline"
                       subtitle="Complete audit trail, status updates, and deadline changes under one ID."
@@ -1406,9 +1411,43 @@ export default function CitizenDashboardWorkspace() {
 
                     {isResolvedTicket(selectedGrievance.status) && (
                       <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-4 space-y-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="title-4 text-[#B91C1C]">
-                            Still Having This Issue? Reply or Reopen Under {selectedGrievance.id}
+                            Still Having This Issue? Reopen &amp; Escalate Under {selectedGrievance.id}
+                          </div>
+                          {/* Escalation Ladder Preview: Local Body -> Tahsil -> District */}
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
+                            <span
+                              className={`px-2 py-0.5 rounded border ${
+                                (selectedGrievance.escalationLevel ?? 1) <= 1
+                                  ? "border-[#0B2545] bg-[#0B2545] text-white"
+                                  : "border-[#E2DED5] bg-white text-[#6B7280] line-through"
+                              }`}
+                            >
+                              L1 · Local Authority
+                            </span>
+                            <span className="text-[#991B1B]">→</span>
+                            <span
+                              className={`px-2 py-0.5 rounded border ${
+                                (selectedGrievance.escalationLevel ?? 1) === 2
+                                  ? "border-[#B45309] bg-[#B45309] text-white"
+                                  : (selectedGrievance.escalationLevel ?? 1) < 2
+                                  ? "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+                                  : "border-[#E2DED5] bg-white text-[#6B7280] line-through"
+                              }`}
+                            >
+                              L2 · Tahsil Supervisor
+                            </span>
+                            <span className="text-[#991B1B]">→</span>
+                            <span
+                              className={`px-2 py-0.5 rounded border ${
+                                (selectedGrievance.escalationLevel ?? 1) >= 3
+                                  ? "border-[#133B6B] bg-[#133B6B] text-white"
+                                  : "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                              }`}
+                            >
+                              L3 · District Collector
+                            </span>
                           </div>
                           {selectedGrievance.resolutionNote && (
                             <p className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
@@ -1417,7 +1456,13 @@ export default function CitizenDashboardWorkspace() {
                             </p>
                           )}
                           <p className="caption-5 text-[#991B1B]">
-                            If the issue is still not solved, reply by voice/text or describe it below. Your reply will reopen and update this exact ticket under the same reference number — preserving all earlier evidence and history.
+                            Give your exact reopen reason by <strong>Audio / Voice</strong> (Marathi, Hindi, or English) or <strong>Text</strong>. This keeps the same {selectedGrievance.id} ID, original filing date, evidence, and previous deadlines, and escalates the case to{" "}
+                            <strong>
+                              {(selectedGrievance.escalationLevel ?? 1) <= 1
+                                ? "Tahsil Supervisor (Level 2)"
+                                : "District Collector (Level 3)"}
+                            </strong>
+                            .
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -1430,7 +1475,7 @@ export default function CitizenDashboardWorkspace() {
                             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#133B6B] hover:bg-[#0B2545] text-white text-xs font-bold cursor-pointer"
                           >
                             <Microphone size={14} weight="bold" />
-                            <span>Reply by Voice</span>
+                            <span>Reopen with Audio / Voice</span>
                           </button>
                           <button
                             type="button"
@@ -1441,7 +1486,7 @@ export default function CitizenDashboardWorkspace() {
                             className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#0B2545] bg-white hover:bg-[#F7F5F0] text-[#0B2545] text-xs font-bold cursor-pointer"
                           >
                             <NotePencil size={14} weight="bold" />
-                            <span>Write Reply</span>
+                            <span>Write Detailed Reason</span>
                           </button>
                         </div>
                         <textarea
@@ -1458,8 +1503,10 @@ export default function CitizenDashboardWorkspace() {
                           className="w-full min-h-10 px-3 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white button-sm cursor-pointer transition-colors"
                         >
                           {reopeningId === selectedGrievance.id
-                            ? "Reopening Case…"
-                            : "Issue Not Fixed — Reopen Case"}
+                            ? "Reopening & Escalating Case…"
+                            : `Issue Not Fixed — Reopen & Escalate to ${
+                                (selectedGrievance.escalationLevel ?? 1) <= 1 ? "Tahsil" : "District"
+                              }`}
                         </button>
                       </div>
                     )}

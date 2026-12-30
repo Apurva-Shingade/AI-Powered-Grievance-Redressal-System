@@ -1,3 +1,4 @@
+from datetime import date
 import json
 import os
 from typing import Any
@@ -6,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_admin, require_district_admin
-from app.core.resilience import rate_limit
+from app.core.resilience import app_cache, rate_limit
 from app.db.connection import get_db
 from app.db.models import Authority, User, WebhookOutbox
 from app.db.schemas import (
@@ -15,10 +16,13 @@ from app.db.schemas import (
     EscalationSweepResponse,
     LivePolicyApplyResponse,
     MasterPolicyRowCreate,
+    PolicyBatchCompareResponse,
     PolicyLabHarnessResponse,
+    PolicySurgeForecastResponse,
     PolicyVersionHistoryItem,
     SnapshotActivationResponse,
 )
+from app.services.prophet_forecaster import generate_surge_forecast
 from app.services.case_memory_service import case_memory_status
 from app.services.ground_truth_service import load_master_rows, master_csv_status, upsert_master_row
 from app.services.live_policy_lab import (
@@ -295,3 +299,66 @@ def trigger_escalation_sweep(
 ):
     """Advance expired duty/supervisor escalation timers one level at a time without resetting SLA age."""
     return run_escalation_sweep(db, actor=admin.email)
+
+
+@api_router.get(
+    "/lab/batch-compare",
+    response_model=PolicyBatchCompareResponse,
+    dependencies=[Depends(rate_limit("policy-lab-batch", max_requests=12, window_seconds=60))],
+)
+def get_policy_batch_comparison(
+    demo_date: str = Query(default="2026-12-29", max_length=16),
+    limit: int | None = Query(default=None, ge=1, le=8000),
+):
+    """Run read-only NEW vs OPEN batch evaluation across V2/V3/V4 policy_cases.csv (no dedup, no LLM, no DB writes)."""
+    try:
+        parsed_date = date.fromisoformat((demo_date or "2026-12-29").strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="demo_date must be YYYY-MM-DD (e.g. 2026-12-29).") from exc
+
+    cache_key = f"policy_lab:batch:{parsed_date.isoformat()}:{limit or 'full'}"
+    cached = app_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    from scripts.verify_policy_cases import verify_invalid_v3_files, verify_snapshot_cases
+
+    versions_out: list[dict[str, Any]] = []
+    for tag in ("V2", "V3", "V4"):
+        res = verify_snapshot_cases(tag, limit=limit, demo_date=parsed_date)
+        versions_out.append({
+            "version_tag": res["version_tag"],
+            "demo_date": res["demo_date"],
+            "total_evaluated": res["total_evaluated"],
+            "departments_count": res["departments_count"],
+            "categories_count": res["categories_count"],
+            "local_rules_table_count": res["local_rules_table_count"],
+            "fields_count": res["fields_count"],
+            "overdue_open_count": res["overdue_open_count"],
+            "overdue_new_count": res["overdue_new_count"],
+            "elapsed_ms": res["elapsed_ms"],
+            "by_state": res["by_state"],
+        })
+
+    invalid_reports = verify_invalid_v3_files()
+    payload = {
+        "demo_date": parsed_date.isoformat(),
+        "versions": versions_out,
+        "invalid_v3_rejected_count": sum(1 for item in invalid_reports if item.get("rejected")),
+        "llm_calls_made": 0,
+        "db_writes_made": 0,
+    }
+    return app_cache.set(cache_key, payload, ttl_seconds=120.0)
+
+
+@api_router.get(
+    "/lab/surge-forecast",
+    response_model=PolicySurgeForecastResponse,
+    dependencies=[Depends(rate_limit("policy-lab-surge", max_requests=30, window_seconds=60))],
+)
+def get_policy_lab_surge_forecast(
+    days_ahead: int = Query(default=7, ge=1, le=14),
+    db: Session = Depends(get_db),
+):
+    """Return 7-day district surge & taluka/department SLA risk summary (PII-free)."""
+    return generate_surge_forecast(db, days_ahead=days_ahead)
