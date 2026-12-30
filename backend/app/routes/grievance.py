@@ -1777,13 +1777,14 @@ def get_my_grievances(
     base = _grievance_query(db).filter(models.Grievance.user_id == current_user.id)
     total = db.query(models.Grievance.id).filter(models.Grievance.user_id == current_user.id).count()
     response.headers["X-Total-Count"] = str(total)
+    response.headers["Cache-Control"] = "private, no-store"
     grievances = (
         base.order_by(models.Grievance.created_at.desc())
         .offset(offset)
         .limit(limit)
         .all()
     )
-    return [_grievance_payload(item, mask_identity=(item.identity_protected and authority.tier_level != "DISTRICT")) for item in grievances]
+    return [_grievance_payload(item, mask_identity=_should_mask_identity(item, current_user, db)) for item in grievances]
 
 
 @router.get(
