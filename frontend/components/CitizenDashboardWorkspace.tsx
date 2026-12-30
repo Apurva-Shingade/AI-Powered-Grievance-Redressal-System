@@ -8,9 +8,11 @@ import {
   Clock,
   MagnifyingGlass,
   MapPin,
+  Microphone,
   NotePencil,
   Robot,
   ShieldWarning,
+  SpeakerHigh,
   Warning,
 } from "@phosphor-icons/react";
 import { useDebounce } from "@/hooks/use-debounce";
@@ -18,6 +20,9 @@ import { useDebounce } from "@/hooks/use-debounce";
 import Navbar from "@/components/Navbar";
 import GovFooter from "@/components/GovFooter";
 import CitizenAuthGate from "@/components/CitizenAuthGate";
+import CitizenReplyDialog from "@/components/CitizenReplyDialog";
+import { useLanguage } from "@/components/LanguageContext";
+import { pickSpeechVoice, toBcp47Locale } from "@/lib/language-detect";
 import DotGrid from "@/components/DotGrid";
 import SplitText from "@/components/SplitText";
 import RotatingText from "@/components/RotatingText";
@@ -51,6 +56,55 @@ const isResolvedTicket = (status: string) =>
 
 const isPendingTicket = (g: SimulatedGrievance) => !isResolvedTicket(g.status);
 
+const needsCitizenReply = (g: SimulatedGrievance) =>
+  !isResolvedTicket(g.status) &&
+  (g.citizenReplyStatus === "AWAITING_REPLY" ||
+    g.citizenReplyStatus === "REMINDER_SENT" ||
+    g.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" ||
+    g.status === "CLARIFICATION_NEEDED");
+
+function extractOfficerReplyPrompt(g: SimulatedGrievance): string {
+  const reqEvents = (g.events || []).filter(
+    (ev) => ev.eventType === "MARKED_AWAITING_CITIZEN_REPLY"
+  );
+  const latest = reqEvents[reqEvents.length - 1];
+  const metaNote = latest?.metadata?.note;
+  if (typeof metaNote === "string" && metaNote.trim()) {
+    return metaNote.trim();
+  }
+  if (latest?.message) {
+    const match = /\(([^()]{4,400})\)\./.exec(latest.message);
+    if (match?.[1]) return match[1].trim();
+    return latest.message;
+  }
+  if (g.status === "CLARIFICATION_NEEDED") {
+    return "Please share additional details, ward/landmark, or confirm the exact civic issue so District staff can dispatch field crews.";
+  }
+  return "The assigned officer requested an update or confirmation before taking further action.";
+}
+
+function extractLatestCitizenReply(
+  g: SimulatedGrievance
+): { message: string; inputMode: string; createdAt: string } | null {
+  const replyEvents = (g.events || []).filter(
+    (ev) => ev.eventType === "CITIZEN_REPLY_RECEIVED"
+  );
+  const latest = replyEvents[replyEvents.length - 1];
+  if (!latest) return null;
+  const metaMsg = latest.metadata?.reply_message;
+  const inputMode =
+    typeof latest.metadata?.input_mode === "string"
+      ? latest.metadata.input_mode
+      : latest.message.toLowerCase().includes("via voice")
+      ? "VOICE"
+      : "TEXT";
+  return {
+    message: typeof metaMsg === "string" && metaMsg.trim() ? metaMsg.trim() : latest.message,
+    inputMode,
+    createdAt: latest.createdAt,
+  };
+}
+
 const STATUS_TABS: { key: StatusTab; label: string }[] = [
   { key: "PENDING", label: "Pending & Active" },
   { key: "ALL", label: "All Grievances" },
@@ -59,6 +113,7 @@ const STATUS_TABS: { key: StatusTab; label: string }[] = [
 ];
 
 export default function CitizenDashboardWorkspace() {
+  const { locale } = useLanguage();
   const session = useAuthSession();
   const sessionToken = session?.token;
   const sessionRole = session?.role;
@@ -70,9 +125,13 @@ export default function CitizenDashboardWorkspace() {
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeNotice, setDisputeNotice] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
-  const [citizenReplyText, setCitizenReplyText] = useState("");
   const [citizenReplyBusy, setCitizenReplyBusy] = useState(false);
   const [citizenReplyNotice, setCitizenReplyNotice] = useState("");
+  const [citizenReplyError, setCitizenReplyError] = useState("");
+  const [replyDialogState, setReplyDialogState] = useState<{
+    open: boolean;
+    mode: "TEXT" | "VOICE";
+  }>({ open: false, mode: "TEXT" });
   const [supplementDrafts, setSupplementDrafts] = useState<Record<string, string>>({});
   const [supplementSubmitting, setSupplementSubmitting] = useState(false);
   const [supplementFeedback, setSupplementFeedback] = useState<{
@@ -100,28 +159,54 @@ export default function CitizenDashboardWorkspace() {
     if (!sessionToken || sessionRole !== "user") {
       return;
     }
+    let active = true;
     const controller = new AbortController();
     Promise.resolve().then(() => {
-      if (!controller.signal.aborted) {
+      if (active && !controller.signal.aborted) {
         setLoadingList(true);
       }
     });
-    fetchMyGrievances(25, 0, { signal: controller.signal })
-      .catch((requestError) => {
-        if (
-          (requestError as { name?: string })?.name === "AbortError" ||
-          (requestError as { code?: string })?.code === "ERR_CANCELED"
-        ) {
-          return;
-        }
-        setDashboardError(extractApiError(requestError, "Could not load your grievances from the server."));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setLoadingList(false);
-        }
-      });
+    const loadLatest = (showErrors: boolean) =>
+      fetchMyGrievances(25, 0, { signal: controller.signal })
+        .catch((requestError) => {
+          if (
+            !showErrors ||
+            (requestError as { name?: string })?.name === "AbortError" ||
+            (requestError as { code?: string })?.code === "ERR_CANCELED"
+          ) {
+            return;
+          }
+          setDashboardError(
+            extractApiError(requestError, "Could not load your grievances from the server.")
+          );
+        })
+        .finally(() => {
+          if (active && !controller.signal.aborted) {
+            setLoadingList(false);
+          }
+        });
+
+    void loadLatest(true);
+
+    // Poll every 15s and refresh on tab focus so officer reply requests appear live without reload
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadLatest(false);
+      }
+    }, 15_000);
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadLatest(false);
+      }
+    };
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+
     return () => {
+      active = false;
+      window.clearInterval(pollTimer);
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
       controller.abort();
     };
   }, [sessionToken, sessionRole]);
@@ -278,30 +363,46 @@ export default function CitizenDashboardWorkspace() {
     }
   };
 
-  const handleCitizenReply = async (grievance: SimulatedGrievance) => {
-    const trimmed = citizenReplyText.trim();
-    if (trimmed.length < 2 || citizenReplyBusy) {
-      setDashboardError("Please write a short reply before sending.");
-      return;
-    }
+  const handleCitizenReplySubmit = async (
+    grievance: SimulatedGrievance,
+    payload: { message: string; inputMode: "TEXT" | "VOICE"; language: "en" | "hi" | "mr" }
+  ) => {
+    if (citizenReplyBusy) return;
     setDashboardError("");
+    setCitizenReplyError("");
     setCitizenReplyNotice("");
     setCitizenReplyBusy(true);
     try {
-      const res = await submitCitizenReplyApi(grievance.numericId, trimmed);
+      const res = await submitCitizenReplyApi(grievance.numericId, payload.message, {
+        inputMode: payload.inputMode,
+        language: payload.language,
+      });
       replaceCachedGrievance({
         ...grievance,
         citizenReplyStatus: res.citizenReplyStatus,
       });
-      setCitizenReplyText("");
+      setReplyDialogState({ open: false, mode: "TEXT" });
       setCitizenReplyNotice(res.message);
       await fetchMyGrievances().catch(() => null);
       setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
-      setDashboardError(extractApiError(requestError, "Could not send your reply right now."));
+      setCitizenReplyError(
+        extractApiError(requestError, "Could not send your reply right now.")
+      );
     } finally {
       setCitizenReplyBusy(false);
     }
+  };
+
+  const handleReadOfficerQuestion = (question: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const bcp47 = toBcp47Locale(locale);
+    const utterance = new SpeechSynthesisUtterance(question);
+    utterance.lang = bcp47;
+    const matched = pickSpeechVoice(window.speechSynthesis.getVoices(), bcp47);
+    if (matched) utterance.voice = matched;
+    window.speechSynthesis.speak(utterance);
   };
 
   return (
@@ -522,6 +623,13 @@ export default function CitizenDashboardWorkspace() {
 
                           <p className="title-2 text-[#0B2545] line-clamp-1">{g.title}</p>
 
+                          {needsCitizenReply(g) && (
+                            <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B] bg-[#FFFBEB] px-2.5 py-1 text-[11px] font-bold text-[#92400E]">
+                              <Microphone size={13} weight="bold" />
+                              <span>Reply Requested · Text or Voice</span>
+                            </div>
+                          )}
+
                           {(g.isGrouped || (g.linkedReportsCount ?? g.incidentMemberCount ?? 1) > 1) &&
                             g.rootIncidentId && (
                               <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[#BFDBFE] bg-[#EBF2FA] px-2.5 py-1 text-[11px] font-medium text-[#133B6B]">
@@ -625,6 +733,87 @@ export default function CitizenDashboardWorkspace() {
                     </div>
 
                     <p className="body-3 text-[#4B5563]">{selectedGrievance.description}</p>
+
+                    {needsCitizenReply(selectedGrievance) && (
+                      <div className="rounded-lg border-2 border-[#D97706] bg-[#FFFBEB] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#92400E]">
+                            <Warning size={15} weight="bold" />
+                            Action Required · Reply to Higher Authority
+                          </span>
+                          <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                            Stay Open Until Confirmed
+                          </span>
+                        </div>
+                        <div className="rounded-md border border-[#FDE68A] bg-white p-3 space-y-1">
+                          <span className="font-mono text-[10px] font-bold uppercase text-[#92400E] block">
+                            {selectedGrievance.assignedAuthorityName || "Higher Authority"} asked:
+                          </span>
+                          <p className="text-sm font-medium text-[#0B2545] leading-relaxed">
+                            {extractOfficerReplyPrompt(selectedGrievance)}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCitizenReplyError("");
+                              setReplyDialogState({ open: true, mode: "VOICE" });
+                            }}
+                            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#133B6B] hover:bg-[#0B2545] text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Microphone size={15} weight="bold" />
+                            <span>Reply by Voice</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCitizenReplyError("");
+                              setReplyDialogState({ open: true, mode: "TEXT" });
+                            }}
+                            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md border border-[#0B2545] bg-white hover:bg-[#F7F5F0] text-[#0B2545] text-xs font-bold cursor-pointer"
+                          >
+                            <NotePencil size={15} weight="bold" />
+                            <span>Write Reply</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleReadOfficerQuestion(
+                                extractOfficerReplyPrompt(selectedGrievance)
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 h-10 px-3 rounded-md border border-[#FCD34D] bg-white hover:bg-[#FEF3C7] text-[#92400E] text-xs font-bold cursor-pointer"
+                          >
+                            <SpeakerHigh size={15} weight="bold" />
+                            <span>Listen</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {!needsCitizenReply(selectedGrievance) &&
+                      selectedGrievance.citizenReplyStatus === "REPLIED" &&
+                      (() => {
+                        const lastReply = extractLatestCitizenReply(selectedGrievance);
+                        return (
+                          <div className="rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 text-xs space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-[#065F46]">
+                                Your Reply Was Sent to the Officer
+                              </span>
+                              {lastReply && (
+                                <span className="rounded border border-[#A7F3D0] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#138808]">
+                                  {lastReply.inputMode === "VOICE" ? "VOICE REPLY" : "TEXT REPLY"}
+                                </span>
+                              )}
+                            </div>
+                            {lastReply && (
+                              <p className="text-[#065F46] leading-snug">{lastReply.message}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     {(selectedGrievance.isGrouped ||
                       (selectedGrievance.linkedReportsCount ?? selectedGrievance.incidentMemberCount ?? 1) > 1 ||
                       (selectedGrievance.incidentRootGrievanceId &&
@@ -1041,40 +1230,6 @@ export default function CitizenDashboardWorkspace() {
                       refreshSignal={timelineRefreshSignal}
                     />
 
-                    {(selectedGrievance.citizenReplyStatus === "AWAITING_REPLY" ||
-                      selectedGrievance.citizenReplyStatus === "REMINDER_SENT" ||
-                      selectedGrievance.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION") &&
-                      !isResolvedTicket(selectedGrievance.status) && (
-                        <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-[#92400E]">
-                              Officer Requested Your Reply or Confirmation
-                            </span>
-                            <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
-                              Stay Open (No Reply)
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#78350F]">
-                            Your complaint stays open until you confirm the issue is fixed. Share an update or tell us if the problem is resolved.
-                          </p>
-                          <textarea
-                            rows={2}
-                            value={citizenReplyText}
-                            onChange={(e) => setCitizenReplyText(e.target.value)}
-                            placeholder="Write your reply for the assigned officer..."
-                            className="w-full rounded-md border border-[#FDE68A] bg-white px-3 py-2 text-xs text-[#18181B] placeholder:text-[#71717A] focus:border-[#B45309] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={citizenReplyBusy}
-                            onClick={() => void handleCitizenReply(selectedGrievance)}
-                            className="h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
-                          >
-                            {citizenReplyBusy ? "Sending Reply…" : "Send Reply to Officer"}
-                          </button>
-                        </div>
-                      )}
-
                     {citizenReplyNotice && (
                       <div
                         role="status"
@@ -1131,6 +1286,24 @@ export default function CitizenDashboardWorkspace() {
           {session?.email && <ChangePasswordCard userEmail={session.email} />}
         </main>
       </CitizenAuthGate>
+
+      {selectedGrievance && replyDialogState.open && (
+        <CitizenReplyDialog
+          key={`${selectedGrievance.id}-${replyDialogState.mode}`}
+          open={replyDialogState.open}
+          ticketId={selectedGrievance.id}
+          officerName={selectedGrievance.assignedAuthorityName}
+          officerQuestion={extractOfficerReplyPrompt(selectedGrievance)}
+          initialMode={replyDialogState.mode}
+          submitting={citizenReplyBusy}
+          errorMsg={citizenReplyError}
+          onClose={() => {
+            setReplyDialogState({ open: false, mode: "TEXT" });
+            setCitizenReplyError("");
+          }}
+          onSubmit={(payload) => handleCitizenReplySubmit(selectedGrievance, payload)}
+        />
+      )}
 
       <GovFooter />
     </div>

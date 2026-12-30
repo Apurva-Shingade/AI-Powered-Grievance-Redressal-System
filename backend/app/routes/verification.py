@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session, joinedload
 
-from app.auth.dependencies import get_current_user, require_admin
+from app.auth.dependencies import get_admin_authority, get_current_user, require_admin
 from app.core.resilience import rate_limit
 from app.db import models, schemas
 from app.db.connection import SessionLocal, get_db
@@ -158,9 +158,16 @@ def human_review_verification(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    """Sole human reviewer gate to approve repair closure (`CLOSED`) or request clearer evidence."""
+    """Sole human reviewer gate: only District Authority may approve repair closure (`CLOSED`)."""
     verification = _resolve_verification(db, verification_ref)
     _ensure_admin_scope(verification.grievance, admin, db)
+    if payload.human_decision == "APPROVED":
+        authority = get_admin_authority(db, admin)
+        if authority.tier_level != "DISTRICT" and not authority.is_apex:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the District Authority (Rank #1) can approve repair verification and close a case.",
+            )
     try:
         updated = review_repair_verification(
             db,

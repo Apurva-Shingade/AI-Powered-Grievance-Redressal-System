@@ -32,6 +32,7 @@ import {
 
 interface FieldVerificationPanelProps {
   grievance: SimulatedGrievance;
+  canApprove?: boolean;
   onVerificationChanged?: () => void;
 }
 
@@ -75,6 +76,7 @@ function isSafeExternalUrl(url?: string): url is string {
 
 export default function FieldVerificationPanel({
   grievance,
+  canApprove = false,
   onVerificationChanged,
 }: FieldVerificationPanelProps) {
   const [verifications, setVerifications] = useState<RepairVerificationItem[]>([]);
@@ -634,16 +636,26 @@ export default function FieldVerificationPanel({
                   placeholder="Optional reviewer note (recorded in audit ledger)…"
                   className="h-9 w-full rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-xs text-[#0B2545] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
                 />
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={reviewing}
-                    onClick={() => void handleHumanReview("APPROVED")}
-                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                  >
-                    <CheckCircle2 size={14} />
-                    <span>Approve</span>
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canApprove ? (
+                    <button
+                      type="button"
+                      disabled={reviewing}
+                      onClick={() => void handleHumanReview("APPROVED")}
+                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <CheckCircle2 size={14} />
+                      <span>Approve</span>
+                    </button>
+                  ) : (
+                    <span
+                      title="Only the District Authority (Rank #1) can approve repair verification and close a case."
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#E2DED5] bg-[#F7F5F0] text-[#4B5563] text-xs font-semibold cursor-not-allowed"
+                    >
+                      <ShieldAlert size={14} className="text-[#B45309]" />
+                      <span>Approval Restricted to District Authority</span>
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={reviewing}

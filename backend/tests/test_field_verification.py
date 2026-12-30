@@ -482,6 +482,14 @@ class FieldVerificationTests(unittest.TestCase):
                 404,
             )
 
+            # Local body (non-District) cannot APPROVE verification even on its own ticket (403)
+            local_approve_res = client.patch(
+                f"/api/verifications/{v1_id}/review",
+                headers=self._headers(self.pwd_token),
+                json={"human_decision": "APPROVED"},
+            )
+            self.assertEqual(local_approve_res.status_code, 403, local_approve_res.text)
+
             # Request clearer evidence on dark photo verification
             rej_res = client.patch(
                 f"/api/verifications/{v4_id}/review",

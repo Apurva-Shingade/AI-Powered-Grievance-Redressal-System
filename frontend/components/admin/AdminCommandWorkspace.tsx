@@ -2405,6 +2405,7 @@ export default function AdminCommandWorkspace({
 
               <FieldVerificationPanel
                 grievance={inspected}
+                canApprove={tierLevel === "DISTRICT"}
                 onVerificationChanged={() => {
                   void refreshBackend();
                 }}
@@ -2455,6 +2456,42 @@ export default function AdminCommandWorkspace({
                   <p className="text-xs text-[#78350F]">
                     Need the citizen to confirm a repair or share extra details? Mark this case as waiting — no reply never closes a case automatically.
                   </p>
+                  {(() => {
+                    const replyEvents = (inspected.events || []).filter(
+                      (ev) => ev.eventType === "CITIZEN_REPLY_RECEIVED"
+                    );
+                    const latestReply = replyEvents[replyEvents.length - 1];
+                    if (!latestReply) return null;
+                    const modeLabel =
+                      latestReply.metadata?.input_mode === "VOICE" ||
+                      latestReply.message.toLowerCase().includes("via voice")
+                        ? "VOICE"
+                        : "TEXT";
+                    const replyBody =
+                      typeof latestReply.metadata?.reply_message === "string"
+                        ? latestReply.metadata.reply_message
+                        : latestReply.message;
+                    return (
+                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-3 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-[#065F46]">
+                            Latest Citizen Reply
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded border border-[#A7F3D0] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#138808]">
+                              {modeLabel}
+                            </span>
+                            <span className="font-mono text-[10px] text-[#065F46]">
+                              {formatCivicDate(latestReply.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="text-[#0B2545] font-medium leading-relaxed">
+                          {replyBody}
+                        </p>
+                      </div>
+                    );
+                  })()}
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       type="text"

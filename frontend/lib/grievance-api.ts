@@ -2730,25 +2730,37 @@ export async function markAwaitingCitizenReplyApi(
 
 export async function submitCitizenReplyApi(
   grievanceId: number | string,
-  message: string
+  message: string,
+  options?: { inputMode?: "TEXT" | "VOICE"; language?: "en" | "hi" | "mr" }
 ): Promise<{
   grievanceDbId: number;
   status: string;
   citizenReplyStatus: CitizenReplyStatus;
+  inputMode?: "TEXT" | "VOICE";
+  language?: "en" | "hi" | "mr";
+  replyMessage?: string;
   message: string;
 }> {
   const { data } = await api.post<{
     grievance_db_id: number;
     status: string;
     citizen_reply_status: CitizenReplyStatus;
+    input_mode?: "TEXT" | "VOICE";
+    language?: "en" | "hi" | "mr";
+    reply_message?: string;
     message: string;
   }>(`/api/grievances/${encodeURIComponent(String(grievanceId))}/citizen-reply`, {
     message,
+    input_mode: options?.inputMode ?? "TEXT",
+    language: options?.language ?? "en",
   });
   return {
     grievanceDbId: Number(data.grievance_db_id),
     status: data.status,
     citizenReplyStatus: data.citizen_reply_status,
+    inputMode: data.input_mode,
+    language: data.language,
+    replyMessage: data.reply_message,
     message: data.message,
   };
 }

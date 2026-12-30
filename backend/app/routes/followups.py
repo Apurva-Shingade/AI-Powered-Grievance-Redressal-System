@@ -137,12 +137,21 @@ def submit_citizen_reply(
             grievance.id,
             actor_user=current_user,
             message=payload.message,
+            input_mode=payload.input_mode,
+            language=payload.language,
         )
         return {
             "grievance_db_id": updated.id,
             "status": updated.status,
             "citizen_reply_status": updated.citizen_reply_status,
-            "message": "Your reply has been sent to the assigned officer.",
+            "input_mode": payload.input_mode,
+            "language": payload.language,
+            "reply_message": " ".join((payload.message or "").split())[:1500],
+            "message": (
+                "Your voice reply has been sent to the assigned officer."
+                if payload.input_mode == "VOICE"
+                else "Your reply has been sent to the assigned officer."
+            ),
         }
     except FollowupNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

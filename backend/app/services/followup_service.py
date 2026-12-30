@@ -80,6 +80,7 @@ def mark_awaiting_reply(
     grievance = (
         db.query(models.Grievance)
         .options(
+            joinedload(models.Grievance.user),
             joinedload(models.Grievance.triage),
             selectinload(models.Grievance.incident_membership),
         )
@@ -133,7 +134,33 @@ def mark_awaiting_reply(
             event_metadata={
                 "citizen_reply_status": "AWAITING_REPLY",
                 "awaiting_reply_since": now.isoformat(),
+                "note": clean_note,
             },
+            created_at=datetime.utcnow(),
+        )
+    )
+    citizen_recipient = (
+        "PROTECTED_CITIZEN"
+        if grievance.identity_protected
+        else (
+            grievance.user.email
+            if grievance.user and grievance.user.email
+            else f"citizen-{grievance.id}@lokvani.local"
+        )
+    )
+    db.add(
+        models.NotificationLog(
+            grievance_id=grievance.id,
+            recipient=citizen_recipient[:180],
+            recipient_role="CITIZEN",
+            channel="EMAIL",
+            delivery_status="SIMULATED_SENT",
+            subject=f"[{ticket_code}] Officer Requested Your Reply",
+            message_preview=(
+                f"Officer message on {ticket_code}: {clean_note}. "
+                f"Reply by voice or text on your Citizen Dashboard. {HARD_INVARIANT_NOTE}"
+            )[:1000],
+            execution_ms=1.8,
             created_at=datetime.utcnow(),
         )
     )
@@ -157,12 +184,14 @@ def record_citizen_reply(
     *,
     actor_user: models.User,
     message: str,
+    input_mode: str = "TEXT",
+    language: str = "en",
 ) -> models.Grievance:
-    """Record a citizen's clarification or repair feedback while leaving final closure to the officer."""
+    """Record a citizen's text or voice reply while notifying the assigned officer."""
     grievance = (
         db.query(models.Grievance)
         .options(
-            joinedload(models.Grievance.triage),
+            joinedload(models.Grievance.triage).joinedload(models.GrievanceTriage.authority),
             selectinload(models.Grievance.incident_membership),
         )
         .filter(models.Grievance.id == grievance_id)
@@ -173,7 +202,11 @@ def record_citizen_reply(
 
     clean_msg = " ".join((message or "").split())[:1500]
     if len(clean_msg) < 2:
-        raise FollowupConflictError("Please enter a short reply message.")
+        raise FollowupConflictError("Please enter or dictate a short reply message.")
+
+    mode_norm = "VOICE" if str(input_mode).upper() == "VOICE" else "TEXT"
+    lang_norm = language if language in {"en", "hi", "mr"} else "en"
+    lang_tag = {"en": "en-IN", "hi": "hi-IN", "mr": "mr-IN"}[lang_norm]
 
     now = datetime.utcnow()
     grievance.citizen_reply_status = "REPLIED"
@@ -186,13 +219,23 @@ def record_citizen_reply(
         else grievance.root_incident_id
     )
     ticket_code = format_ticket_code(grievance.id)
+    event_msg = (
+        f"Citizen replied via voice ({lang_tag}) on {ticket_code}: {clean_msg}"
+        if mode_norm == "VOICE"
+        else f"Citizen replied on {ticket_code}: {clean_msg}"
+    )
+
     db.add(
         models.GrievanceAction(
             grievance_id=grievance.id,
             actor=safe_actor,
             actor_user_id=None if grievance.identity_protected else actor_user.id,
             action="CITIZEN_REPLY_RECEIVED",
-            details={"message": clean_msg},
+            details={
+                "message": clean_msg,
+                "input_mode": mode_norm,
+                "language": lang_norm,
+            },
             created_at=now,
         )
     )
@@ -204,8 +247,40 @@ def record_citizen_reply(
             actor=safe_actor,
             previous_status=grievance.status,
             new_status=grievance.status,
-            message=f"Citizen replied on {ticket_code}: {clean_msg}",
-            event_metadata={"citizen_reply_status": "REPLIED"},
+            message=event_msg,
+            event_metadata={
+                "citizen_reply_status": "REPLIED",
+                "input_mode": mode_norm,
+                "language": lang_norm,
+                "reply_message": clean_msg,
+            },
+            created_at=now,
+        )
+    )
+
+    officer_email = (
+        grievance.current_owner_email
+        or (
+            grievance.triage.authority.contact_email
+            if grievance.triage and grievance.triage.authority
+            else None
+        )
+        or "duty.officer@nanded.gov.in"
+    )
+    db.add(
+        models.NotificationLog(
+            grievance_id=grievance.id,
+            recipient=officer_email[:180],
+            recipient_role=grievance.owner_role or "DUTY_OFFICER",
+            channel="EMAIL",
+            delivery_status="SIMULATED_SENT",
+            subject=(
+                f"[{ticket_code}] Citizen Voice Reply Received"
+                if mode_norm == "VOICE"
+                else f"[{ticket_code}] Citizen Reply Received"
+            ),
+            message_preview=event_msg[:1000],
+            execution_ms=2.1,
             created_at=now,
         )
     )

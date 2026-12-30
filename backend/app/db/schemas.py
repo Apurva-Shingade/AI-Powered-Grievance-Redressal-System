@@ -1185,6 +1185,8 @@ class MarkAwaitingReplyResponse(BaseModel):
 
 class CitizenReplyRequest(BaseModel):
     message: str = Field(min_length=2, max_length=1500)
+    input_mode: Literal["TEXT", "VOICE"] = "TEXT"
+    language: Literal["en", "hi", "mr"] = "en"
 
 
 class SilentFollowupItemResponse(BaseModel):
