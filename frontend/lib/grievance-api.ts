@@ -170,6 +170,10 @@ interface ApiGrievance {
   category_id?: string | null;
   department_id?: string | null;
   policy_version_applied?: number | null;
+  policy_version_label?: string | null;
+  policy_version_reason?: string | null;
+  policy_version_source?: string | null;
+  matched_policy_category_id?: string | null;
   missing_fields_json?: PolicyFieldSchema[] | null;
   invalid_fields_json?: PolicyFieldSchema[] | null;
   custom_fields_json?: Record<string, unknown> | null;
@@ -494,6 +498,12 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
       value.policy_version_applied !== null && value.policy_version_applied !== undefined
         ? Number(value.policy_version_applied)
         : undefined,
+    policyVersionLabel:
+      value.policy_version_label ||
+      `V${value.policy_version_applied ?? 1}`,
+    policyVersionReason: value.policy_version_reason || undefined,
+    policyVersionSource: value.policy_version_source || undefined,
+    matchedPolicyCategoryId: value.matched_policy_category_id || undefined,
     missingFieldsJson: Array.isArray(value.missing_fields_json) ? value.missing_fields_json : [],
     invalidFieldsJson: Array.isArray(value.invalid_fields_json) ? value.invalid_fields_json : [],
     customFieldsJson: value.custom_fields_json || {},

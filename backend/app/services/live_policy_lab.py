@@ -1934,3 +1934,201 @@ def reset_to_v1_baseline(
             f"{len(dept_rows)} departments). Re-evaluated {migrated_count} open ticket(s)."
         ),
     }
+
+
+_POLICY_CATALOG_CACHE: Optional[dict[str, Any]] = None
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "near", "from", "that", "this", "have", "has",
+    "been", "are", "was", "were", "not", "our", "your", "into", "onto", "over",
+    "under", "since", "very", "here", "there", "please", "urgent", "issue",
+    "issues", "problem", "complaint", "report", "reported", "road", "area",
+    "services", "service", "public", "related", "grievances", "grievance",
+    "government", "general", "other", "in", "on", "at", "of", "to", "a", "an",
+})
+_V2_FIELD_KEYS = frozenset({"landmark", "affected_sites", "recurring", "impact"})
+_V3_FIELD_KEYS = frozenset({"time_band", "access_blocked"})
+_V4_FIELD_KEYS = frozenset({"days_seen", "channel"})
+
+
+def _tokenize_policy_text(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for tok in re.findall(r"[a-z0-9]+", (text or "").casefold()):
+        if len(tok) < 3 or tok in _STOPWORDS:
+            continue
+        tokens.add(tok)
+        if len(tok) >= 5 and tok.endswith("s") and not tok.endswith("ss"):
+            tokens.add(tok[:-1])
+    return tokens
+
+
+def _load_policy_version_catalog() -> dict[str, Any]:
+    """Load read-only V1-V4 category origins & schema metadata from the supplied CSV snapshots."""
+    global _POLICY_CATALOG_CACHE
+    if _POLICY_CATALOG_CACHE is not None:
+        return _POLICY_CATALOG_CACHE
+
+    sources: list[tuple[int, Path]] = [
+        (1, config.BACKEND_DIR / "data" / "grievance_category_master.csv"),
+        (2, config.POLICY_UPDATES_DIR / "V2" / "grievance_category_master.csv"),
+        (3, config.POLICY_UPDATES_DIR / "V3" / "grievance_category_master.csv"),
+        (4, config.POLICY_UPDATES_DIR / "V4" / "grievance_category_master.csv"),
+    ]
+    by_category_id: dict[str, dict[str, Any]] = {}
+    match_entries: list[dict[str, Any]] = []
+
+    for ver, csv_path in sources:
+        if not csv_path.is_file():
+            continue
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                cid = (row.get("category_id") or "").strip().upper()
+                if not cid or cid in by_category_id:
+                    continue
+                cat_name = (row.get("category") or "").strip()
+                sub_name = (row.get("subcategory") or "").strip()
+                dept_id = (row.get("responsible_department_id") or "").strip()
+                ev_mode = (row.get("evidence_mode") or "default").strip() or "default"
+                esc_hours = (row.get("escalation_hours") or config.DEFAULT_ESCALATION_HOURS).strip()
+                entry = {
+                    "category_id": cid,
+                    "origin_version": ver,
+                    "origin_tag": f"V{ver}",
+                    "category": cat_name,
+                    "subcategory": sub_name,
+                    "department_id": dept_id,
+                    "evidence_mode": ev_mode,
+                    "escalation_hours": esc_hours,
+                    "sub_phrase": sub_name.casefold(),
+                    "cat_phrase": cat_name.casefold(),
+                    "sub_tokens": _tokenize_policy_text(sub_name),
+                    "all_tokens": _tokenize_policy_text(f"{cat_name} {sub_name}"),
+                }
+                by_category_id[cid] = entry
+                match_entries.append(entry)
+
+    _POLICY_CATALOG_CACHE = {
+        "by_category_id": by_category_id,
+        "entries": match_entries,
+    }
+    return _POLICY_CATALOG_CACHE
+
+
+def classify_complaint_policy_version(
+    description: str,
+    *,
+    category_id: Optional[str] = None,
+    category_name: Optional[str] = None,
+    custom_fields: Optional[dict[str, Any]] = None,
+    active_version: int = 1,
+) -> dict[str, Any]:
+    """Deterministically label a submitted complaint as V1, V2, V3, or V4 from the supplied CSV snapshots."""
+    catalog = _load_policy_version_catalog()
+    by_cid: dict[str, dict[str, Any]] = catalog["by_category_id"]
+    entries: list[dict[str, Any]] = catalog["entries"]
+
+    active_int = max(1, min(4, int(active_version or 1)))
+    text_lower = " ".join((description or "").strip().split()).casefold()
+    text_tokens = _tokenize_policy_text(f"{description or ''} {category_name or ''}")
+    cf = custom_fields or {}
+    provided_keys = {
+        str(k).strip().casefold()
+        for k, v in cf.items()
+        if v is not None and (not isinstance(v, str) or v.strip() != "")
+    }
+
+    # 1. Explicit schema field origin (V4 > V3 > V2)
+    field_origin = 1
+    matched_field_key: Optional[str] = None
+    for key in sorted(provided_keys):
+        if key in _V4_FIELD_KEYS and field_origin < 4:
+            field_origin = 4
+            matched_field_key = key
+        elif key in _V3_FIELD_KEYS and field_origin < 3:
+            field_origin = 3
+            matched_field_key = key
+        elif key in _V2_FIELD_KEYS and field_origin < 2:
+            field_origin = 2
+            matched_field_key = key
+
+    # 2. Explicit category_id match from supplied CSVs
+    matched_entry: Optional[dict[str, Any]] = None
+    if category_id:
+        explicit = by_cid.get(category_id.strip().upper())
+        if explicit is not None:
+            matched_entry = explicit
+
+    # 3. Free-text match against supplied V1-V4 CSV categories & subcategories
+    #    Prefer newly introduced exact subcategory phrases / highest token overlap (tie-breaking on higher version)
+    if matched_entry is None and text_lower:
+        best_score = 0.0
+        for item in entries:
+            score = 0.0
+            sub_phrase = item["sub_phrase"]
+            if sub_phrase and len(sub_phrase) >= 6 and sub_phrase in text_lower:
+                score = 10.0 + len(sub_phrase) * 0.01
+            else:
+                sub_toks: set[str] = item["sub_tokens"]
+                if sub_toks:
+                    overlap = len(sub_toks & text_tokens)
+                    if overlap >= 2:
+                        score = overlap * 2.5 + (overlap / len(sub_toks)) * 2.0
+                    elif overlap == 1 and len(sub_toks) == 1:
+                        score = 2.6
+                if score == 0.0 and item["origin_version"] == 1:
+                    all_toks: set[str] = item["all_tokens"]
+                    cat_overlap = len(all_toks & text_tokens)
+                    if cat_overlap >= 1:
+                        score = 1.0 + cat_overlap * 0.25
+            if score > best_score or (
+                score > 0.0
+                and abs(score - best_score) < 1e-6
+                and matched_entry is not None
+                and item["origin_version"] > matched_entry["origin_version"]
+            ):
+                best_score = score
+                matched_entry = item
+
+    cat_origin = int(matched_entry["origin_version"]) if matched_entry else 1
+    effective_origin = max(cat_origin, field_origin)
+    final_version = max(active_int, effective_origin)
+    final_tag = f"V{final_version}"
+
+    if matched_entry is not None and cat_origin >= field_origin and cat_origin > 1:
+        source = "csv_category_match"
+        reason = (
+            f"Agent labelled {final_tag}: matched {matched_entry['category_id']} "
+            f"({matched_entry['subcategory'] or matched_entry['category']}) introduced in "
+            f"V{cat_origin}/grievance_category_master.csv."
+        )
+    elif field_origin > 1 and matched_field_key:
+        source = "schema_field_match"
+        reason = (
+            f"Agent labelled {final_tag}: uses required field '{matched_field_key}' "
+            f"introduced in V{field_origin}/fields.csv."
+        )
+    elif active_int > 1:
+        source = "active_snapshot"
+        reason = (
+            f"Agent labelled {final_tag}: evaluated under active policy snapshot V{active_int}"
+            + (f" ({matched_entry['category_id']})." if matched_entry else ".")
+        )
+    else:
+        source = "active_snapshot"
+        reason = (
+            f"Agent labelled V1: matched baseline V1 category"
+            + (f" {matched_entry['category_id']} ({matched_entry['subcategory'] or matched_entry['category']})." if matched_entry else " under active V1 snapshot.")
+        )
+
+    return {
+        "policy_version_label": final_tag,
+        "policy_version_number": final_version,
+        "csv_origin_version": f"V{effective_origin}",
+        "active_policy_version": f"V{active_int}",
+        "policy_version_source": source,
+        "policy_version_reason": reason,
+        "matched_category_id": matched_entry["category_id"] if matched_entry else None,
+        "matched_category_name": matched_entry["category"] if matched_entry else None,
+        "matched_subcategory": matched_entry["subcategory"] if matched_entry else None,
+        "evidence_mode": matched_entry["evidence_mode"] if matched_entry else "default",
+        "escalation_hours": matched_entry["escalation_hours"] if matched_entry else config.DEFAULT_ESCALATION_HOURS,
+    }

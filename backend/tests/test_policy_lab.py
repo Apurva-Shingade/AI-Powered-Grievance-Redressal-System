@@ -500,6 +500,59 @@ class LivePolicyLabTests(unittest.TestCase):
             self.assertEqual(v2_again.json()["status"], "APPLIED")
             self.assertEqual(v2_again.json()["version_tag"], "V2")
 
+    def test_07_agent_auto_labels_complaints_v1_v2_v3_v4_from_csvs(self) -> None:
+        from app.services.live_policy_lab import classify_complaint_policy_version
+
+        # Reset active version to V1 to prove agent distinguishes V1/V2/V3/V4 from CSVs directly
+        cases = [
+            ("Large pothole on main road near bus stand", "V1", "C001"),
+            ("Broken bridge railing near river crossing", "V2", "C031"),
+            ("Missing manhole cover on crowded market lane", "V3", "C043"),
+            ("Water meter leak flooding front yard in Nanded", "V4", "C052"),
+            ("Pension interruption for senior citizen beneficiary", "V4", "C059"),
+        ]
+        for text, expected_label, expected_cid in cases:
+            result = classify_complaint_policy_version(text, active_version=1)
+            self.assertEqual(result["policy_version_label"], expected_label, (text, result))
+            self.assertEqual(result["matched_category_id"], expected_cid, (text, result))
+
+        # Schema field origin lifts label cleanly even on generic complaint text
+        f_res = classify_complaint_policy_version(
+            "Road pothole near station",
+            custom_fields={"days_seen": 12},
+            active_version=1,
+        )
+        self.assertEqual(f_res["policy_version_label"], "V4")
+        self.assertEqual(f_res["policy_version_source"], "schema_field_match")
+
+        # End-to-end submission persists POLICY_VERSION_LABELLED event and exposes label in response
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            client.post("/api/policy/lab/activate/V1", headers=self._headers(self.district_token))
+            sub = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Missing manhole cover on crowded market lane in Nanded",
+                    "ward": "Vazirabad",
+                    "region": "Vazirabad",
+                    "latitude": 19.1680,
+                    "longitude": 77.3180,
+                    "source": "Web Portal",
+                    "language": "en",
+                },
+            )
+            self.assertEqual(sub.status_code, 201, sub.text)
+            ticket = sub.json()
+            self.assertEqual(ticket["policy_version_label"], "V3")
+            self.assertEqual(ticket["matched_policy_category_id"], "C043")
+            self.assertIn("V3", ticket["policy_version_reason"])
+            self.assertTrue(
+                any(ev["event_type"] == "POLICY_VERSION_LABELLED" for ev in ticket["events"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -246,6 +246,10 @@ class GrievanceResponse(BaseModel):
     category_id: Optional[str] = None
     department_id: Optional[str] = None
     policy_version_applied: Optional[int] = None
+    policy_version_label: str = "V1"
+    policy_version_reason: Optional[str] = None
+    policy_version_source: Optional[str] = None
+    matched_policy_category_id: Optional[str] = None
     missing_fields_json: list[dict[str, Any]] = Field(default_factory=list)
     invalid_fields_json: list[dict[str, Any]] = Field(default_factory=list)
     custom_fields_json: dict[str, Any] = Field(default_factory=dict)

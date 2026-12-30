@@ -44,6 +44,7 @@ import {
   formatCaseAgePlain,
   formatCivicDate,
   formatPlainStatusLabel,
+  getPolicyVersionBadgeClass,
   parseUtcTimestamp,
   useGrievancesStore,
   type SimulatedGrievance,
@@ -609,6 +610,13 @@ export default function CitizenDashboardWorkspace() {
                           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                             <div className="flex items-center gap-2 caption-3">
                               <span className="font-mono text-[#0B2545]">{g.id}</span>
+                              <span
+                                className={`font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded border ${getPolicyVersionBadgeClass(
+                                  g.policyVersionLabel
+                                )}`}
+                              >
+                                {g.policyVersionLabel || `V${g.policyVersionApplied ?? 1}`}
+                              </span>
                               <span className="text-[#D1CCC0]">/</span>
                               <span className="text-[#133B6B]">{g.category}</span>
                             </div>
@@ -716,9 +724,19 @@ export default function CitizenDashboardWorkspace() {
                   <div className="rounded-xl bg-white border border-[#E2DED5] p-6 space-y-4 shadow-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DED5] pb-3.5">
                       <div>
-                        <span className="font-mono caption-3 text-[#133B6B]">
-                          {selectedGrievance.id} · {selectedGrievance.tierLabel}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono caption-3 text-[#133B6B]">
+                            {selectedGrievance.id} · {selectedGrievance.tierLabel}
+                          </span>
+                          <span
+                            title={selectedGrievance.policyVersionReason}
+                            className={`font-mono text-[11px] font-extrabold px-2 py-0.5 rounded border ${getPolicyVersionBadgeClass(
+                              selectedGrievance.policyVersionLabel
+                            )}`}
+                          >
+                            Policy {selectedGrievance.policyVersionLabel || `V${selectedGrievance.policyVersionApplied ?? 1}`}
+                          </span>
+                        </div>
                         <h3 className="heading-5 text-[#0B2545] mt-0.5">
                           {selectedGrievance.category}
                         </h3>

@@ -370,6 +370,10 @@ export interface SimulatedGrievance {
   categoryId?: string;
   departmentId?: string;
   policyVersionApplied?: number;
+  policyVersionLabel?: string;
+  policyVersionReason?: string;
+  policyVersionSource?: string;
+  matchedPolicyCategoryId?: string;
   missingFieldsJson?: PolicyFieldSchema[];
   invalidFieldsJson?: PolicyFieldSchema[];
   customFieldsJson?: Record<string, unknown>;
@@ -790,6 +794,19 @@ export function parseUtcTimestamp(iso?: string): Date | null {
       : trimmed;
   const parsed = new Date(normalized);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function getPolicyVersionBadgeClass(label?: string): string {
+  switch ((label || "V1").toUpperCase()) {
+    case "V4":
+      return "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]";
+    case "V3":
+      return "border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]";
+    case "V2":
+      return "border-[#BFDBFE] bg-[#EFF6FF] text-[#133B6B]";
+    default:
+      return "border-[#D1CCC0] bg-[#F7F5F0] text-[#0B2545]";
+  }
 }
 
 export function formatCivicDate(iso?: string): string {

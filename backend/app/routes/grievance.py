@@ -42,6 +42,7 @@ from app.services.live_policy_lab import (
     SnapshotDepartment,
     _ensure_authority_for_department,
     advance_case_escalation,
+    classify_complaint_policy_version,
     load_active_field_defs_from_db,
     resolve_effective_rule_for_case,
     validate_answers_against_fields,
@@ -283,6 +284,13 @@ def _grievance_payload(
     )
     is_dismantled = bool(triage and triage.tier == "TYPE_3_INVALID")
     dismantled_reason = (triage.ai_reasoning if (is_dismantled and triage) else None)
+    ver_action = next((action for action in reversed(grievance.actions) if action.action == "POLICY_VERSION_LABELLED"), None)
+    ver_details = (ver_action.details or {}) if ver_action else {}
+    active_num = int(grievance.policy_version_applied or 1)
+    pv_label = str(ver_details.get("policy_version_label") or f"V{active_num}")
+    pv_reason = ver_details.get("policy_version_reason") or f"Evaluated under Policy V{active_num}."
+    pv_source = ver_details.get("policy_version_source") or "active_snapshot"
+    pv_matched_cid = ver_details.get("matched_category_id") or grievance.category_id
     tasks = list(grievance.tasks or [])
     required_tasks = [t for t in tasks if t.is_required]
     safe_description = (
@@ -346,6 +354,10 @@ def _grievance_payload(
         "category_id": grievance.category_id,
         "department_id": grievance.department_id,
         "policy_version_applied": grievance.policy_version_applied,
+        "policy_version_label": pv_label,
+        "policy_version_reason": pv_reason,
+        "policy_version_source": pv_source,
+        "matched_policy_category_id": pv_matched_cid,
         "missing_fields_json": list(grievance.missing_fields_json or []),
         "invalid_fields_json": list(grievance.invalid_fields_json or []),
         "custom_fields_json": dict(grievance.custom_fields_json or {}),
@@ -1172,6 +1184,46 @@ def _process_grievance_submission(
             else "Queried mock_grievance_history & live ChromaDB; no historical precedent above threshold."
         )
         decomposed_tasks = policy_result.get("decomposed_tasks") or []
+        pv_info = classify_complaint_policy_version(
+            payload.description,
+            category_id=payload.category_id,
+            category_name=triage.get("category"),
+            custom_fields=custom_fields_dict,
+            active_version=int(grievance.policy_version_applied or 1),
+        )
+        db.add(
+            models.GrievanceAction(
+                grievance_id=grievance.id,
+                actor=AI_ACTOR,
+                action="POLICY_VERSION_LABELLED",
+                details={
+                    "policy_version_label": pv_info["policy_version_label"],
+                    "policy_version_number": pv_info["policy_version_number"],
+                    "csv_origin_version": pv_info["csv_origin_version"],
+                    "active_policy_version": pv_info["active_policy_version"],
+                    "policy_version_source": pv_info["policy_version_source"],
+                    "policy_version_reason": pv_info["policy_version_reason"],
+                    "matched_category_id": pv_info["matched_category_id"],
+                },
+            )
+        )
+        db.add(
+            models.GrievanceEvent(
+                grievance_id=grievance.id,
+                root_incident_id=root_incident.id,
+                event_type="POLICY_VERSION_LABELLED",
+                actor=AI_ACTOR,
+                previous_status=status_value,
+                new_status=status_value,
+                message=pv_info["policy_version_reason"],
+                event_metadata={
+                    "policy_version_label": pv_info["policy_version_label"],
+                    "csv_origin_version": pv_info["csv_origin_version"],
+                    "active_policy_version": pv_info["active_policy_version"],
+                    "matched_category_id": pv_info["matched_category_id"],
+                },
+            )
+        )
         from app.services.policy_gate import blocked_actions_for_signals
 
         retrieved_injection = any(bool(item.get("prompt_injection_neutralized")) for item in precedents)
@@ -1290,7 +1342,10 @@ def _process_grievance_submission(
                 "node": "3_tier_policy_gate",
                 "duration_ms": gate_only_ms,
                 "status": trace_badge,
-                "summary": f"LangGraph policy gate evaluated {policy_tier_norm} -> decision {trace_decision}.{decomposed_clause}{security_clause}",
+                "summary": (
+                    f"LangGraph policy gate evaluated {policy_tier_norm} [{pv_info['policy_version_label']}] -> "
+                    f"decision {trace_decision}.{decomposed_clause}{security_clause}"
+                ),
             },
             {
                 "node": "tool_dispatch",

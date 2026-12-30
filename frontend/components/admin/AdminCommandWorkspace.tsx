@@ -99,6 +99,7 @@ import {
   formatCivicDate,
   formatPlainStatusLabel,
   getChecklistForGrievance,
+  getPolicyVersionBadgeClass,
   useAuthoritiesStore,
   useGrievancesStore,
   type AuthorityNode,
@@ -1362,6 +1363,14 @@ export default function AdminCommandWorkspace({
                           {g.id}
                         </span>
                         <span
+                          title={g.policyVersionReason}
+                          className={`font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${getPolicyVersionBadgeClass(
+                            g.policyVersionLabel
+                          )}`}
+                        >
+                          {g.policyVersionLabel || `V${g.policyVersionApplied ?? 1}`}
+                        </span>
+                        <span
                           className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${tierBadge(
                             g.tier
                           )}`}
@@ -2302,6 +2311,14 @@ export default function AdminCommandWorkspace({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-sm font-extrabold text-[#0B2545]">
                     {inspected.id}
+                  </span>
+                  <span
+                    title={inspected.policyVersionReason}
+                    className={`font-mono text-xs font-extrabold px-2 py-0.5 rounded-md border ${getPolicyVersionBadgeClass(
+                      inspected.policyVersionLabel
+                    )}`}
+                  >
+                    Policy {inspected.policyVersionLabel || `V${inspected.policyVersionApplied ?? 1}`}
                   </span>
                   <span
                     className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${tierBadge(

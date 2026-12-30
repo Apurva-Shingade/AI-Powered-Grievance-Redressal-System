@@ -42,6 +42,7 @@ import {
   toBcp47Locale,
 } from "@/lib/language-detect";
 import {
+  getPolicyVersionBadgeClass,
   type SimulatedGrievance,
   type TriageEvaluationResult,
 } from "@/lib/grievance-store";
@@ -2050,13 +2051,32 @@ export default function GrievanceForm({
                       <CheckCircle2 size={18} />
                       Your Complaint Has Been Submitted
                     </span>
-                    <span
-                      data-testid="submitted-reference-number"
-                      className="font-mono text-sm font-bold px-3 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]"
-                    >
-                      {submittedGrievance.id}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        data-testid="submitted-policy-version-badge"
+                        className={`font-mono text-xs font-extrabold px-2.5 py-1 rounded-md border ${getPolicyVersionBadgeClass(
+                          submittedGrievance.policyVersionLabel
+                        )}`}
+                      >
+                        Policy {submittedGrievance.policyVersionLabel || `V${submittedGrievance.policyVersionApplied ?? 1}`}
+                      </span>
+                      <span
+                        data-testid="submitted-reference-number"
+                        className="font-mono text-sm font-bold px-3 py-1 rounded-md bg-white border border-[#A7F3D0] text-[#138808]"
+                      >
+                        {submittedGrievance.id}
+                      </span>
+                    </div>
                   </div>
+
+                  {submittedGrievance.policyVersionReason && (
+                    <div className="rounded-md border border-[#E2DED5] bg-white px-3.5 py-2 text-xs text-[#0B2545]">
+                      <strong className="font-mono">
+                        Agent Label ({submittedGrievance.policyVersionLabel || "V1"}):
+                      </strong>{" "}
+                      {submittedGrievance.policyVersionReason}
+                    </div>
+                  )}
 
                   <p className="text-[15px] text-[#0B2545] leading-relaxed">
                     Reference number <strong>{submittedGrievance.id}</strong> has been assigned to{" "}
