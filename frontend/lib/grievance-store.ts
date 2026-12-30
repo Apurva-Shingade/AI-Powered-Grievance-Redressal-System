@@ -1222,6 +1222,47 @@ export interface PolicyLabCasesResponse {
   cases: PolicyLabCaseItem[];
 }
 
+export interface GroupableComplaintItem {
+  id: number;
+  grievanceId: string;
+  category: string;
+  taluka: string;
+  locality: string;
+  status: string;
+  descriptionPreview: string;
+  createdAt: string;
+}
+
+export interface GroupedRootCauseReport {
+  reportId: string;
+  title: string;
+  locality: string;
+  patternType: "RECURRING_HOTSPOT" | "SINGLE_INCIDENT_CLUSTER";
+  patternExplanation: string;
+  dateSpanDays: number;
+  distinctIncidentsCount: number;
+  totalCasesCount: number;
+  categoriesInvolved: string[];
+  departmentsToInvolve: string[];
+  possibleRootCause: string;
+  uncertaintyNote: string;
+  recommendedInspection: string;
+  officerNote?: string | null;
+  engine: "gemini_synthesis" | "deterministic_rules";
+  citedCases: {
+    id: number;
+    grievanceId: string;
+    category: string;
+    locality: string;
+    status: string;
+    submittedAt: string;
+    descriptionPreview: string;
+  }[];
+  createdBy: string;
+  createdAt: string;
+  langfuseTraceUrl?: string | null;
+}
+
 export type TaskStatus =
   | "READY"
   | "BLOCKED"

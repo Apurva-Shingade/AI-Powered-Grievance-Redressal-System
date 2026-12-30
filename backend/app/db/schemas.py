@@ -1376,6 +1376,57 @@ class SeedHotspotDemoRequest(BaseModel):
     client_request_id: Optional[str] = Field(default=None, max_length=120)
 
 
+class GroupableComplaintItem(BaseModel):
+    id: int
+    grievance_id: str
+    category: str
+    taluka: str
+    locality: str
+    status: str
+    description_preview: str
+    created_at: datetime
+
+
+class GroupHotspotReportRequest(BaseModel):
+    grievance_ids: list[str] = Field(..., min_length=2, max_length=30)
+    title: Optional[str] = Field(default=None, max_length=160)
+    locality: Optional[str] = Field(default=None, max_length=160)
+    officer_note: Optional[str] = Field(default=None, max_length=600)
+    use_ai: bool = True
+
+
+class CitedCaseSummary(BaseModel):
+    id: int
+    grievance_id: str
+    category: str
+    locality: str
+    status: str
+    submitted_at: datetime
+    description_preview: str
+
+
+class GroupedRootCauseReportResponse(BaseModel):
+    report_id: str
+    title: str
+    locality: str
+    pattern_type: Literal["RECURRING_HOTSPOT", "SINGLE_INCIDENT_CLUSTER"]
+    pattern_explanation: str
+    date_span_days: int
+    distinct_incidents_count: int
+    total_cases_count: int
+    categories_involved: list[str] = Field(default_factory=list)
+    departments_to_involve: list[str] = Field(default_factory=list)
+    possible_root_cause: str
+    uncertainty_note: str
+    recommended_inspection: str
+    officer_note: Optional[str] = None
+    engine: Literal["gemini_synthesis", "deterministic_rules"] = "deterministic_rules"
+    cited_cases: list[CitedCaseSummary] = Field(default_factory=list)
+    created_by: str
+    created_at: datetime
+    langfuse_trace_url: Optional[str] = None
+
+
 class SeedHotspotDemoResponse(BaseModel):
     seeded_pattern_a: bool
     seeded_pattern_b: bool

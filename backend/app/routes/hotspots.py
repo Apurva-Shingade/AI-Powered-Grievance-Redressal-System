@@ -15,7 +15,9 @@ from app.services.hotspot_analyzer import (
     DEFAULT_MIN_INCIDENTS,
     DEFAULT_MIN_RECURRENCE_GAP_DAYS,
     HotspotNotFoundError,
+    generate_grouped_root_cause_report,
     get_hotspots_analysis,
+    list_groupable_complaints,
     review_hotspot,
     schedule_hotspot_inspection,
     seed_hotspot_demo_pair,
@@ -220,3 +222,45 @@ def seed_hotspots_demo_route(
         actor_user=admin,
         client_request_id=payload.client_request_id if payload else None,
     )
+
+
+@router.get(
+    "/groupable-cases",
+    response_model=list[schemas.GroupableComplaintItem],
+    dependencies=[Depends(rate_limit("hotspots-read", max_requests=60, window_seconds=60))],
+)
+def read_groupable_complaints(
+    search: Optional[str] = Query(default=None, max_length=120),
+    limit: int = Query(default=80, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _admin: models.User = Depends(require_admin),
+):
+    """List recent complaints so officers can manually group cross-category cases into a root-cause report."""
+    return list_groupable_complaints(db, search=search, limit=limit)
+
+
+@router.post(
+    "/group-report",
+    response_model=schemas.GroupedRootCauseReportResponse,
+    dependencies=[Depends(rate_limit("hotspots-write", max_requests=25, window_seconds=60))],
+)
+def create_grouped_root_cause_report(
+    payload: schemas.GroupHotspotReportRequest,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """Group selected complaints and generate a tentative Root-Cause & Preventive Inspection report."""
+    try:
+        return generate_grouped_root_cause_report(
+            db,
+            grievance_refs=payload.grievance_ids,
+            admin=admin,
+            title=payload.title,
+            locality=payload.locality,
+            officer_note=payload.officer_note,
+            use_ai=payload.use_ai,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except HotspotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))

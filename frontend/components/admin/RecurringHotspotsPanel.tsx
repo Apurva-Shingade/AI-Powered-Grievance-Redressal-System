@@ -25,12 +25,16 @@ import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap"
 import { Badge } from "@/components/ui/badge";
 import { extractApiError } from "@/lib/api";
 import {
+  createGroupedRootCauseReportApi,
+  fetchGroupableComplaintsApi,
   fetchHotspotAnalysis,
   reviewHotspotApi,
   seedHotspotDemoApi,
 } from "@/lib/grievance-api";
 import {
   formatCivicDate,
+  type GroupableComplaintItem,
+  type GroupedRootCauseReport,
   type HotspotAnalysisBundle,
   type HotspotAnalysisItem,
   type HotspotReviewDecision,
@@ -73,6 +77,94 @@ export default function RecurringHotspotsPanel({
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  // Manual Complaint Grouping & Root-Cause Report Builder
+  const [groupableCases, setGroupableCases] = useState<GroupableComplaintItem[]>([]);
+  const [groupSearch, setGroupSearch] = useState("");
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [groupTitle, setGroupTitle] = useState("");
+  const [groupLocality, setGroupLocality] = useState("");
+  const [groupNote, setGroupNote] = useState("");
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [groupReport, setGroupReport] = useState<GroupedRootCauseReport | null>(null);
+  const [groupError, setGroupError] = useState("");
+  const [copiedReport, setCopiedReport] = useState(false);
+
+  const loadGroupableCases = useCallback(async (search = "") => {
+    try {
+      const items = await fetchGroupableComplaintsApi(search, 80);
+      setGroupableCases(items);
+    } catch {
+      // Keep existing list cleanly if transient error occurs.
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchGroupableComplaintsApi("", 80)
+      .then((items) => {
+        if (active) setGroupableCases(items);
+      })
+      .catch(() => {
+        // Keep existing list cleanly if transient error occurs.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleGroupId = (ticketId: string) => {
+    setSelectedGroupIds((prev) =>
+      prev.includes(ticketId) ? prev.filter((id) => id !== ticketId) : [...prev, ticketId]
+    );
+  };
+
+  const handleGenerateGroupReport = async () => {
+    if (generatingReport) return;
+    if (selectedGroupIds.length < 2) {
+      setGroupError("Select at least 2 complaints to generate a grouped root-cause report.");
+      return;
+    }
+    setGeneratingReport(true);
+    setGroupError("");
+    try {
+      const report = await createGroupedRootCauseReportApi({
+        grievanceIds: selectedGroupIds,
+        title: groupTitle.trim() || undefined,
+        locality: groupLocality.trim() || undefined,
+        officerNote: groupNote.trim() || undefined,
+        useAi: true,
+      });
+      setGroupReport(report);
+      setNotice(
+        `Generated Root-Cause Report ${report.reportId} grouping ${report.totalCasesCount} complaint(s).`
+      );
+    } catch (cause) {
+      setGroupError(extractApiError(cause, "Could not generate grouped root-cause report."));
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
+
+  const handleCopyGroupReport = async () => {
+    if (!groupReport || typeof navigator === "undefined" || !navigator.clipboard) return;
+    const summary = [
+      `Root-Cause Report: ${groupReport.reportId} — ${groupReport.title}`,
+      `Locality: ${groupReport.locality} | Pattern: ${groupReport.patternType} (${groupReport.dateSpanDays}d span, ${groupReport.distinctIncidentsCount} incident window(s))`,
+      `Departments: ${groupReport.departmentsToInvolve.join(", ")}`,
+      `Cited Cases: ${groupReport.citedCases.map((c) => `${c.grievanceId} (${c.category}, ${c.submittedAt.slice(0, 10)})`).join("; ")}`,
+      `Possible Root Cause: ${groupReport.possibleRootCause}`,
+      `Uncertainty: ${groupReport.uncertaintyNote}`,
+      `Recommended Inspection: ${groupReport.recommendedInspection}`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(summary);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 1800);
+    } catch {
+      // Ignore clipboard denial
+    }
+  };
 
   const loadAnalysis = useCallback(
     async (withHistory: boolean, withDismissed: boolean) => {
@@ -329,6 +421,258 @@ export default function RecurringHotspotsPanel({
             className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs font-semibold text-[#B91C1C]"
           >
             {error}
+          </div>
+        )}
+      </div>
+
+      {/* Admin Complaint Grouping & Cross-Category Root-Cause Report Builder */}
+      <div className="rounded-lg border border-[#D1CCC0] bg-white p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2DED5] pb-3">
+          <div className="space-y-0.5">
+            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#133B6B]">
+              <Layers size={13} />
+              <span>Group Complaints · Cross-Category Root-Cause Report</span>
+            </div>
+            <h3 className="text-base sm:text-lg font-extrabold text-[#0B2545]">
+              Bundle Related Complaints &amp; Generate Preventive Inspection Report
+            </h3>
+            <p className="text-xs text-[#4B5563]">
+              Select 2 or more complaints (for example: water leaks on society roads + blocked drainage, or sanitation + culvert blockage, or power + road works) to generate a cited root-cause report with uncertainty notes.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] font-mono text-xs font-bold text-[#1D4ED8]">
+            {selectedGroupIds.length} selected
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Left: Searchable Complaint Picker */}
+          <div className="lg:col-span-7 space-y-2.5">
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="search"
+                aria-label="Filter complaints to group"
+                value={groupSearch}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setGroupSearch(val);
+                  void loadGroupableCases(val);
+                }}
+                placeholder="Search water, drainage, road, electricity, Nanded, GRV-..."
+                className="h-9 flex-1 min-w-[200px] rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-3 text-xs text-[#0B2545] focus:border-[#133B6B] focus:bg-white focus:outline-none"
+              />
+              {selectedGroupIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroupIds([])}
+                  className="h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-semibold text-[#4B5563] cursor-pointer"
+                >
+                  Clear ({selectedGroupIds.length})
+                </button>
+              )}
+            </div>
+
+            <div className="max-h-60 overflow-y-auto rounded-md border border-[#E2DED5] divide-y divide-[#E2DED5] bg-[#FCFBFA]">
+              {groupableCases.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[#4B5563]">
+                  No complaints match this search.
+                </p>
+              ) : (
+                groupableCases.map((item) => {
+                  const checked = selectedGroupIds.includes(item.grievanceId);
+                  return (
+                    <label
+                      key={item.grievanceId}
+                      className={`flex items-start gap-2.5 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                        checked ? "bg-[#EFF6FF]" : "hover:bg-[#F7F5F0]"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleGroupId(item.grievanceId)}
+                        className="mt-0.5 h-4 w-4 accent-[#0B2545] cursor-pointer shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-mono font-bold text-[#0B2545]">
+                            {item.grievanceId} · {item.category}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#6B7280]">
+                            {item.locality} · {formatCivicDate(item.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#4B5563] line-clamp-1">
+                          {item.descriptionPreview}
+                        </p>
+                      </div>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right: Report Metadata & Generate Action */}
+          <div className="lg:col-span-5 space-y-2.5 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3.5 text-xs">
+            <input
+              type="text"
+              value={groupTitle}
+              onChange={(e) => setGroupTitle(e.target.value)}
+              placeholder="Optional report title (e.g., Society Road Pipeline Survey)"
+              className="h-9 w-full rounded border border-[#D1CCC0] bg-white px-3 text-xs text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={groupLocality}
+              onChange={(e) => setGroupLocality(e.target.value)}
+              placeholder="Optional locality override (auto-detected if blank)"
+              className="h-9 w-full rounded border border-[#D1CCC0] bg-white px-3 text-xs text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+            />
+            <textarea
+              rows={2}
+              value={groupNote}
+              onChange={(e) => setGroupNote(e.target.value)}
+              placeholder="Officer field observation (optional)..."
+              className="w-full rounded border border-[#D1CCC0] bg-white px-3 py-2 text-xs text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+            />
+            {groupError && (
+              <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+                {groupError}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={generatingReport || selectedGroupIds.length < 2}
+              onClick={() => void handleGenerateGroupReport()}
+              className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <ClipboardCheck size={15} />
+              <span>
+                {generatingReport
+                  ? "Analyzing Grouped Cases…"
+                  : `Generate Root-Cause Report (${selectedGroupIds.length})`}
+              </span>
+            </button>
+            <p className="text-[11px] text-[#4B5563]">
+              Saves an audit record (`HOTSPOT_ROOT_CAUSE_REPORT_CREATED`) on every cited ticket with zero auto-closure.
+            </p>
+          </div>
+        </div>
+
+        {/* Generated Root-Cause Report Output Card */}
+        {groupReport && (
+          <div className="rounded-lg border-2 border-[#0B2545]/30 bg-[#FCFBFA] p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#E2DED5] pb-2.5">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-bold text-[#0B2545]">{groupReport.reportId}</span>
+                  <Badge
+                    variant="outline"
+                    className={`font-mono text-[10px] font-bold ${
+                      groupReport.patternType === "RECURRING_HOTSPOT"
+                        ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                        : "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                    }`}
+                  >
+                    {groupReport.patternType === "RECURRING_HOTSPOT"
+                      ? "RECURRING HOTSPOT ACROSS TIME"
+                      : "SINGLE INCIDENT CLUSTER"}
+                  </Badge>
+                  <span className="font-mono text-[10px] text-[#4B5563]">
+                    {groupReport.engine === "gemini_synthesis" ? "AI Synthesis" : "Rule-Grounded Analysis"}
+                  </span>
+                </div>
+                <h4 className="text-sm font-extrabold text-[#0B2545]">{groupReport.title}</h4>
+                <p className="text-[11px] text-[#4B5563]">{groupReport.patternExplanation}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyGroupReport()}
+                  className="h-8 px-3 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[11px] font-bold text-[#0B2545] cursor-pointer"
+                >
+                  {copiedReport ? "Copied!" : "Copy Report"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="h-8 px-3 rounded border border-[#0B2545] bg-[#0B2545] text-white hover:bg-[#133B6B] text-[11px] font-bold cursor-pointer"
+                >
+                  Print / PDF
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded border border-[#FECACA] bg-[#FEF2F2] p-3 space-y-1">
+                <span className="font-mono text-[10px] font-bold uppercase text-[#B91C1C]">
+                  Possible Root Cause (Tentative)
+                </span>
+                <p className="text-[#1F2937] leading-relaxed">{groupReport.possibleRootCause}</p>
+              </div>
+              <div className="rounded border border-[#FDE68A] bg-[#FFFBEB] p-3 space-y-1">
+                <span className="font-mono text-[10px] font-bold uppercase text-[#92400E]">
+                  Uncertainty &amp; Limits
+                </span>
+                <p className="text-[#1F2937] leading-relaxed">{groupReport.uncertaintyNote}</p>
+              </div>
+              <div className="rounded border border-[#A7F3D0] bg-[#ECFDF5] p-3 space-y-1">
+                <span className="font-mono text-[10px] font-bold uppercase text-[#047857]">
+                  Proposed Preventive Inspection
+                </span>
+                <p className="text-[#1F2937] leading-relaxed">{groupReport.recommendedInspection}</p>
+                <div className="pt-1 flex flex-wrap gap-1">
+                  {groupReport.departmentsToInvolve.map((dept) => (
+                    <span
+                      key={dept}
+                      className="px-2 py-0.5 rounded bg-white border border-[#A7F3D0] font-mono text-[10px] font-bold text-[#047857]"
+                    >
+                      {dept}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-[#E2DED5] rounded bg-white">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[10px] uppercase text-[#4B5563]">
+                    <th className="py-1.5 px-2.5">Case ID</th>
+                    <th className="py-1.5 px-2.5">Date</th>
+                    <th className="py-1.5 px-2.5">Locality</th>
+                    <th className="py-1.5 px-2.5">Category</th>
+                    <th className="py-1.5 px-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2DED5]">
+                  {groupReport.citedCases.map((c) => (
+                    <tr key={c.id}>
+                      <td className="py-1.5 px-2.5 font-mono font-bold text-[#0B2545]">
+                        {onInspectTicket ? (
+                          <button
+                            type="button"
+                            onClick={() => onInspectTicket(c.grievanceId)}
+                            className="underline hover:text-[#1D4ED8] cursor-pointer"
+                          >
+                            {c.grievanceId}
+                          </button>
+                        ) : (
+                          c.grievanceId
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2.5 font-mono text-[#4B5563]">
+                        {formatCivicDate(c.submittedAt)}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-[#0B2545]">{c.locality}</td>
+                      <td className="py-1.5 px-2.5 font-semibold text-[#133B6B]">{c.category}</td>
+                      <td className="py-1.5 px-2.5 font-mono text-[#4B5563]">{c.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

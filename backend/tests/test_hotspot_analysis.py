@@ -430,6 +430,112 @@ class RecurringHotspotAndRootCauseTests(unittest.TestCase):
             self.assertEqual(approve_again.status_code, 200)
             self.assertTrue(approve_again.json()["already_approved"])
 
+    def test_04_group_complaints_generates_root_cause_report_and_audit(self) -> None:
+        now = datetime.utcnow()
+        with SessionLocal() as db:
+            g1 = models.Grievance(
+                description="Major water leak flooding society road near Sai Mandir",
+                category="Water Supply",
+                priority="High",
+                region="Shivaji Nagar",
+                taluka="Nanded",
+                status="Resolved",
+                created_at=now - timedelta(days=62),
+                user_id=self.citizen.id,
+            )
+            g2 = models.Grievance(
+                description="Drainage system completely obstructed with water seepage on society road",
+                category="Drainage",
+                priority="High",
+                region="Shivaji Nagar",
+                taluka="Nanded",
+                status="In Progress",
+                created_at=now - timedelta(days=2),
+                user_id=self.citizen.id,
+            )
+            p1 = models.Grievance(
+                description="Streetlight feeder outage on MG Road",
+                category="Electricity",
+                priority="Medium",
+                region="Itwara",
+                taluka="Nanded",
+                status="AI Auto-Dispatched",
+                created_at=now - timedelta(hours=10),
+                user_id=self.citizen.id,
+            )
+            p2 = models.Grievance(
+                description="Streetlights dark on MG Road crossing",
+                category="Electricity",
+                priority="Medium",
+                region="Itwara",
+                taluka="Nanded",
+                status="AI Auto-Dispatched",
+                created_at=now - timedelta(hours=4),
+                user_id=self.citizen.id,
+            )
+            db.add_all([g1, g2, p1, p2])
+            db.commit()
+            for obj in (g1, g2, p1, p2):
+                db.refresh(obj)
+            g1_code = f"GRV-{g1.id:06d}"
+            g2_code = f"GRV-{g2.id:06d}"
+            p1_code = f"GRV-{p1.id:06d}"
+            p2_code = f"GRV-{p2.id:06d}"
+            g1_id, g2_id = g1.id, g2.id
+
+        with TestClient(app) as client:
+            # Groupable list search
+            list_res = client.get(
+                "/api/hotspots/groupable-cases",
+                params={"search": "Shivaji Nagar"},
+                headers=self._auth(self.admin_token),
+            )
+            self.assertEqual(list_res.status_code, 200, list_res.text)
+            found_ids = {row["grievance_id"] for row in list_res.json()}
+            self.assertIn(g1_code, found_ids)
+            self.assertIn(g2_code, found_ids)
+
+            # Recurring cross-category water + drainage report (no AI call needed)
+            rep_res = client.post(
+                "/api/hotspots/group-report",
+                headers=self._auth(self.admin_token),
+                json={
+                    "grievance_ids": [g1_code, g2_code],
+                    "title": "Shivaji Nagar Society Road Pipeline Survey",
+                    "use_ai": False,
+                },
+            )
+            self.assertEqual(rep_res.status_code, 200, rep_res.text)
+            rep = rep_res.json()
+            self.assertTrue(rep["report_id"].startswith("RCR-"))
+            self.assertEqual(rep["pattern_type"], "RECURRING_HOTSPOT")
+            self.assertGreaterEqual(rep["date_span_days"], 55)
+            self.assertIn("pipeline", rep["possible_root_cause"].lower())
+            self.assertIn("Water Supply", rep["departments_to_involve"])
+            self.assertIn("Drainage & Sanitation", rep["departments_to_involve"])
+            self.assertEqual({c["grievance_id"] for c in rep["cited_cases"]}, {g1_code, g2_code})
+
+            # Audit event persisted on every grouped complaint
+            with SessionLocal() as db:
+                ev_count = (
+                    db.query(models.GrievanceEvent)
+                    .filter(
+                        models.GrievanceEvent.grievance_id.in_([g1_id, g2_id]),
+                        models.GrievanceEvent.event_type == "HOTSPOT_ROOT_CAUSE_REPORT_CREATED",
+                    )
+                    .count()
+                )
+                self.assertEqual(ev_count, 2)
+
+            # Same-day burst classified as SINGLE_INCIDENT_CLUSTER
+            single_res = client.post(
+                "/api/hotspots/group-report",
+                headers=self._auth(self.admin_token),
+                json={"grievance_ids": [p1_code, p2_code], "use_ai": False},
+            )
+            self.assertEqual(single_res.status_code, 200, single_res.text)
+            self.assertEqual(single_res.json()["pattern_type"], "SINGLE_INCIDENT_CLUSTER")
+
 
 if __name__ == "__main__":
     unittest.main()

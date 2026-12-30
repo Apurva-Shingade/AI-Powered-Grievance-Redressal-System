@@ -32,6 +32,8 @@ import {
   type GrievanceTaskPreview,
   type GrievanceTasksBundle,
   type GrievanceTier,
+  type GroupableComplaintItem,
+  type GroupedRootCauseReport,
   type HotspotAnalysisBundle,
   type HotspotAnalysisItem,
   type HotspotConfidenceLevel,
@@ -3337,5 +3339,108 @@ export async function createIntakeDraftApi(
     readyToSubmit: Boolean(data.ready_to_submit),
     assistantMessage: data.assistant_message || "",
     injectionDetected: Boolean(data.injection_detected),
+  };
+}
+
+export async function fetchGroupableComplaintsApi(
+  search?: string,
+  limit = 80
+): Promise<GroupableComplaintItem[]> {
+  const { data } = await api.get<
+    {
+      id: number;
+      grievance_id: string;
+      category: string;
+      taluka: string;
+      locality: string;
+      status: string;
+      description_preview: string;
+      created_at: string;
+    }[]
+  >("/api/hotspots/groupable-cases", {
+    params: { search: search || undefined, limit },
+  });
+  return (data || []).map((row) => ({
+    id: Number(row.id),
+    grievanceId: row.grievance_id,
+    category: row.category,
+    taluka: row.taluka,
+    locality: row.locality,
+    status: row.status,
+    descriptionPreview: row.description_preview || "",
+    createdAt: row.created_at,
+  }));
+}
+
+export async function createGroupedRootCauseReportApi(payload: {
+  grievanceIds: string[];
+  title?: string;
+  locality?: string;
+  officerNote?: string;
+  useAi?: boolean;
+}): Promise<GroupedRootCauseReport> {
+  const { data } = await api.post<{
+    report_id: string;
+    title: string;
+    locality: string;
+    pattern_type: "RECURRING_HOTSPOT" | "SINGLE_INCIDENT_CLUSTER";
+    pattern_explanation: string;
+    date_span_days: number;
+    distinct_incidents_count: number;
+    total_cases_count: number;
+    categories_involved: string[];
+    departments_to_involve: string[];
+    possible_root_cause: string;
+    uncertainty_note: string;
+    recommended_inspection: string;
+    officer_note?: string | null;
+    engine: "gemini_synthesis" | "deterministic_rules";
+    cited_cases: {
+      id: number;
+      grievance_id: string;
+      category: string;
+      locality: string;
+      status: string;
+      submitted_at: string;
+      description_preview: string;
+    }[];
+    created_by: string;
+    created_at: string;
+    langfuse_trace_url?: string | null;
+  }>("/api/hotspots/group-report", {
+    grievance_ids: payload.grievanceIds,
+    title: payload.title || undefined,
+    locality: payload.locality || undefined,
+    officer_note: payload.officerNote || undefined,
+    use_ai: payload.useAi ?? true,
+  });
+  return {
+    reportId: data.report_id,
+    title: data.title,
+    locality: data.locality,
+    patternType: data.pattern_type,
+    patternExplanation: data.pattern_explanation,
+    dateSpanDays: Number(data.date_span_days ?? 0),
+    distinctIncidentsCount: Number(data.distinct_incidents_count ?? 1),
+    totalCasesCount: Number(data.total_cases_count ?? 0),
+    categoriesInvolved: Array.isArray(data.categories_involved) ? data.categories_involved : [],
+    departmentsToInvolve: Array.isArray(data.departments_to_involve) ? data.departments_to_involve : [],
+    possibleRootCause: data.possible_root_cause,
+    uncertaintyNote: data.uncertainty_note,
+    recommendedInspection: data.recommended_inspection,
+    officerNote: data.officer_note ?? null,
+    engine: data.engine,
+    citedCases: (data.cited_cases || []).map((c) => ({
+      id: Number(c.id),
+      grievanceId: c.grievance_id,
+      category: c.category,
+      locality: c.locality,
+      status: c.status,
+      submittedAt: c.submitted_at,
+      descriptionPreview: c.description_preview || "",
+    })),
+    createdBy: data.created_by,
+    createdAt: data.created_at,
+    langfuseTraceUrl: data.langfuse_trace_url ?? null,
   };
 }
