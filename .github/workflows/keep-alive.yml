@@ -1,0 +1,32 @@
+name: Keep Render Backend Alive
+
+on:
+  schedule:
+    # Ping every 10 minutes to prevent Render free-tier idle spin-down (15 min)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping-healthz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping Render /healthz endpoint
+        run: |
+          set -euo pipefail
+          URL="https://ai-powered-grievance-redressal-system-4g87.onrender.com/healthz"
+          echo "Pinging ${URL} at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          RESPONSE=$(curl --silent --show-error --location \
+            --max-time 60 \
+            --retry 2 \
+            --retry-delay 5 \
+            --write-out "\nHTTP_STATUS:%{http_code}\nTIME_TOTAL:%{time_total}s" \
+            "${URL}")
+          echo "${RESPONSE}"
+          STATUS=$(echo "${RESPONSE}" | sed -n 's/^HTTP_STATUS://p')
+          if [ "${STATUS}" != "200" ]; then
+            echo "::error::Health check failed with HTTP ${STATUS}"
+            exit 1
+          fi
