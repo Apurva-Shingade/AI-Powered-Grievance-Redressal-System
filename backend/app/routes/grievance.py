@@ -290,6 +290,7 @@ def _grievance_payload(
     pv_label = str(ver_details.get("policy_version_label") or f"V{active_num}")
     pv_reason = ver_details.get("policy_version_reason") or f"Evaluated under Policy V{active_num}."
     pv_source = ver_details.get("policy_version_source") or "active_snapshot"
+    pv_subreason = ver_details.get("policy_version_subreason")
     pv_matched_cid = ver_details.get("matched_category_id") or grievance.category_id
     tasks = list(grievance.tasks or [])
     required_tasks = [t for t in tasks if t.is_required]
@@ -357,6 +358,7 @@ def _grievance_payload(
         "policy_version_label": pv_label,
         "policy_version_reason": pv_reason,
         "policy_version_source": pv_source,
+        "policy_version_subreason": pv_subreason,
         "matched_policy_category_id": pv_matched_cid,
         "missing_fields_json": list(grievance.missing_fields_json or []),
         "invalid_fields_json": list(grievance.invalid_fields_json or []),
@@ -1184,12 +1186,27 @@ def _process_grievance_submission(
             else "Queried mock_grievance_history & live ChromaDB; no historical precedent above threshold."
         )
         decomposed_tasks = policy_result.get("decomposed_tasks") or []
+        is_missing_id = bool(
+            payload.missing_id_flag
+            or (
+                payload.target_policy_stage == "V3"
+                and not (payload.reference_id or "").strip()
+                and not (payload.category_id or "").strip()
+            )
+        )
         pv_info = classify_complaint_policy_version(
             payload.description,
             category_id=payload.category_id,
             category_name=triage.get("category"),
             custom_fields=custom_fields_dict,
             active_version=int(grievance.policy_version_applied or 1),
+            landmark=effective_landmark,
+            is_duplicate=bool(duplicate),
+            is_invalid=(triage.get("tier") == "TYPE_3_INVALID"),
+            missing_id=is_missing_id,
+            corrected_from_v3=bool((payload.corrected_from_id or "").strip()),
+            sla_overdue=bool(grievance.overdue_flagged),
+            target_policy_stage=payload.target_policy_stage,
         )
         db.add(
             models.GrievanceAction(
@@ -1202,6 +1219,7 @@ def _process_grievance_submission(
                     "csv_origin_version": pv_info["csv_origin_version"],
                     "active_policy_version": pv_info["active_policy_version"],
                     "policy_version_source": pv_info["policy_version_source"],
+                    "policy_version_subreason": pv_info["policy_version_subreason"],
                     "policy_version_reason": pv_info["policy_version_reason"],
                     "matched_category_id": pv_info["matched_category_id"],
                 },
@@ -1218,6 +1236,7 @@ def _process_grievance_submission(
                 message=pv_info["policy_version_reason"],
                 event_metadata={
                     "policy_version_label": pv_info["policy_version_label"],
+                    "policy_version_subreason": pv_info["policy_version_subreason"],
                     "csv_origin_version": pv_info["csv_origin_version"],
                     "active_policy_version": pv_info["active_policy_version"],
                     "matched_category_id": pv_info["matched_category_id"],
@@ -1530,6 +1549,10 @@ async def submit_grievance_with_photo(
     session_id: Optional[str] = Form(default=None),
     category_id: Optional[str] = Form(default=None),
     taluka: Optional[str] = Form(default=None),
+    reference_id: Optional[str] = Form(default=None),
+    missing_id_flag: bool = Form(default=False),
+    corrected_from_id: Optional[str] = Form(default=None),
+    target_policy_stage: Optional[str] = Form(default=None),
     custom_fields_json: Optional[str] = Form(default=None),
     client_request_id: Optional[str] = Form(default=None),
     turnstile_token: Optional[str] = Form(default=None),
@@ -1578,6 +1601,14 @@ async def submit_grievance_with_photo(
             session_id=session_id if session_id and len(session_id.strip()) >= 8 else None,
             category_id=category_id or None,
             taluka=taluka or None,
+            reference_id=reference_id or None,
+            missing_id_flag=bool(missing_id_flag),
+            corrected_from_id=corrected_from_id or None,
+            target_policy_stage=(
+                target_policy_stage
+                if target_policy_stage in {"V1", "V2", "V3", "V4"}
+                else None
+            ),
             custom_fields=parsed_custom_fields,
             client_request_id=client_request_id,
         )
@@ -2465,4 +2496,167 @@ def supplement_grievance_fields(
     )
     invalidate_analytics_cache()
     grievance = _get_grievance(db, grievance.id)
+    return _grievance_payload(grievance)
+
+
+@router.patch(
+    "/{grievance_ref}/correct-to-v4",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-write", max_requests=25, window_seconds=60))],
+)
+@grievances_router.patch(
+    "/api/grievances/{grievance_ref}/correct-to-v4",
+    response_model=schemas.GrievanceResponse,
+    dependencies=[Depends(rate_limit("grievance-write", max_requests=25, window_seconds=60))],
+)
+def correct_grievance_v3_to_v4(
+    grievance_ref: str,
+    payload: schemas.CorrectToV4Request,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Correct a V3 (duplicate/missing-ID/invalid) complaint after rejection/SLA and promote it to V4 under the same ID."""
+    numeric_id = _resolve_grievance_numeric_id(grievance_ref)
+    grievance = _get_grievance(db, numeric_id)
+    if current_user.role == models.UserRole.admin:
+        _ensure_admin_scope(grievance, current_user, db)
+    else:
+        _ensure_owner_or_admin(grievance, current_user)
+
+    authorities_list = get_cached_public_authorities(db)
+    previous_status = grievance.status
+    triage = classify_grievance(
+        payload.description,
+        authorities=authorities_list or None,
+        region=grievance.region,
+    )
+    if triage.get("tier") == "TYPE_3_INVALID":
+        raise HTTPException(
+            status_code=400,
+            detail="Corrected complaint must describe a valid civic issue before transferring to V4.",
+        )
+
+    grievance.description = payload.description
+    grievance.category = triage["category"]
+    if payload.category_id:
+        grievance.category_id = payload.category_id.strip().upper()[:32]
+
+    # Preserve or elevate priority after rejection/SLA correction
+    curr_priority = (grievance.priority or "Medium").strip().title()
+    if grievance.overdue_flagged and curr_priority in {"None", "Low", "Medium"}:
+        grievance.priority = "High"
+    elif curr_priority in {"None", "Low"}:
+        grievance.priority = triage["priority"]
+
+    merged_custom = dict(grievance.custom_fields_json or {})
+    merged_custom.update(payload.custom_fields or {})
+    if payload.landmark:
+        merged_custom["landmark"] = payload.landmark
+    if payload.reference_id:
+        merged_custom["reference_id"] = payload.reference_id
+    grievance.custom_fields_json = merged_custom
+
+    now = datetime.utcnow()
+    triage_obj = grievance.triage
+    if triage_obj is not None:
+        triage_obj.tier = triage["tier"]
+        triage_obj.tier_label = triage["tierLabel"]
+        triage_obj.title = triage["title"] or payload.description[:74]
+        triage_obj.ai_reasoning = (
+            f"Corrected V3 complaint promoted to V4: {triage['aiReasoning']}"
+        )
+        triage_obj.action_plan = triage["actionPlan"]
+        triage_obj.confidence = triage["confidence"]
+        if payload.landmark:
+            triage_obj.landmark = payload.landmark
+        if triage_obj.assigned_authority_id is None:
+            triage_obj.assigned_authority_id = triage["suggestedAuthorityId"]
+        triage_obj.sla_eta = "V4 Corrected Priority Review"
+
+    next_status = (
+        "HUMAN_REVIEW"
+        if triage["tier"] == "TYPE_1_SENSITIVE"
+        else "ASSIGNED"
+        if previous_status in {"CLARIFICATION_NEEDED", "Pending"}
+        else previous_status
+    )
+    grievance.status = next_status
+    grievance.policy_version_applied = max(int(grievance.policy_version_applied or 1), 4)
+    grievance.reopen_count = int(grievance.reopen_count or 0) + 1
+    grievance.missing_fields_json = []
+    grievance.invalid_fields_json = []
+    grievance.overdue_flagged = False
+
+    pv_info = classify_complaint_policy_version(
+        payload.description,
+        category_id=grievance.category_id,
+        category_name=grievance.category,
+        custom_fields=merged_custom,
+        active_version=4,
+        landmark=payload.landmark or (triage_obj.landmark if triage_obj else None),
+        corrected_from_v3=True,
+        sla_overdue=True,
+        target_policy_stage="V4",
+    )
+    ticket_code = format_ticket_code(grievance.id)
+    actor_label = "PROTECTED_CITIZEN" if grievance.identity_protected else current_user.email
+    reason_text = (
+        f"Corrected V3 complaint ({ticket_code}) transferred to V4 after rejection/SLA review"
+        + (f". Note: {payload.correction_note}" if payload.correction_note else ".")
+    )
+    db.add(
+        models.GrievanceAction(
+            grievance_id=grievance.id,
+            actor=actor_label,
+            actor_user_id=None if grievance.identity_protected else current_user.id,
+            action="POLICY_VERSION_LABELLED",
+            details={
+                "policy_version_label": "V4",
+                "policy_version_number": 4,
+                "csv_origin_version": pv_info["csv_origin_version"],
+                "active_policy_version": "V4",
+                "policy_version_source": "corrected_v3_to_v4",
+                "policy_version_subreason": pv_info["policy_version_subreason"],
+                "policy_version_reason": reason_text,
+                "matched_category_id": pv_info["matched_category_id"],
+                "previous_status": previous_status,
+                "new_status": next_status,
+            },
+            created_at=now,
+        )
+    )
+    db.add(
+        models.GrievanceEvent(
+            grievance_id=grievance.id,
+            root_incident_id=(
+                grievance.incident_membership.root_incident_id
+                if grievance.incident_membership
+                else grievance.root_incident_id
+            ),
+            event_type="CORRECTED_V3_TO_V4",
+            actor=actor_label,
+            previous_status=previous_status,
+            new_status=next_status,
+            message=reason_text,
+            event_metadata={
+                "policy_version_label": "V4",
+                "policy_version_subreason": pv_info["policy_version_subreason"],
+                "landmark": payload.landmark,
+                "reference_id": payload.reference_id,
+                "category_id": grievance.category_id,
+            },
+            created_at=now,
+        )
+    )
+    db.commit()
+    invalidate_analytics_cache()
+    grievance = _get_grievance(db, grievance.id)
+    index_case(
+        grievance_id=grievance.id,
+        description=grievance.description,
+        category=grievance.category,
+        region=grievance.region,
+        ward=grievance.triage.ward if grievance.triage else None,
+        status=grievance.status,
+    )
     return _grievance_payload(grievance)

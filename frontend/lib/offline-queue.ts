@@ -16,6 +16,9 @@ export interface ComplaintDraftV1 {
   description: string;
   locale: Locale;
   taluka: string;
+  landmark?: string;
+  referenceId?: string;
+  targetPolicyStage?: "V1" | "V2" | "V3" | "V4";
   latitude: number | null;
   longitude: number | null;
   source: "Web Portal" | "Voice Dictation";

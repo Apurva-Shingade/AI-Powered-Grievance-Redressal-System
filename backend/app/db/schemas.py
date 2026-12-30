@@ -76,6 +76,10 @@ class GrievanceCreate(BaseModel):
     session_id: Optional[str] = Field(default=None, min_length=8, max_length=80)
     category_id: Optional[str] = Field(default=None, max_length=32)
     taluka: Optional[str] = Field(default=None, max_length=120)
+    reference_id: Optional[str] = Field(default=None, max_length=64)
+    missing_id_flag: bool = False
+    corrected_from_id: Optional[str] = Field(default=None, max_length=40)
+    target_policy_stage: Optional[Literal["V1", "V2", "V3", "V4"]] = None
     custom_fields: dict[str, Any] = Field(default_factory=dict)
     before_photo_base64: Optional[str] = Field(default=None, max_length=7_500_000)
     before_photo_filename: Optional[str] = Field(default=None, max_length=220)
@@ -249,6 +253,7 @@ class GrievanceResponse(BaseModel):
     policy_version_label: str = "V1"
     policy_version_reason: Optional[str] = None
     policy_version_source: Optional[str] = None
+    policy_version_subreason: Optional[str] = None
     matched_policy_category_id: Optional[str] = None
     missing_fields_json: list[dict[str, Any]] = Field(default_factory=list)
     invalid_fields_json: list[dict[str, Any]] = Field(default_factory=list)
@@ -358,6 +363,28 @@ class IncidentStatusUpdate(BaseModel):
 class StatusUpdate(BaseModel):
     status: str = Field(min_length=1, max_length=50)
     resolution_note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class CorrectToV4Request(BaseModel):
+    description: str = Field(min_length=5, max_length=5000)
+    landmark: Optional[str] = Field(default=None, max_length=240)
+    category_id: Optional[str] = Field(default=None, max_length=32)
+    reference_id: Optional[str] = Field(default=None, max_length=64)
+    correction_note: Optional[str] = Field(default=None, max_length=1000)
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("description")
+    @classmethod
+    def clean_desc(cls, value: str) -> str:
+        cleaned = _CONTROL_CHAR_RE.sub("", value).strip()
+        if len(cleaned) < 5:
+            raise ValueError("Corrected description must be at least 5 characters")
+        return cleaned
+
+    @field_validator("landmark", "category_id", "reference_id", "correction_note")
+    @classmethod
+    def clean_opt(cls, value: Optional[str]) -> Optional[str]:
+        return _clean_text(value)
 
 
 class TransferCreate(BaseModel):

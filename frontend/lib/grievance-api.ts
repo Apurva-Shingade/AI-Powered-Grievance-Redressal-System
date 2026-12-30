@@ -173,6 +173,7 @@ interface ApiGrievance {
   policy_version_label?: string | null;
   policy_version_reason?: string | null;
   policy_version_source?: string | null;
+  policy_version_subreason?: string | null;
   matched_policy_category_id?: string | null;
   missing_fields_json?: PolicyFieldSchema[] | null;
   invalid_fields_json?: PolicyFieldSchema[] | null;
@@ -503,6 +504,7 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
       `V${value.policy_version_applied ?? 1}`,
     policyVersionReason: value.policy_version_reason || undefined,
     policyVersionSource: value.policy_version_source || undefined,
+    policyVersionSubreason: value.policy_version_subreason || undefined,
     matchedPolicyCategoryId: value.matched_policy_category_id || undefined,
     missingFieldsJson: Array.isArray(value.missing_fields_json) ? value.missing_fields_json : [],
     invalidFieldsJson: Array.isArray(value.invalid_fields_json) ? value.invalid_fields_json : [],
@@ -696,6 +698,10 @@ export async function submitGrievance(payload: {
   session_id?: string;
   category_id?: string;
   taluka?: string;
+  reference_id?: string;
+  missing_id_flag?: boolean;
+  corrected_from_id?: string;
+  target_policy_stage?: "V1" | "V2" | "V3" | "V4";
   custom_fields?: Record<string, unknown>;
   client_request_id?: string;
   turnstile_token?: string;
@@ -716,6 +722,14 @@ export async function submitGrievance(payload: {
     if (jsonBody.session_id) formData.append("session_id", jsonBody.session_id);
     if (jsonBody.category_id) formData.append("category_id", jsonBody.category_id);
     if (jsonBody.taluka) formData.append("taluka", jsonBody.taluka);
+    if (jsonBody.reference_id) formData.append("reference_id", jsonBody.reference_id);
+    if (jsonBody.missing_id_flag) formData.append("missing_id_flag", "true");
+    if (jsonBody.corrected_from_id) {
+      formData.append("corrected_from_id", jsonBody.corrected_from_id);
+    }
+    if (jsonBody.target_policy_stage) {
+      formData.append("target_policy_stage", jsonBody.target_policy_stage);
+    }
     if (jsonBody.client_request_id) {
       formData.append("client_request_id", jsonBody.client_request_id);
     }
@@ -2775,6 +2789,25 @@ export async function submitCitizenReplyApi(
     replyMessage: data.reply_message,
     message: data.message,
   };
+}
+
+export async function correctGrievanceToV4Api(
+  grievanceId: number | string,
+  payload: {
+    description: string;
+    landmark?: string;
+    category_id?: string;
+    reference_id?: string;
+    correction_note?: string;
+  }
+): Promise<SimulatedGrievance> {
+  const { data } = await api.patch<ApiGrievance>(
+    `/api/grievances/${encodeURIComponent(String(grievanceId))}/correct-to-v4`,
+    payload
+  );
+  const mapped = mapGrievanceFromApi(data);
+  replaceCachedGrievance(mapped);
+  return mapped;
 }
 
 export async function checkSilentFollowupsApi(

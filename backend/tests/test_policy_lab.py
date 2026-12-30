@@ -553,6 +553,108 @@ class LivePolicyLabTests(unittest.TestCase):
                 any(ev["event_type"] == "POLICY_VERSION_LABELLED" for ev in ticket["events"])
             )
 
+    def test_08_v1_v2_v3_v4_intake_routing_and_v3_to_v4_correction(self) -> None:
+        from app.services.live_policy_lab import classify_complaint_policy_version
+
+        # Pure rule matrix check
+        r_v1 = classify_complaint_policy_version("Large potholes on main road near market", active_version=1)
+        self.assertEqual(r_v1["policy_version_label"], "V1")
+
+        r_v2 = classify_complaint_policy_version(
+            "Large potholes on main road near market",
+            landmark="Near Gandhi Chowk water tank",
+            active_version=1,
+        )
+        self.assertEqual(r_v2["policy_version_label"], "V2")
+        self.assertEqual(r_v2["policy_version_subreason"], "LANDMARK_VERIFIED")
+
+        r_v3_dup = classify_complaint_policy_version(
+            "Large potholes on main road near market",
+            is_duplicate=True,
+            active_version=1,
+        )
+        self.assertEqual(r_v3_dup["policy_version_label"], "V3")
+        self.assertEqual(r_v3_dup["policy_version_subreason"], "DUPLICATE")
+
+        r_v3_mid = classify_complaint_policy_version(
+            "Large potholes on main road near market",
+            missing_id=True,
+            active_version=1,
+        )
+        self.assertEqual(r_v3_mid["policy_version_label"], "V3")
+        self.assertEqual(r_v3_mid["policy_version_subreason"], "MISSING_ID")
+
+        r_v3_inv = classify_complaint_policy_version(
+            "blah blah nonsense random text",
+            is_invalid=True,
+            active_version=1,
+        )
+        self.assertEqual(r_v3_inv["policy_version_label"], "V3")
+        self.assertEqual(r_v3_inv["policy_version_subreason"], "INVALID_COMPLAINT")
+
+        r_v4 = classify_complaint_policy_version(
+            "Large potholes on main road near market",
+            corrected_from_v3=True,
+            sla_overdue=True,
+            active_version=1,
+        )
+        self.assertEqual(r_v4["policy_version_label"], "V4")
+        self.assertEqual(r_v4["policy_version_subreason"], "CORRECTED_AFTER_REJECTION_AND_SLA")
+
+        # End-to-end invalid V3 -> corrected & transferred to V4 under same GRV ID
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            client.post("/api/policy/lab/activate/V1", headers=self._headers(self.district_token))
+            bad = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "blah blah nonsense random text with nothing useful",
+                    "ward": "Nanded",
+                    "region": "Nanded",
+                    "latitude": 19.1605,
+                    "longitude": 77.3105,
+                    "source": "Web Portal",
+                    "language": "en",
+                },
+            )
+            self.assertEqual(bad.status_code, 201, bad.text)
+            bad_ticket = bad.json()
+            self.assertEqual(bad_ticket["policy_version_label"], "V3")
+            self.assertEqual(bad_ticket["policy_version_subreason"], "INVALID_COMPLAINT")
+
+            # Correcting still with gibberish is rejected (400)
+            still_bad = client.patch(
+                f"/api/grievances/{bad_ticket['id']}/correct-to-v4",
+                headers=self._headers(self.citizen_token),
+                json={"description": "asdf qwert 12345"},
+            )
+            self.assertEqual(still_bad.status_code, 400)
+
+            # Correcting with real civic issue + landmark + C001 promotes same ID to V4!
+            promoted = client.patch(
+                f"/api/grievances/{bad_ticket['id']}/correct-to-v4",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": "Deep potholes on station road outside main gate causing bike falls",
+                    "landmark": "Near Nanded Railway Station Gate",
+                    "category_id": "C001",
+                    "correction_note": "Resubmitted with exact landmark and pothole details",
+                },
+            )
+            self.assertEqual(promoted.status_code, 200, promoted.text)
+            v4_ticket = promoted.json()
+            self.assertEqual(v4_ticket["id"], bad_ticket["id"])
+            self.assertEqual(v4_ticket["policy_version_label"], "V4")
+            self.assertEqual(v4_ticket["policy_version_applied"], 4)
+            self.assertEqual(v4_ticket["category_id"], "C001")
+            self.assertEqual(v4_ticket["status"], "ASSIGNED")
+            self.assertTrue(
+                any(ev["event_type"] == "CORRECTED_V3_TO_V4" for ev in v4_ticket["events"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

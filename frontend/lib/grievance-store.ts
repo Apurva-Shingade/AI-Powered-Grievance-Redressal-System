@@ -373,6 +373,7 @@ export interface SimulatedGrievance {
   policyVersionLabel?: string;
   policyVersionReason?: string;
   policyVersionSource?: string;
+  policyVersionSubreason?: string;
   matchedPolicyCategoryId?: string;
   missingFieldsJson?: PolicyFieldSchema[];
   invalidFieldsJson?: PolicyFieldSchema[];

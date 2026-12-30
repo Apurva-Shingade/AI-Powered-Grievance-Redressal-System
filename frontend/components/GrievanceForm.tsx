@@ -158,6 +158,9 @@ export default function GrievanceForm({
   const [locating, setLocating] = useState(false);
   const [sourceMode, setSourceMode] = useState<"Web Portal" | "Voice Dictation">(defaultSource);
   const [selectedTaluka, setSelectedTaluka] = useState<string>("Nanded");
+  const [landmarkInput, setLandmarkInput] = useState<string>("");
+  const [referenceIdInput, setReferenceIdInput] = useState<string>("");
+  const [targetPolicyStage, setTargetPolicyStage] = useState<"V1" | "V2" | "V3" | "V4">("V1");
   const [customFields, setCustomFields] = useState<Record<string, string>>({});
 
   // Photo evidence upload & camera capture state
@@ -289,6 +292,9 @@ export default function GrievanceForm({
         description,
         locale,
         taluka: selectedTaluka,
+        landmark: landmarkInput,
+        referenceId: referenceIdInput,
+        targetPolicyStage,
         latitude: deviceCoordinates?.latitude ?? null,
         longitude: deviceCoordinates?.longitude ?? null,
         source: sourceMode,
@@ -314,13 +320,16 @@ export default function GrievanceForm({
     description,
     deviceCoordinates,
     draftHydrated,
+    landmarkInput,
     locale,
     pendingDraftPrompt,
     photoDataUrl,
     photoMeta,
+    referenceIdInput,
     selectedTaluka,
     sourceMode,
     submittedGrievance,
+    targetPolicyStage,
   ]);
 
   const flushPendingQueue = useCallback(
@@ -659,6 +668,9 @@ export default function GrievanceForm({
     setDescription(draft.description);
     setLocale(draft.locale);
     setSelectedTaluka(draft.taluka || "Nanded");
+    if (typeof draft.landmark === "string") setLandmarkInput(draft.landmark);
+    if (typeof draft.referenceId === "string") setReferenceIdInput(draft.referenceId);
+    if (draft.targetPolicyStage) setTargetPolicyStage(draft.targetPolicyStage);
     if (typeof draft.latitude === "number" && typeof draft.longitude === "number") {
       setDeviceCoordinates({ latitude: draft.latitude, longitude: draft.longitude });
     }
@@ -776,6 +788,10 @@ export default function GrievanceForm({
     }
     if (!deviceCoordinates) {
       setErrorMsg("Use My Current Location to capture your GPS coordinates before running AI triage.");
+      return;
+    }
+    if (targetPolicyStage === "V2" && !landmarkInput.trim()) {
+      setErrorMsg("Landmark is compulsory for V2 complaints. Please enter the nearest public landmark.");
       return;
     }
 
@@ -902,17 +918,25 @@ export default function GrievanceForm({
         ward: selectedTaluka || "Nanded",
         taluka: selectedTaluka || "Nanded",
         landmark:
-          typeof nonEmptyCustomFields.nearest_landmark === "string"
+          landmarkInput.trim() ||
+          (typeof nonEmptyCustomFields.nearest_landmark === "string"
             ? nonEmptyCustomFields.nearest_landmark
             : typeof nonEmptyCustomFields.landmark === "string"
             ? nonEmptyCustomFields.landmark
-            : `Pinned location (${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)})`,
+            : `Pinned location (${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)})`),
         pin_code: "",
         latitude: deviceCoordinates.latitude,
         longitude: deviceCoordinates.longitude,
         source: sourceMode,
         language: effectiveLocale,
-        category_id: evaluation.matchedPolicyRule?.categoryId || undefined,
+        category_id:
+          (/^C\d{3}$/i.test(referenceIdInput.trim())
+            ? referenceIdInput.trim().toUpperCase()
+            : evaluation.matchedPolicyRule?.categoryId) || undefined,
+        reference_id: referenceIdInput.trim() || undefined,
+        missing_id_flag:
+          targetPolicyStage === "V3" && !referenceIdInput.trim(),
+        target_policy_stage: targetPolicyStage,
         custom_fields:
           Object.keys(nonEmptyCustomFields).length > 0 ? nonEmptyCustomFields : undefined,
         client_request_id: requestId,
@@ -1318,6 +1342,117 @@ export default function GrievanceForm({
                     ? "Your device GPS coordinates and Taluka jurisdiction will be attached for duplicate clustering & SLA routing."
                     : "Allow location access when your browser asks. You must capture your current location before running AI triage."}
                 </p>
+
+                {/* Policy Stage Routing Selector (V1 -> V2 -> V3 -> V4) */}
+                <div className="pt-2 border-t border-[#E2DED5] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#0B2545]">
+                      Policy Stage Routing (V1–V4)
+                    </span>
+                    <span className="font-mono text-[10px] text-[#4B5563]">
+                      Auto-managed &amp; transferred by agent on submission
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(
+                      [
+                        {
+                          key: "V1",
+                          label: "V1 · Standard",
+                          hint: "Location + Desc (Photo opt.)",
+                        },
+                        {
+                          key: "V2",
+                          label: "V2 · Landmark",
+                          hint: "Landmark compulsory",
+                        },
+                        {
+                          key: "V3",
+                          label: "V3 · Exception",
+                          hint: "Duplicates / Missing ID / Invalid",
+                        },
+                        {
+                          key: "V4",
+                          label: "V4 · Corrected",
+                          hint: "Fixed V3 after reject / SLA",
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = targetPolicyStage === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setTargetPolicyStage(opt.key)}
+                          className={`rounded-md border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            active
+                              ? "border-[#0B2545] bg-[#0B2545] text-white"
+                              : "border-[#D1CCC0] bg-white text-[#0B2545] hover:bg-[#EFECE6]"
+                          }`}
+                        >
+                          <div className="font-mono text-[11px] font-extrabold">{opt.label}</div>
+                          <div
+                            className={`text-[10px] leading-tight mt-0.5 ${
+                              active ? "text-[#E2DED5]" : "text-[#4B5563]"
+                            }`}
+                          >
+                            {opt.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="landmark-input"
+                        className="block text-xs font-bold text-[#0B2545]"
+                      >
+                        Landmark{" "}
+                        {targetPolicyStage === "V2" ? (
+                          <span className="text-[#B91C1C]">* (Compulsory for V2)</span>
+                        ) : (
+                          <span className="font-normal text-[#4B5563]">
+                            (Optional for V1 · moves to V2 when filled)
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        id="landmark-input"
+                        type="text"
+                        required={targetPolicyStage === "V2"}
+                        value={landmarkInput}
+                        onChange={(e) => setLandmarkInput(e.target.value)}
+                        placeholder="e.g., Near Gandhi Chowk water tank"
+                        className={`h-10 w-full rounded-md border bg-white px-3 text-sm text-[#0B2545] placeholder:text-[#6B7280] focus:outline-none ${
+                          targetPolicyStage === "V2" && !landmarkInput.trim()
+                            ? "border-[#D97706] focus:border-[#B45309]"
+                            : "border-[#D1CCC0] focus:border-[#133B6B]"
+                        }`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="reference-id-input"
+                        className="block text-xs font-bold text-[#0B2545]"
+                      >
+                        Category / Reference ID{" "}
+                        <span className="font-normal text-[#4B5563]">
+                          (Optional · blank in V3 = Missing ID)
+                        </span>
+                      </label>
+                      <input
+                        id="reference-id-input"
+                        type="text"
+                        value={referenceIdInput}
+                        onChange={(e) => setReferenceIdInput(e.target.value)}
+                        placeholder="e.g., C001 or leave blank"
+                        className="h-10 w-full rounded-md border border-[#D1CCC0] bg-white px-3 text-sm font-mono text-[#0B2545] placeholder:text-[#6B7280] focus:border-[#133B6B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
 
                 {locationError && (
                   <div
@@ -2059,6 +2194,9 @@ export default function GrievanceForm({
                         )}`}
                       >
                         Policy {submittedGrievance.policyVersionLabel || `V${submittedGrievance.policyVersionApplied ?? 1}`}
+                        {submittedGrievance.policyVersionSubreason
+                          ? ` · ${submittedGrievance.policyVersionSubreason.replaceAll("_", " ")}`
+                          : ""}
                       </span>
                       <span
                         data-testid="submitted-reference-number"

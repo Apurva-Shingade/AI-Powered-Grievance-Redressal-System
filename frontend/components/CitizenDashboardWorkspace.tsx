@@ -34,6 +34,7 @@ import ChangePasswordCard from "@/components/ChangePasswordCard";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
 import {
+  correctGrievanceToV4Api,
   disputeGrievanceApi,
   fetchMyGrievances,
   replaceCachedGrievance,
@@ -128,6 +129,12 @@ export default function CitizenDashboardWorkspace() {
   const [reopeningId, setReopeningId] = useState<string | null>(null);
   const [citizenReplyBusy, setCitizenReplyBusy] = useState(false);
   const [citizenReplyNotice, setCitizenReplyNotice] = useState("");
+  const [v4DescDraft, setV4DescDraft] = useState("");
+  const [v4LandmarkDraft, setV4LandmarkDraft] = useState("");
+  const [v4RefIdDraft, setV4RefIdDraft] = useState("");
+  const [v4NoteDraft, setV4NoteDraft] = useState("");
+  const [v4Busy, setV4Busy] = useState(false);
+  const [v4Feedback, setV4Feedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [citizenReplyError, setCitizenReplyError] = useState("");
   const [replyDialogState, setReplyDialogState] = useState<{
     open: boolean;
@@ -1235,6 +1242,117 @@ export default function CitizenDashboardWorkspace() {
                         </p>
                       </div>
                     )}
+
+                    {(selectedGrievance.policyVersionLabel === "V3" ||
+                      selectedGrievance.status === "CLARIFICATION_NEEDED" ||
+                      selectedGrievance.dismantled ||
+                      selectedGrievance.overdueFlagged) &&
+                      !isResolvedTicket(selectedGrievance.status) && (
+                        <div className="rounded-lg border-2 border-[#133B6B]/40 bg-[#EFF6FF] p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-extrabold uppercase tracking-wider text-[#0B2545]">
+                              Correct &amp; Transfer to V4 ({selectedGrievance.id})
+                            </span>
+                            <span className="rounded border border-[#BFDBFE] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#133B6B]">
+                              Same ID · History Preserved
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#1E3A8A] leading-snug">
+                            Fix your V3 complaint after rejection, missing ID, or SLA delay and promote it straight to <strong>V4</strong> for priority review.
+                          </p>
+                          <textarea
+                            rows={2}
+                            value={v4DescDraft}
+                            onChange={(e) => setV4DescDraft(e.target.value)}
+                            placeholder="Enter corrected civic complaint description..."
+                            className="w-full rounded-md border border-[#BFDBFE] bg-white px-3 py-2 text-xs text-[#0B2545] placeholder:text-[#6B7280] focus:border-[#133B6B] focus:outline-none"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={v4LandmarkDraft}
+                              onChange={(e) => setV4LandmarkDraft(e.target.value)}
+                              placeholder="Landmark (e.g., Near Gandhi Chowk)"
+                              className="h-9 rounded-md border border-[#BFDBFE] bg-white px-3 text-xs text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={v4RefIdDraft}
+                              onChange={(e) => setV4RefIdDraft(e.target.value)}
+                              placeholder="Category / Ref ID (e.g., C001)"
+                              className="h-9 rounded-md border border-[#BFDBFE] bg-white px-3 text-xs font-mono text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={v4NoteDraft}
+                            onChange={(e) => setV4NoteDraft(e.target.value)}
+                            placeholder="Correction note (optional)"
+                            className="h-9 w-full rounded-md border border-[#BFDBFE] bg-white px-3 text-xs text-[#0B2545] focus:border-[#133B6B] focus:outline-none"
+                          />
+                          {v4Feedback && (
+                            <div
+                              className={`rounded px-3 py-2 text-xs font-semibold ${
+                                v4Feedback.kind === "ok"
+                                  ? "border border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]"
+                                  : "border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                              }`}
+                            >
+                              {v4Feedback.text}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            disabled={v4Busy}
+                            onClick={async () => {
+                              const correctedDesc = v4DescDraft.trim();
+                              if (correctedDesc.length < 5) {
+                                setV4Feedback({
+                                  kind: "err",
+                                  text: "Enter at least 5 characters describing the real civic issue.",
+                                });
+                                return;
+                              }
+                              setV4Busy(true);
+                              setV4Feedback(null);
+                              try {
+                                const updated = await correctGrievanceToV4Api(
+                                  selectedGrievance.numericId,
+                                  {
+                                    description: correctedDesc,
+                                    landmark: v4LandmarkDraft.trim() || undefined,
+                                    category_id: /^C\d{3}$/i.test(v4RefIdDraft.trim())
+                                      ? v4RefIdDraft.trim().toUpperCase()
+                                      : undefined,
+                                    reference_id: v4RefIdDraft.trim() || undefined,
+                                    correction_note: v4NoteDraft.trim() || undefined,
+                                  }
+                                );
+                                setV4DescDraft("");
+                                setV4LandmarkDraft("");
+                                setV4RefIdDraft("");
+                                setV4NoteDraft("");
+                                setV4Feedback({
+                                  kind: "ok",
+                                  text: `${updated.id} corrected and promoted to Policy ${updated.policyVersionLabel || "V4"}!`,
+                                });
+                                await fetchMyGrievances().catch(() => null);
+                                setTimelineRefreshSignal((n) => n + 1);
+                              } catch (err) {
+                                setV4Feedback({
+                                  kind: "err",
+                                  text: extractApiError(err, "Could not promote to V4 right now."),
+                                });
+                              } finally {
+                                setV4Busy(false);
+                              }
+                            }}
+                            className="h-9 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {v4Busy ? "Transferring to V4…" : "Correct & Transfer to V4"}
+                          </button>
+                        </div>
+                      )}
 
                     <LinkedTasksPanel
                       key={selectedGrievance.numericId}

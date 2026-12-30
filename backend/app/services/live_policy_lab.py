@@ -2013,6 +2013,16 @@ def _load_policy_version_catalog() -> dict[str, Any]:
     return _POLICY_CATALOG_CACHE
 
 
+def _is_real_landmark(landmark: Optional[str]) -> bool:
+    cleaned = (landmark or "").strip()
+    if not cleaned or len(cleaned) < 2:
+        return False
+    lower = cleaned.casefold()
+    if lower.startswith("pinned location") or lower.endswith(" area") or lower in {"unknown", "nanded"}:
+        return False
+    return True
+
+
 def classify_complaint_policy_version(
     description: str,
     *,
@@ -2020,8 +2030,22 @@ def classify_complaint_policy_version(
     category_name: Optional[str] = None,
     custom_fields: Optional[dict[str, Any]] = None,
     active_version: int = 1,
+    landmark: Optional[str] = None,
+    is_duplicate: bool = False,
+    is_invalid: bool = False,
+    missing_id: bool = False,
+    corrected_from_v3: bool = False,
+    sla_overdue: bool = False,
+    target_policy_stage: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Deterministically label a submitted complaint as V1, V2, V3, or V4 from the supplied CSV snapshots."""
+    """Deterministically route and label a complaint into V1, V2, V3, or V4 per intake rules and CSV snapshots.
+
+    Stage Rules:
+    - V1: Valid mandatory location + description (optional photo).
+    - V2: Valid complaint with landmark provided (landmark compulsory for V2).
+    - V3: Duplicates, missing ID, or invalid/nonsense complaints held for correction/review.
+    - V4: Corrected V3 complaint resubmitted/repaired after rejection and/or SLA escalation.
+    """
     catalog = _load_policy_version_catalog()
     by_cid: dict[str, dict[str, Any]] = catalog["by_category_id"]
     entries: list[dict[str, Any]] = catalog["entries"]
@@ -2035,6 +2059,9 @@ def classify_complaint_policy_version(
         for k, v in cf.items()
         if v is not None and (not isinstance(v, str) or v.strip() != "")
     }
+    has_landmark = _is_real_landmark(landmark) or any(
+        bool(str(cf.get(k) or "").strip()) for k in ("landmark", "nearest_landmark")
+    )
 
     # 1. Explicit schema field origin (V4 > V3 > V2)
     field_origin = 1
@@ -2058,7 +2085,6 @@ def classify_complaint_policy_version(
             matched_entry = explicit
 
     # 3. Free-text match against supplied V1-V4 CSV categories & subcategories
-    #    Prefer newly introduced exact subcategory phrases / highest token overlap (tie-breaking on higher version)
     if matched_entry is None and text_lower:
         best_score = 0.0
         for item in entries:
@@ -2089,42 +2115,97 @@ def classify_complaint_policy_version(
                 matched_entry = item
 
     cat_origin = int(matched_entry["origin_version"]) if matched_entry else 1
-    effective_origin = max(cat_origin, field_origin)
-    final_version = max(active_int, effective_origin)
-    final_tag = f"V{final_version}"
+    csv_origin = max(cat_origin, field_origin)
+    subreason: Optional[str] = None
 
-    if matched_entry is not None and cat_origin >= field_origin and cat_origin > 1:
+    # 4. Operational V1 -> V2 -> V3 -> V4 workflow transfer rules (highest precedence)
+    if corrected_from_v3 or sla_overdue or (target_policy_stage == "V4"):
+        final_version = 4
+        source = "corrected_v3_to_v4"
+        subreason = (
+            "CORRECTED_AFTER_REJECTION_AND_SLA"
+            if (corrected_from_v3 and sla_overdue)
+            else "CORRECTED_V3"
+            if corrected_from_v3
+            else "SLA_OVERDUE_PROMOTED"
+        )
+        reason = (
+            "Transferred to V4: corrected V3 complaint resubmitted after rejection/SLA check with full case history preserved."
+            if corrected_from_v3
+            else "Transferred to V4: escalated after SLA deadline breach for priority resolution."
+        )
+    elif is_duplicate or is_invalid or missing_id:
+        final_version = max(3, active_int)
+        source = "v3_exception_queue"
+        v3_reasons: list[str] = []
+        if is_duplicate:
+            v3_reasons.append("duplicate report")
+        if missing_id:
+            v3_reasons.append("missing reference/category ID")
+        if is_invalid:
+            v3_reasons.append("invalid/non-actionable complaint")
+        subreason = (
+            "DUPLICATE"
+            if is_duplicate
+            else "INVALID_COMPLAINT"
+            if is_invalid
+            else "MISSING_ID"
+        )
+        reason = (
+            f"Transferred to V{final_version}: flagged for {', '.join(v3_reasons)}. "
+            "Fix details and resubmit to promote to V4."
+        )
+    elif has_landmark and max(active_int, csv_origin) <= 2:
+        final_version = 2
+        source = "landmark_v2"
+        subreason = "LANDMARK_VERIFIED"
+        reason = (
+            "Transferred to V2: mandatory landmark provided alongside location & description"
+            + (f" ({matched_entry['category_id']})." if matched_entry else ".")
+        )
+    elif matched_entry is not None and cat_origin >= field_origin and cat_origin > 1:
+        final_version = max(active_int, csv_origin)
         source = "csv_category_match"
         reason = (
-            f"Agent labelled {final_tag}: matched {matched_entry['category_id']} "
+            f"Agent labelled V{final_version}: matched {matched_entry['category_id']} "
             f"({matched_entry['subcategory'] or matched_entry['category']}) introduced in "
             f"V{cat_origin}/grievance_category_master.csv."
         )
     elif field_origin > 1 and matched_field_key:
+        final_version = max(active_int, csv_origin)
         source = "schema_field_match"
         reason = (
-            f"Agent labelled {final_tag}: uses required field '{matched_field_key}' "
+            f"Agent labelled V{final_version}: uses required field '{matched_field_key}' "
             f"introduced in V{field_origin}/fields.csv."
         )
     elif active_int > 1:
+        final_version = active_int
         source = "active_snapshot"
         reason = (
-            f"Agent labelled {final_tag}: evaluated under active policy snapshot V{active_int}"
+            f"Agent labelled V{final_version}: evaluated under active policy snapshot V{active_int}"
             + (f" ({matched_entry['category_id']})." if matched_entry else ".")
         )
     else:
-        source = "active_snapshot"
+        final_version = 1
+        source = "v1_baseline"
+        subreason = "VALID_V1_BASELINE"
         reason = (
-            f"Agent labelled V1: matched baseline V1 category"
-            + (f" {matched_entry['category_id']} ({matched_entry['subcategory'] or matched_entry['category']})." if matched_entry else " under active V1 snapshot.")
+            "Agent labelled V1: valid mandatory location & description"
+            + (
+                f" (matched {matched_entry['category_id']}: {matched_entry['subcategory'] or matched_entry['category']})."
+                if matched_entry
+                else "."
+            )
         )
 
+    final_tag = f"V{final_version}"
     return {
         "policy_version_label": final_tag,
         "policy_version_number": final_version,
-        "csv_origin_version": f"V{effective_origin}",
+        "csv_origin_version": f"V{csv_origin}",
         "active_policy_version": f"V{active_int}",
         "policy_version_source": source,
+        "policy_version_subreason": subreason,
         "policy_version_reason": reason,
         "matched_category_id": matched_entry["category_id"] if matched_entry else None,
         "matched_category_name": matched_entry["category"] if matched_entry else None,
