@@ -655,6 +655,73 @@ class LivePolicyLabTests(unittest.TestCase):
                 any(ev["event_type"] == "CORRECTED_V3_TO_V4" for ev in v4_ticket["events"])
             )
 
+    def test_09_invalid_v3_copy_harness_and_batch_comparator(self) -> None:
+        from scripts.verify_policy_cases import build_cross_version_comparator
+
+        downloads_dir = Path(r"C:\Users\apurv\Downloads\HackFusion_Policy_Updates")
+        source_dir = downloads_dir if downloads_dir.is_dir() else config.POLICY_UPDATES_DIR
+
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            # Reset cleanly to V1, activate V2, then run the full copy-swap harness (4 invalid -> V3 -> V4)
+            self.assertEqual(
+                client.post("/api/policy/lab/activate/V1", headers=self._headers(self.district_token)).status_code,
+                200,
+            )
+            self.assertEqual(
+                client.post("/api/policy/lab/activate/V2", headers=self._headers(self.district_token)).status_code,
+                200,
+            )
+            harness_res = client.post(
+                "/api/policy/lab/run-harness",
+                params={"activate_valid_sequence": "true"},
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(harness_res.status_code, 200, harness_res.text)
+            h_body = harness_res.json()
+            self.assertEqual(h_body["active_version_before"], "V2")
+            self.assertEqual(h_body["active_version_after_invalid_tests"], "V2")
+            self.assertTrue(h_body["active_version_preserved"])
+            self.assertTrue(h_body["all_invalid_rejected"])
+            self.assertEqual(h_body["final_active_version"], "V4")
+            self.assertTrue(h_body["supplied_folders_unmodified"])
+            self.assertEqual(len(h_body["invalid_tests"]), 4)
+            self.assertEqual(
+                [t["row_number"] for t in h_body["invalid_tests"]],
+                [51, 8, 7, 17],
+            )
+            self.assertTrue(all(t["active_version_after"] == "V2" for t in h_body["invalid_tests"]))
+            self.assertEqual([s["version_tag"] for s in h_body["sequence_steps"]], ["V3", "V4"])
+
+            # Verify live_open_case is surfaced in C001 preview
+            preview = client.get("/api/policy/lab/c001-preview", params={"taluka": "Nanded"})
+            self.assertEqual(preview.status_code, 200)
+            p_body = preview.json()
+            self.assertIsNotNone(p_body.get("live_open_case"))
+            self.assertTrue(p_body["live_open_case"]["case_id"].startswith("GRV-"))
+            self.assertIn("deadline", p_body["live_open_case"])
+            self.assertIn("owner", p_body["live_open_case"])
+
+        # Verify batch NEW vs OPEN breakdown and cross-version comparator directly against supplied directory
+        v4_stats = verify_snapshot_cases("V4", base_dir=source_dir)
+        self.assertIn("by_state", v4_stats)
+        self.assertEqual(v4_stats["by_state"]["NEW"]["total"], 6660)
+        self.assertEqual(v4_stats["by_state"]["OPEN"]["total"], 1340)
+
+        comp = build_cross_version_comparator(
+            category_id="C001",
+            taluka="Nanded",
+            base_dir=source_dir,
+        )
+        self.assertEqual([row["version_tag"] for row in comp["timeline"]], ["V1", "V2", "V3", "V4"])
+        diff_map = {d["transition"]: d["changed_fields"] for d in comp["diffs"]}
+        self.assertIn("department_id", diff_map["V1->V2"])
+        self.assertIn("due_date", diff_map["V1->V2"])
+        self.assertIn("evidence_mode", diff_map["V2->V3"])
+        self.assertIn("escalation_hours", diff_map["V3->V4"])
+
 
 if __name__ == "__main__":
     unittest.main()

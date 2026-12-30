@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
+from types import SimpleNamespace
 from typing import Any, Optional, TypedDict
 
 from google.genai import types
@@ -146,6 +148,8 @@ def _langgraph_dependency_node(state: TaskOrchestrationState) -> TaskOrchestrati
                 "task_id": pid,
                 "title": by_id[pid]["title"] if pid in by_id else pid,
                 "status": by_id[pid]["status"] if pid in by_id else "MISSING",
+                "owner_department_id": by_id[pid].get("owner_department_id") if pid in by_id else None,
+                "owner_department_name": by_id[pid].get("owner_department_name") if pid in by_id else None,
             }
             for pid in prereq_ids
             if pid not in by_id or by_id[pid].get("status") != "COMPLETED"
@@ -252,23 +256,40 @@ def _normalize_task_id(raw_task_id: str) -> str:
 
 
 def _next_task_ids(db: Session, count: int) -> list[str]:
-    existing = [row[0] for row in db.query(models.GrievanceTask.task_id).all()]
+    row = (
+        db.query(models.GrievanceTask.task_id)
+        .order_by(models.GrievanceTask.task_id.desc())
+        .first()
+    )
     max_num = 0
-    for tid in existing:
-        match = re.fullmatch(r"TSK-(\d+)", str(tid or "").strip().upper())
+    if row and row[0]:
+        match = re.fullmatch(r"TSK-(\d+)", str(row[0]).strip().upper())
         if match:
-            max_num = max(max_num, int(match.group(1)))
+            max_num = int(match.group(1))
     return [f"TSK-{max_num + idx:04d}" for idx in range(1, count + 1)]
 
 
-def _department_map(db: Session) -> dict[str, models.DepartmentDirectory]:
-    seed_department_directory_if_empty(db)
-    rows = (
-        db.query(models.DepartmentDirectory)
-        .order_by(models.DepartmentDirectory.department_id.asc())
-        .all()
-    )
-    return {row.department_id: row for row in rows}
+def _department_map(db: Session) -> dict[str, Any]:
+    bind_key = id(db.get_bind())
+    cache_key = f"departments:map:{bind_key}"
+
+    def _load() -> dict[str, Any]:
+        seed_department_directory_if_empty(db)
+        rows = (
+            db.query(models.DepartmentDirectory)
+            .order_by(models.DepartmentDirectory.department_id.asc())
+            .all()
+        )
+        return {
+            row.department_id: SimpleNamespace(
+                department_id=row.department_id,
+                department_name=row.department_name,
+                service_scope=row.service_scope,
+            )
+            for row in rows
+        }
+
+    return app_cache.get_or_set(cache_key, 120.0, _load)
 
 
 def _append_grievance_audit(
@@ -550,6 +571,12 @@ def get_grievance_tasks_bundle(db: Session, grievance_id: int) -> dict[str, Any]
                     "task_id": t.task_id,
                     "title": t.title,
                     "status": t.status,
+                    "owner_department_id": t.owner_department_id,
+                    "owner_department_name": (
+                        dept_map[t.owner_department_id].department_name
+                        if t.owner_department_id in dept_map
+                        else t.owner_department_id
+                    ),
                     "depends_on_task_ids": list(t.depends_on_task_ids or []),
                 }
                 for t in tasks
@@ -579,8 +606,8 @@ def get_grievance_tasks_bundle(db: Session, grievance_id: int) -> dict[str, Any]
     if incomplete_required:
         names = ", ".join(f"{t.task_id} ({t.title}) [{t.status}]" for t in incomplete_required)
         blocking_close_reason = (
-            f"Cannot close {format_ticket_code(grievance.id)} until {len(incomplete_required)} "
-            f"required child task(s) reach COMPLETED: {names}."
+            f"This grievance must stay open until all required child task(s) are completed "
+            f"({format_ticket_code(grievance.id)} has {len(incomplete_required)} remaining: {names})."
         )
 
     latest_loop = next(
@@ -590,15 +617,30 @@ def get_grievance_tasks_bundle(db: Session, grievance_id: int) -> dict[str, Any]
     loop_escalation_alert = None
     if latest_loop:
         escalated_to = latest_loop["escalated_to"] or SENIOR_ESCALATION_OFFICER
+        loop_event = (
+            db.query(models.GrievanceEvent)
+            .filter(
+                models.GrievanceEvent.grievance_id == grievance.id,
+                models.GrievanceEvent.event_type == "TRANSFER_LOOP_ESCALATED",
+            )
+            .order_by(models.GrievanceEvent.id.desc())
+            .first()
+        )
+        trace_url = None
+        if loop_event and isinstance(loop_event.event_metadata, dict):
+            raw_url = loop_event.event_metadata.get("langfuse_trace_url")
+            if isinstance(raw_url, str) and raw_url.strip():
+                trace_url = raw_url.strip()
         loop_escalation_alert = {
             "detected": True,
             "task_id": latest_loop["task_id"],
             "escalated_to": escalated_to,
             "message": (
-                f"Transfer Loop Detected (A -> B -> A without progress) on {latest_loop['task_id']}. "
-                f"Transfers halted and escalated to {escalated_to}."
+                f"Repeated hand-off loop stopped (A -> B -> A with no progress) on {latest_loop['task_id']}. "
+                f"Escalated to {escalated_to}."
             ),
             "transferred_at": latest_loop["transferred_at"],
+            "langfuse_trace_url": trace_url,
         }
 
     return {
@@ -914,30 +956,20 @@ def detect_multi_department_tasks_with_ai(
 
     def _invoke() -> str:
         client = _get_genai_client(api_key)
-        last_exc: Exception | None = None
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=config.GEMINI_MODEL,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        temperature=0.0,
-                        response_mime_type="application/json",
-                    ),
-                )
-                return (getattr(response, "text", None) or "").strip()
-            except Exception as exc:
-                last_exc = exc
-                if attempt == 0:
-                    time.sleep(0.2)
-        if last_exc is not None:
-            raise last_exc
-        return ""
+        response = client.models.generate_content(
+            model=config.GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+            ),
+        )
+        return (getattr(response, "text", None) or "").strip()
 
     try:
         raw = external_ai_bulkhead.run(
             lambda: _gemini_breaker.call(_invoke),
-            timeout_seconds=7.0,
+            timeout_seconds=2.5,
         )
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
         parsed = json.loads(cleaned)
@@ -1318,12 +1350,19 @@ def update_task_status(
     if next_status in {"IN_PROGRESS", "COMPLETED"} and (
         task.status == "BLOCKED" or incomplete_prereqs or missing_prereq_ids
     ):
-        parts = [f"{p.task_id} ({p.title}) [{p.status}]" for p in incomplete_prereqs]
+        dept_map = _department_map(db)
+        parts = [
+            (
+                f"{dept_map[p.owner_department_id].department_name if p.owner_department_id in dept_map else p.owner_department_id}"
+                f" to finish {p.title} ({p.task_id}) [{p.status}]"
+            )
+            for p in incomplete_prereqs
+        ]
         parts.extend(f"{pid} [MISSING]" for pid in missing_prereq_ids)
-        prereq_summary = ", ".join(parts) if parts else "unfinished prerequisite task(s)"
+        prereq_summary = ", ".join(parts) if parts else "prerequisite task(s)"
         raise TaskDependencyBlockedError(
-            f"Cannot move {task.task_id} ({task.title}) to {next_status}: "
-            f"task is BLOCKED waiting on unfinished prerequisite(s): {prereq_summary}."
+            f"Cannot start or complete {task.title} ({task.task_id}) yet — "
+            f"waiting for {prereq_summary}."
         )
 
     if next_status == "BLOCKED" and not incomplete_prereqs and not missing_prereq_ids:
@@ -1494,9 +1533,23 @@ def transfer_task(
         raise TaskNotFoundError(f"Parent grievance {task.grievance_id} not found")
 
     dept_map = _department_map(db)
-    target_dept_id = to_department_id.strip().upper()
+    raw_target = to_department_id.strip()
+    target_dept_id = raw_target.upper()
     if target_dept_id not in dept_map:
-        raise TaskNotFoundError(f"Target department '{target_dept_id}' not found")
+        needle = raw_target.casefold()
+        matched_dept = next(
+            (
+                did
+                for did, dept in dept_map.items()
+                if dept.department_name.casefold() == needle
+                or needle in dept.department_name.casefold()
+            ),
+            None,
+        )
+        if matched_dept:
+            target_dept_id = matched_dept
+        else:
+            raise TaskNotFoundError(f"Target department '{raw_target}' not found")
 
     if task.status == "COMPLETED":
         raise TaskConflictError(f"Task {task.task_id} is already COMPLETED and cannot be transferred")
@@ -1568,10 +1621,57 @@ def transfer_task(
         db.flush()
 
         escalation_message = (
-            f"Transfer Loop Detected ({current_dept_id} -> {target_dept_id} without progress at "
+            f"Repeated hand-off loop stopped ({from_name} -> {to_name} with no progress at "
             f"progress_version={task.progress_version}) on {task.task_id} ({task.title}). "
-            f"Transfer stopped and escalated to {SENIOR_ESCALATION_OFFICER}."
+            f"Escalated to {SENIOR_ESCALATION_OFFICER}."
         )
+        langfuse_trace_id: Optional[str] = None
+        langfuse_trace_url: Optional[str] = None
+        try:
+            from app.services import observability_service
+            from app.services.observability_service import observe_policy, redact_pii
+
+            safe_reason = redact_pii(clean_reason)
+            safe_title = redact_pii(task.title)
+            trace_seed = f"loop-{task.task_id}-{current_dept_id}-{target_dept_id}-v{int(task.progress_version or 0)}-{secrets.token_hex(6)}"
+            with observe_policy(
+                operation="task_orchestrator.handoff_loop_escalated",
+                seed=trace_seed,
+                category=grievance.category,
+                tier=grievance.triage.tier if grievance.triage else "TYPE_2_AUTOMATED",
+            ) as telemetry:
+                langfuse_trace_id = telemetry.get("trace_id")
+                langfuse_trace_url = telemetry.get("trace_url")
+                lf_client = observability_service._get_client()
+                if lf_client is not None and langfuse_trace_id:
+                    try:
+                        with lf_client.start_as_current_observation(
+                            as_type="span",
+                            name="HANDOFF_LOOP_ESCALATED",
+                            input={
+                                "ticket_id": format_ticket_code(grievance.id),
+                                "task_id": task.task_id,
+                                "task_title": safe_title,
+                                "from_department_id": current_dept_id,
+                                "attempted_to_department_id": target_dept_id,
+                                "progress_version_snapshot": int(task.progress_version or 0),
+                                "reason_redacted": safe_reason,
+                            },
+                            output={
+                                "event": "HANDOFF_LOOP_ESCALATED",
+                                "loop_detected": True,
+                                "transfer_stopped": True,
+                                "escalated_to": SENIOR_ESCALATION_OFFICER,
+                            },
+                            metadata={"pii_redacted": True},
+                            trace_context={"trace_id": langfuse_trace_id},
+                        ):
+                            pass
+                    except Exception:
+                        pass
+        except Exception:
+            _logger.debug("langfuse_loop_trace_skipped", exc_info=True)
+
         _append_grievance_audit(
             db,
             grievance=grievance,
@@ -1581,6 +1681,7 @@ def transfer_task(
             actor_user_id=actor_user_id,
             message=escalation_message,
             metadata={
+                "canonical_event": "HANDOFF_LOOP_ESCALATED",
                 "task_id": task.task_id,
                 "from_department_id": current_dept_id,
                 "from_department_name": from_name,
@@ -1590,6 +1691,8 @@ def transfer_task(
                 "loop_detected": True,
                 "escalated_to": SENIOR_ESCALATION_OFFICER,
                 "reason": clean_reason,
+                "langfuse_trace_id": langfuse_trace_id,
+                "langfuse_trace_url": langfuse_trace_url,
             },
         )
         try:
@@ -1659,6 +1762,8 @@ def transfer_task(
             "task": updated_task,
             "transfer_record": transfer_payload,
             "bundle": bundle,
+            "langfuse_trace_id": langfuse_trace_id,
+            "langfuse_trace_url": langfuse_trace_url,
         }
 
     task.owner_department_id = target_dept_id
@@ -1730,6 +1835,6 @@ def assert_parent_can_close(db: Session, grievance_id: int) -> None:
     if incomplete:
         names = ", ".join(f"{t.task_id} ({t.title}) [{t.status}]" for t in incomplete)
         raise ParentClosureBlockedError(
-            f"Cannot close {format_ticket_code(grievance_id)}: "
-            f"{len(incomplete)} required child task(s) are not COMPLETED: {names}."
+            f"This grievance must stay open until all required child task(s) are completed "
+            f"({format_ticket_code(grievance_id)} has {len(incomplete)} remaining: {names})."
         )

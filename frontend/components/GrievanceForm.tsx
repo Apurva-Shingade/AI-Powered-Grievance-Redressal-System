@@ -1768,24 +1768,50 @@ export default function GrievanceForm({
               )}
 
               {evaluation && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DED5] bg-[#F7F5F0] px-4 py-2.5">
-                  <span className="font-mono text-xs text-[#4B5563]">
-                    Auto-detected Category:{" "}
-                    <strong className="text-[#0B2545]">{step2LocalizedCategory}</strong>
-                    {evaluation.detectedLanguage && evaluation.detectedLanguage !== "en"
-                      ? ` (${evaluation.category})`
-                      : ""}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => speakTriageResult(evaluation)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
-                  >
-                    <Volume2 size={14} className="text-[#133B6B]" />
-                    <span>
-                      Listen ({LOCALE_META[evaluation.detectedLanguage || locale].nativeLabel})
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E2DED5] bg-[#F7F5F0] px-4 py-2.5">
+                    <span className="font-mono text-xs text-[#4B5563]">
+                      Auto-detected Category:{" "}
+                      <strong className="text-[#0B2545]">{step2LocalizedCategory}</strong>
+                      {evaluation.detectedLanguage && evaluation.detectedLanguage !== "en"
+                        ? ` (${evaluation.category})`
+                        : ""}
                     </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => speakTriageResult(evaluation)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-xs font-bold text-[#0B2545] cursor-pointer"
+                    >
+                      <Volume2 size={14} className="text-[#133B6B]" />
+                      <span>
+                        Listen ({LOCALE_META[evaluation.detectedLanguage || locale].nativeLabel})
+                      </span>
+                    </button>
+                  </div>
+
+                  {evaluation.translationApplied && evaluation.englishText && (
+                    <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold uppercase tracking-wider text-[#1D4ED8]">
+                          English Translation · Sent to Authority ({evaluation.detectedLanguage?.toUpperCase()} → EN)
+                        </span>
+                        <span className="rounded border border-[#BFDBFE] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#1D4ED8]">
+                          {evaluation.translationMethod === "gemini"
+                            ? "AI Translated"
+                            : "Civic Dictionary Translated"}
+                        </span>
+                      </div>
+                      <p className="text-sm font-semibold text-[#0B2545] leading-relaxed">
+                        {evaluation.englishText}
+                      </p>
+                      {evaluation.originalText && evaluation.originalText !== evaluation.englishText && (
+                        <p className="border-t border-[#BFDBFE] pt-2 text-[#4B5563] leading-relaxed">
+                          <strong className="text-[#0B2545]">Original ({evaluation.detectedLanguage === "mr" ? "मराठी" : evaluation.detectedLanguage === "hi" ? "हिंदी" : "Source"} preserved):</strong>{" "}
+                          {evaluation.originalText}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

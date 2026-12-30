@@ -45,6 +45,7 @@ import {
   type ObservabilityStatsResponse,
   type ObservabilityStatusBadge,
   type PolicyFieldSchema,
+  type PolicyLabHarnessResponse,
   type PolicyVersionHistoryItem,
   type PublicTraceItem,
   type PublicTraceListResponse,
@@ -171,6 +172,10 @@ interface ApiGrievance {
   department_id?: string | null;
   policy_version_applied?: number | null;
   policy_version_label?: string | null;
+  original_description?: string | null;
+  translated_description?: string | null;
+  translation_applied?: boolean | null;
+  translation_method?: string | null;
   policy_version_reason?: string | null;
   policy_version_source?: string | null;
   policy_version_subreason?: string | null;
@@ -246,6 +251,11 @@ interface ApiEvaluation {
   ground_truth_case_id?: string | null;
   policy_version?: string | null;
   detected_language?: "en" | "hi" | "mr" | null;
+  original_text?: string | null;
+  english_text?: string | null;
+  translated_description?: string | null;
+  translation_applied?: boolean | null;
+  translation_method?: string | null;
   localized_category?: string | null;
   localized_reasoning?: string | null;
   localized_action_plan?: string | null;
@@ -506,6 +516,10 @@ export function mapGrievanceFromApi(value: ApiGrievance): SimulatedGrievance {
     policyVersionSource: value.policy_version_source || undefined,
     policyVersionSubreason: value.policy_version_subreason || undefined,
     matchedPolicyCategoryId: value.matched_policy_category_id || undefined,
+    originalDescription: value.original_description || undefined,
+    translatedDescription: value.translated_description || undefined,
+    translationApplied: Boolean(value.translation_applied),
+    translationMethod: value.translation_method || undefined,
     missingFieldsJson: Array.isArray(value.missing_fields_json) ? value.missing_fields_json : [],
     invalidFieldsJson: Array.isArray(value.invalid_fields_json) ? value.invalid_fields_json : [],
     customFieldsJson: value.custom_fields_json || {},
@@ -596,6 +610,10 @@ export function mapEvaluationFromApi(value: ApiEvaluation): TriageEvaluationResu
     localizedCategory: value.localized_category || undefined,
     localizedReasoning: value.localized_reasoning || undefined,
     localizedActionPlan: value.localized_action_plan || undefined,
+    originalText: value.original_text || undefined,
+    englishText: value.english_text || value.translated_description || undefined,
+    translationApplied: Boolean(value.translation_applied),
+    translationMethod: value.translation_method || undefined,
     matchedPolicyRule: value.matched_policy_rule
       ? {
           categoryId: value.matched_policy_rule.category_id,
@@ -1352,6 +1370,7 @@ interface ApiPublicTraceListResponse {
   total: number;
   langfuse_configured: boolean;
   public_traces_enabled: boolean;
+  stats?: ApiObservabilityStatsResponse | null;
 }
 
 interface ApiObservabilityStatsResponse {
@@ -1366,7 +1385,7 @@ interface ApiObservabilityStatsResponse {
 
 async function fetchPublicObservabilityJson<T>(
   path: string,
-  params?: Record<string, string | number | undefined>,
+  params?: Record<string, string | number | boolean | undefined>,
   signal?: AbortSignal,
 ): Promise<T> {
   const url = new URL(`${API_BASE_URL}${path}`);
@@ -1403,6 +1422,7 @@ export async function fetchPublicObservabilityTraces(filters?: {
   q?: string;
   limit?: number;
   offset?: number;
+  includeStats?: boolean;
   signal?: AbortSignal;
 }): Promise<PublicTraceListResponse> {
   const data = await fetchPublicObservabilityJson<ApiPublicTraceListResponse>(
@@ -1413,6 +1433,7 @@ export async function fetchPublicObservabilityTraces(filters?: {
       q: filters?.q?.trim() || undefined,
       limit: filters?.limit ?? 25,
       offset: filters?.offset ?? 0,
+      include_stats: filters?.includeStats ? "true" : undefined,
     },
     filters?.signal,
   );
@@ -1443,6 +1464,17 @@ export async function fetchPublicObservabilityTraces(filters?: {
     total: Number(data.total ?? 0),
     langfuseConfigured: Boolean(data.langfuse_configured),
     publicTracesEnabled: Boolean(data.public_traces_enabled),
+    stats: data.stats
+      ? {
+          totalTraces: Number(data.stats.total_traces ?? 0),
+          avgLatencyMs: Number(data.stats.avg_latency_ms ?? 0),
+          successRatePct: Number(data.stats.success_rate_pct ?? 0),
+          byPolicyTier: data.stats.by_policy_tier || {},
+          byDecision: data.stats.by_decision || {},
+          langfuseConfigured: Boolean(data.stats.langfuse_configured),
+          publicTracesEnabled: Boolean(data.stats.public_traces_enabled),
+        }
+      : undefined,
   };
 }
 
@@ -1840,6 +1872,23 @@ interface ApiC001ComparisonResponse {
   active_version_tag: string;
   taluka: string;
   category_id: string;
+  live_open_case?: {
+    id: number;
+    case_id: string;
+    taluka: string;
+    submission_date?: string | null;
+    owner: string;
+    department_id?: string | null;
+    deadline?: string | null;
+    status: string;
+    policy_version_applied: number;
+    work_order_id?: string | null;
+    evidence_mode: string;
+    escalation_hours: string;
+    human_review_required: boolean;
+    identity_protected: boolean;
+    missing_fields?: string[];
+  } | null;
   snapshots: {
     version_tag: string;
     taluka: string;
@@ -1894,6 +1943,57 @@ export async function testInvalidV3Snapshot(
   return mapSnapshotActivation(data);
 }
 
+export async function runPolicyLabHarness(
+  activateValidSequence = false
+): Promise<PolicyLabHarnessResponse> {
+  const { data } = await api.post<{
+    active_version_before: string;
+    active_version_after_invalid_tests: string;
+    active_version_preserved: boolean;
+    final_active_version: string;
+    all_invalid_rejected: boolean;
+    supplied_folders_unmodified: boolean;
+    invalid_tests: {
+      fixture: string;
+      rejected: boolean;
+      row_number?: number | null;
+      reason: string;
+      active_version_after: string;
+    }[];
+    sequence_steps: {
+      version_tag: string;
+      status: string;
+      migrated_cases_count: number;
+      idempotent_skip: boolean;
+      message: string;
+    }[];
+  }>("/api/policy/lab/run-harness", null, {
+    params: { activate_valid_sequence: activateValidSequence },
+  });
+  return {
+    activeVersionBefore: data.active_version_before,
+    activeVersionAfterInvalidTests: data.active_version_after_invalid_tests,
+    activeVersionPreserved: Boolean(data.active_version_preserved),
+    finalActiveVersion: data.final_active_version,
+    allInvalidRejected: Boolean(data.all_invalid_rejected),
+    suppliedFoldersUnmodified: Boolean(data.supplied_folders_unmodified),
+    invalidTests: (data.invalid_tests || []).map((t) => ({
+      fixture: t.fixture,
+      rejected: Boolean(t.rejected),
+      rowNumber: t.row_number ?? null,
+      reason: t.reason,
+      activeVersionAfter: t.active_version_after,
+    })),
+    sequenceSteps: (data.sequence_steps || []).map((s) => ({
+      versionTag: s.version_tag,
+      status: s.status,
+      migratedCasesCount: Number(s.migrated_cases_count ?? 0),
+      idempotentSkip: Boolean(s.idempotent_skip),
+      message: s.message,
+    })),
+  };
+}
+
 export async function uploadPolicyLabSnapshot(params: {
   versionTag: string;
   departmentDirectory: File;
@@ -1920,6 +2020,27 @@ export async function fetchC001LabComparison(taluka = "Nanded"): Promise<C001Com
     activeVersionTag: data.active_version_tag,
     taluka: data.taluka,
     categoryId: data.category_id,
+    liveOpenCase: data.live_open_case
+      ? {
+          id: data.live_open_case.id,
+          caseId: data.live_open_case.case_id,
+          taluka: data.live_open_case.taluka,
+          submissionDate: data.live_open_case.submission_date || undefined,
+          owner: data.live_open_case.owner,
+          departmentId: data.live_open_case.department_id || undefined,
+          deadline: data.live_open_case.deadline || undefined,
+          status: data.live_open_case.status,
+          policyVersionApplied: Number(data.live_open_case.policy_version_applied ?? 1),
+          workOrderId: data.live_open_case.work_order_id || undefined,
+          evidenceMode: data.live_open_case.evidence_mode || "default",
+          escalationHours: data.live_open_case.escalation_hours || "24|12",
+          humanReviewRequired: Boolean(data.live_open_case.human_review_required),
+          identityProtected: Boolean(data.live_open_case.identity_protected),
+          missingFields: Array.isArray(data.live_open_case.missing_fields)
+            ? data.live_open_case.missing_fields
+            : [],
+        }
+      : undefined,
     snapshots: (data.snapshots || []).map((s) => ({
       versionTag: s.version_tag,
       taluka: s.taluka,
@@ -1951,7 +2072,13 @@ interface ApiGrievanceTask {
   status: TaskStatus;
   computed_readiness: TaskStatus;
   depends_on_task_ids: string[];
-  blocking_tasks: { task_id: string; title: string; status: string }[];
+  blocking_tasks: {
+    task_id: string;
+    title: string;
+    status: string;
+    owner_department_id?: string | null;
+    owner_department_name?: string | null;
+  }[];
   is_required: boolean;
   progress_version: number;
   assigned_senior_officer?: string | null;
@@ -2007,6 +2134,7 @@ interface ApiGrievanceTasksBundle {
     escalated_to: string;
     message: string;
     transferred_at: string;
+    langfuse_trace_url?: string | null;
   } | null;
 }
 
@@ -2027,6 +2155,8 @@ function mapTaskFromApi(raw: ApiGrievanceTask): GrievanceTaskItem {
       taskId: b.task_id,
       title: b.title,
       status: b.status,
+      ownerDepartmentId: b.owner_department_id || undefined,
+      ownerDepartmentName: b.owner_department_name || undefined,
     })),
     isRequired: Boolean(raw.is_required),
     progressVersion: Number(raw.progress_version ?? 0),
@@ -2088,6 +2218,7 @@ function mapTasksBundleFromApi(raw: ApiGrievanceTasksBundle): GrievanceTasksBund
           escalatedTo: raw.loop_escalation_alert.escalated_to,
           message: raw.loop_escalation_alert.message,
           transferredAt: raw.loop_escalation_alert.transferred_at,
+          langfuseTraceUrl: raw.loop_escalation_alert.langfuse_trace_url || undefined,
         }
       : null,
   };
@@ -2164,6 +2295,8 @@ export async function transferTaskApi(
     task: ApiGrievanceTask;
     transfer_record: ApiTaskTransferHistory;
     bundle: ApiGrievanceTasksBundle;
+    langfuse_trace_id?: string | null;
+    langfuse_trace_url?: string | null;
   }>(`/api/tasks/${encodeURIComponent(taskId)}/transfer`, {
     to_department_id: payload.toDepartmentId,
     from_department_id: payload.fromDepartmentId,
@@ -2177,6 +2310,8 @@ export async function transferTaskApi(
     task: mapTaskFromApi(data.task),
     transferRecord: mapTransferFromApi(data.transfer_record),
     bundle: mapTasksBundleFromApi(data.bundle),
+    langfuseTraceId: data.langfuse_trace_id || undefined,
+    langfuseTraceUrl: data.langfuse_trace_url || undefined,
   };
 }
 

@@ -289,7 +289,7 @@ export default function AdminCommandWorkspace({
           result.skippedDuplicateCount
         } already checked earlier, ${
           result.humanInterventionCount
-        } flagged as Needs District Collector Intervention.`
+        } flagged as Needs Human Intervention.`
       );
       if (result.escalatedCount > 0 || result.humanInterventionCount > 0) {
         playAlert();
@@ -1053,7 +1053,7 @@ export default function AdminCommandWorkspace({
                   className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-bold text-[#0B2545] cursor-pointer"
                 >
                   <FastForward size={13} className="text-[#133B6B]" />
-                  <span>Advance +1 Day</span>
+                  <span>+24 Hours</span>
                 </button>
                 <button
                   type="button"
@@ -1061,7 +1061,7 @@ export default function AdminCommandWorkspace({
                   className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-white text-xs font-bold text-[#0B2545] cursor-pointer"
                 >
                   <FastForward size={13} className="text-[#133B6B]" />
-                  <span>Advance +2 Days</span>
+                  <span>+48 Hours</span>
                 </button>
                 <button
                   type="button"
@@ -1070,7 +1070,7 @@ export default function AdminCommandWorkspace({
                   className="inline-flex items-center gap-1 h-9 px-3 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#F7F5F0] disabled:opacity-45 text-xs font-semibold text-[#4B5563] cursor-pointer"
                 >
                   <RotateCcw size={13} />
-                  <span>Reset to Today</span>
+                  <span>Reset to Real Time</span>
                 </button>
                 <button
                   type="button"

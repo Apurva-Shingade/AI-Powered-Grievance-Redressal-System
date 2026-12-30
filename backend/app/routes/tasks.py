@@ -157,6 +157,45 @@ def _ensure_task_mutation_scope(db: Session, admin: models.User, task_row: model
         )
 
 
+def _handle_task_status_update(
+    task_id: str,
+    payload: schemas.TaskStatusUpdateRequest,
+    db: Session,
+    admin: models.User,
+    *,
+    blocked_status_code: int,
+):
+    cleaned_tid = (task_id or "").strip().upper()
+    if cleaned_tid.isdigit():
+        cleaned_tid = f"TSK-{int(cleaned_tid):04d}"
+    task_row = db.query(models.GrievanceTask).filter(models.GrievanceTask.task_id == cleaned_tid).first()
+    if not task_row:
+        raise HTTPException(status_code=404, detail=f"Task {cleaned_tid} not found")
+    grievance = _resolve_grievance(db, str(task_row.grievance_id))
+    _ensure_task_access(db, admin, grievance, allow_citizen_read=False)
+    _ensure_task_mutation_scope(db, admin, task_row)
+
+    effective_note = payload.progress_note or payload.work_note
+    try:
+        return update_task_status(
+            db,
+            cleaned_tid,
+            status=payload.status,
+            progress_note=effective_note,
+            evidence_note=payload.evidence_note,
+            actor=admin.email,
+            actor_user_id=admin.id,
+        )
+    except TaskNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TaskDependencyBlockedError as exc:
+        raise HTTPException(status_code=blocked_status_code, detail=str(exc))
+    except TaskValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except TaskConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 @router.patch(
     "/tasks/{task_id}/status",
     response_model=schemas.TaskStatusUpdateResponse,
@@ -169,32 +208,22 @@ def patch_task_status(
     admin: models.User = Depends(require_admin),
 ):
     """Update child task status/progress, enforcing dependency blocks and auto-unblocking downstream tasks."""
-    cleaned_tid = (task_id or "").strip().upper()
-    if cleaned_tid.isdigit():
-        cleaned_tid = f"TSK-{int(cleaned_tid):04d}"
-    task_row = db.query(models.GrievanceTask).filter(models.GrievanceTask.task_id == cleaned_tid).first()
-    if not task_row:
-        raise HTTPException(status_code=404, detail=f"Task {cleaned_tid} not found")
-    grievance = _resolve_grievance(db, str(task_row.grievance_id))
-    _ensure_task_access(db, admin, grievance, allow_citizen_read=False)
-    _ensure_task_mutation_scope(db, admin, task_row)
+    return _handle_task_status_update(task_id, payload, db, admin, blocked_status_code=400)
 
-    try:
-        return update_task_status(
-            db,
-            cleaned_tid,
-            status=payload.status,
-            progress_note=payload.progress_note,
-            evidence_note=payload.evidence_note,
-            actor=admin.email,
-            actor_user_id=admin.id,
-        )
-    except TaskNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-    except (TaskDependencyBlockedError, TaskValidationError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except TaskConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
+
+@router.post(
+    "/tasks/{task_id}/status",
+    response_model=schemas.TaskStatusUpdateResponse,
+    dependencies=[Depends(rate_limit("tasks-write", max_requests=60, window_seconds=60))],
+)
+def post_task_status(
+    task_id: str,
+    payload: schemas.TaskStatusUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """POST alias for child task status updates (returns 409 Conflict when blocked by prerequisites)."""
+    return _handle_task_status_update(task_id, payload, db, admin, blocked_status_code=409)
 
 
 @router.post(
@@ -219,11 +248,12 @@ def post_task_transfer(
     _ensure_task_access(db, admin, grievance, allow_citizen_read=False)
     _ensure_task_mutation_scope(db, admin, task_row)
 
+    target_ref = (payload.to_department_id or payload.to_department or "").strip()
     try:
         return transfer_task(
             db,
             cleaned_tid,
-            to_department_id=payload.to_department_id,
+            to_department_id=target_ref,
             reason=payload.reason,
             from_department_id=payload.from_department_id,
             actor=admin.email,

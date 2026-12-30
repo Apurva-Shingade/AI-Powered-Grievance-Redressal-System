@@ -255,6 +255,80 @@ class MultilingualAndCitizenPhotoTests(unittest.TestCase):
         self.assertTrue(hi_draft["ready_to_submit"], f"Expected Hindi draft ready: {hi_draft}")
         self.assertEqual(hi_draft["missing_details"], [])
 
+    def test_04_hindi_and_marathi_translate_to_english_and_normalize_digits(self) -> None:
+        from app.services.translation_service import translate_to_english
+
+        with patch("app.services.translation_service.generate_intake_response", return_value=None):
+            mr_res = translate_to_english(
+                "वजिराबाद चौकाजवळ गेल्या ३ दिवसांपासून पाण्याची पाइपलाइन फुटली आहे आणि रस्त्यावर खड्डे आहेत.",
+                "mr",
+            )
+            self.assertEqual(mr_res["detected_language"], "mr")
+            self.assertTrue(mr_res["translation_applied"])
+            self.assertEqual(mr_res["translation_method"], "offline_dictionary")
+            mr_en = str(mr_res["english_text"])
+            self.assertIn("3", mr_en)
+            self.assertIn("water", mr_en.lower())
+            self.assertIn("pipeline", mr_en.lower())
+            self.assertIn("potholes", mr_en.lower())
+            self.assertIn("Vazirabad", mr_en)
+
+            hi_res = translate_to_english(
+                "वार्ड ४ में सड़क पर बड़ा गड्ढा है और पिछले २ दिनों से बिजली नहीं है।",
+                "hi",
+            )
+            self.assertEqual(hi_res["detected_language"], "hi")
+            self.assertTrue(hi_res["translation_applied"])
+            hi_en = str(hi_res["english_text"])
+            self.assertIn("4", hi_en)
+            self.assertIn("2", hi_en)
+            self.assertIn("pothole", hi_en.lower())
+            self.assertIn("electricity", hi_en.lower())
+
+        # End-to-end: /ai/classify + POST /grievances dispatch English to authority & preserve original Marathi/Hindi
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            patch("app.services.translation_service.generate_intake_response", return_value=None),
+            TestClient(app) as client,
+        ):
+            raw_mr = "वजिराबाद चौकाजवळ ३ दिवसांपासून पाण्याची पाइपलाइन फुटली आहे"
+            c_res = client.post(
+                "/ai/classify",
+                json={"text": raw_mr, "language": "mr", "taluka": "Nanded"},
+            )
+            self.assertEqual(c_res.status_code, 200, c_res.text)
+            c_body = c_res.json()
+            self.assertTrue(c_body["translation_applied"])
+            self.assertEqual(c_body["original_text"], raw_mr)
+            self.assertIn("water", c_body["english_text"].lower())
+            self.assertIn("3", c_body["english_text"])
+
+            s_res = client.post(
+                "/grievances",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "description": raw_mr,
+                    "ward": "Nanded",
+                    "taluka": "Nanded",
+                    "latitude": 19.1628,
+                    "longitude": 77.3112,
+                    "language": "mr",
+                    "source": "Voice Dictation",
+                },
+            )
+            self.assertEqual(s_res.status_code, 201, s_res.text)
+            ticket = s_res.json()
+            # Authority receives English text as primary description
+            self.assertTrue(ticket["translation_applied"])
+            self.assertIn("water", ticket["description"].lower())
+            self.assertIn("pipeline", ticket["description"].lower())
+            self.assertIn("3", ticket["description"])
+            # Original Marathi verbatim transcript is preserved!
+            self.assertEqual(ticket["original_description"], raw_mr)
+            self.assertTrue(
+                any(ev["event_type"] == "COMPLAINT_TRANSLATED" for ev in ticket["events"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

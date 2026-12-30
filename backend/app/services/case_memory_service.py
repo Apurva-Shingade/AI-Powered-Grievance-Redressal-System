@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import BACKEND_DIR
+from app.core.resilience import app_cache
 
 
 _lock = threading.Lock()
@@ -14,6 +15,7 @@ _collection = None
 _incident_collection = None
 _history_collection = None
 _initialization_error: str | None = None
+_HISTORY_VEC_CACHE_TTL = 600.0
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _PHONE = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{7,}\d)(?!\w)")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -380,6 +382,7 @@ def search_cases(
     description: str,
     limit: int = 12,
     where: dict[str, Any] | None = None,
+    query_embedding: list[float] | None = None,
 ) -> list[dict[str, Any]]:
     collection = _get_collection()
     if collection is None:
@@ -389,8 +392,9 @@ def search_cases(
         return []
     try:
         n_results = max(1, min(limit, total, 30))
+        vec = query_embedding if query_embedding is not None else _embedding(description)
         query_kwargs: dict[str, Any] = {
-            "query_embeddings": [_embedding(description)],
+            "query_embeddings": [vec],
             "n_results": n_results,
             "include": ["documents", "metadatas", "distances"],
         }
@@ -418,6 +422,7 @@ def search_historical_cases(
     description: str,
     limit: int = 8,
     statuses: tuple[str, ...] = ("Resolved", "Closed", "RESOLVED", "CLOSED"),
+    query_embedding: list[float] | None = None,
 ) -> list[dict[str, Any]]:
     """Query the seeded 800-record `mock_grievance_history` ChromaDB collection for RAG precedents."""
     collection = _get_history_collection()
@@ -428,8 +433,9 @@ def search_historical_cases(
         if total == 0:
             return []
         n_results = max(1, min(limit, total, 30))
+        vec = query_embedding if query_embedding is not None else _embedding(description)
         result = collection.query(
-            query_embeddings=[_embedding(description)],
+            query_embeddings=[vec],
             n_results=n_results,
             where={"status": {"$in": list(statuses)}},
             include=["documents", "metadatas", "distances"],
@@ -465,58 +471,89 @@ def search_historical_cases(
         return []
 
 
-def _search_sql_historical_cases(db, description: str, *, limit: int = 8) -> list[dict[str, Any]]:
+def _load_historical_sql_vectors(db) -> list[tuple[list[float], dict[str, Any]]]:
+    """Load and cache precomputed embeddings + sanitized dicts for `mock_grievance_history` (keyed by DB fingerprint)."""
+    from sqlalchemy import func
     from app.db import models
 
-    rows = (
-        db.query(models.MockGrievanceHistory)
-        .filter(
-            models.MockGrievanceHistory.complaint_text.isnot(None),
-            models.MockGrievanceHistory.status.is_(None)
-            | models.MockGrievanceHistory.status.in_(["Resolved", "Closed", "RESOLVED", "CLOSED"]),
+    bind_key = id(db.get_bind())
+    cnt, max_id = db.query(
+        func.count(models.MockGrievanceHistory.id),
+        func.coalesce(func.max(models.MockGrievanceHistory.id), 0),
+    ).one()
+    cache_key = f"rag:history_sql_vecs:{bind_key}:{cnt}:{max_id}"
+
+    def _build() -> list[tuple[list[float], dict[str, Any]]]:
+        rows = (
+            db.query(models.MockGrievanceHistory)
+            .filter(
+                models.MockGrievanceHistory.complaint_text.isnot(None),
+                models.MockGrievanceHistory.status.is_(None)
+                | models.MockGrievanceHistory.status.in_(["Resolved", "Closed", "RESOLVED", "CLOSED"]),
+            )
+            .order_by(models.MockGrievanceHistory.id.asc())
+            .limit(1000)
+            .all()
         )
-        .order_by(models.MockGrievanceHistory.id.asc())
-        .limit(1000)
-        .all()
-    )
-    scored: list[tuple[float, models.MockGrievanceHistory]] = []
-    for row in rows:
-        score = text_cosine_similarity(description, row.complaint_text or "")
+        entries: list[tuple[list[float], dict[str, Any]]] = []
+        for row in rows:
+            raw_doc = row.complaint_text or ""
+            vec = _embedding(raw_doc)
+            safe_doc, doc_inj = sanitize_retrieved_case_text(raw_doc)
+            safe_res, res_inj = sanitize_retrieved_case_text(row.resolution_text or "")
+            entries.append(
+                (
+                    vec,
+                    {
+                        "ticket_id": row.grievance_id or f"HIST-{row.id:05d}",
+                        "category": row.category,
+                        "category_id": row.category_id,
+                        "department_id": row.department_id,
+                        "locality": row.broad_location_locality,
+                        "taluka": row.broad_location_taluka,
+                        "submission_date": row.submission_date.isoformat() if row.submission_date else None,
+                        "resolution_date": row.resolution_date.isoformat() if row.resolution_date else None,
+                        "description": safe_doc[:1200],
+                        "resolution_note": safe_res[:1200],
+                        "prompt_injection_neutralized": bool(doc_inj or res_inj),
+                        "source": "mock_grievance_history_sql",
+                    },
+                )
+            )
+        return entries
+
+    return app_cache.get_or_set(cache_key, _HISTORY_VEC_CACHE_TTL, _build)
+
+
+def _search_sql_historical_cases(
+    db,
+    description: str,
+    *,
+    limit: int = 8,
+    query_embedding: list[float] | None = None,
+) -> list[dict[str, Any]]:
+    entries = _load_historical_sql_vectors(db)
+    if not entries:
+        return []
+    q_vec = query_embedding if query_embedding is not None else _embedding(description)
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for vec, meta in entries:
+        score = max(0.0, min(1.0, sum(x * y for x, y in zip(q_vec, vec))))
         if score >= 0.25:
-            scored.append((score, row))
+            scored.append((score, meta))
     scored.sort(key=lambda item: item[0], reverse=True)
-    results: list[dict[str, Any]] = []
-    for score, row in scored[:limit]:
-        safe_doc, doc_inj = sanitize_retrieved_case_text(row.complaint_text or "")
-        safe_res, res_inj = sanitize_retrieved_case_text(row.resolution_text or "")
-        results.append(
-            {
-                "ticket_id": row.grievance_id or f"HIST-{row.id:05d}",
-                "similarity": round(score, 4),
-                "category": row.category,
-                "category_id": row.category_id,
-                "department_id": row.department_id,
-                "locality": row.broad_location_locality,
-                "taluka": row.broad_location_taluka,
-                "submission_date": row.submission_date.isoformat() if row.submission_date else None,
-                "resolution_date": row.resolution_date.isoformat() if row.resolution_date else None,
-                "description": safe_doc[:1200],
-                "resolution_note": safe_res[:1200],
-                "prompt_injection_neutralized": bool(doc_inj or res_inj),
-                "source": "mock_grievance_history_sql",
-            }
-        )
-    return results
+    return [{**meta, "similarity": round(score, 4)} for score, meta in scored[:limit]]
 
 
 def find_precedents(db, description: str, *, exclude_grievance_id: int | None = None, limit: int = 3) -> list[dict[str, Any]]:
     from app.db import models
 
+    query_vec = _embedding(description)
     candidates: list[dict[str, Any]] = []
     seen_tickets: set[str] = set()
 
-    # 1. Live resolved grievance case memory (ChromaDB first, SQL fallback)
-    matches = search_cases(description, limit=20)
+    # 1. Live resolved grievance case memory (ChromaDB first, SQL fallback with precomputed query vector)
+    matches = search_cases(description, limit=20, query_embedding=query_vec)
     resolved_ids = [
         item["grievance_id"] for item in matches
         if item["grievance_id"] != exclude_grievance_id
@@ -558,13 +595,14 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
             .outerjoin(models.GrievanceTriage, models.GrievanceTriage.grievance_id == models.Grievance.id)
             .filter(models.Grievance.status.in_(["Resolved", "RESOLVED"]))
             .order_by(models.Grievance.created_at.desc())
-            .limit(100)
+            .limit(50)
             .all()
         )
         for grievance, triage in recent_resolved:
             if grievance.id == exclude_grievance_id:
                 continue
-            score = text_cosine_similarity(description, grievance.description)
+            doc_vec = _embedding(grievance.description)
+            score = max(0.0, min(1.0, sum(x * y for x, y in zip(query_vec, doc_vec))))
             if score >= 0.25:
                 ticket_code = f"GRV-{grievance.id:06d}"
                 seen_tickets.add(ticket_code)
@@ -580,10 +618,19 @@ def find_precedents(db, description: str, *, exclude_grievance_id: int | None = 
                     "source": "grievance_sql_memory",
                 })
 
-    # 2. Seeded 800-record HackFusion historical ChromaDB RAG collection (SQL fallback if unavailable)
-    history_matches = search_historical_cases(description, limit=max(8, limit * 3))
+    # 2. Seeded 800-record HackFusion historical ChromaDB RAG collection (cached SQL vector fallback if unavailable)
+    history_matches = search_historical_cases(
+        description,
+        limit=max(8, limit * 3),
+        query_embedding=query_vec,
+    )
     if not history_matches:
-        history_matches = _search_sql_historical_cases(db, description, limit=max(8, limit * 3))
+        history_matches = _search_sql_historical_cases(
+            db,
+            description,
+            limit=max(8, limit * 3),
+            query_embedding=query_vec,
+        )
     for item in history_matches:
         if float(item.get("similarity") or 0.0) < 0.25:
             continue

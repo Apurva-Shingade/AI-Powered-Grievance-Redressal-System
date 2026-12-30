@@ -23,10 +23,11 @@ def load_forecast_models() -> dict[str, dict[str, object]]:
 
 
 def invalidate_analytics_cache() -> None:
-    """Clear derived forecast, hotspot, and trend caches after grievance mutations."""
+    """Clear derived forecast, hotspot, trend, and observability caches after grievance mutations."""
     app_cache.invalidate_prefix("analytics:forecast:")
     app_cache.invalidate_prefix("analytics:hotspots:")
     app_cache.invalidate_prefix("analytics:trends:")
+    app_cache.invalidate_prefix("observability:")
 
 
 def retrain_forecast_models(db: Session = None) -> dict:

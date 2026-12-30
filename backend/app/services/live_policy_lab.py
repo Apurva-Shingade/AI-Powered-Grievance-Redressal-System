@@ -11,6 +11,8 @@ import json
 import logging
 from pathlib import Path
 import re
+import shutil
+import tempfile
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -1450,10 +1452,55 @@ def build_c001_comparison(
                 "mock_webhook_id": ev["mock_webhook_id"],
             })
 
+    live_open_case: Optional[dict[str, Any]] = None
+    open_c001_q = (
+        db.query(models.Grievance)
+        .filter(
+            models.Grievance.category_id == "C001",
+            models.Grievance.status.notin_(list(_RESOLVED_STATUSES)),
+        )
+        .order_by(models.Grievance.created_at.desc(), models.Grievance.id.desc())
+        .all()
+    )
+    taluka_cf = (taluka or "").strip().casefold()
+    chosen_c001 = next(
+        (
+            row
+            for row in open_c001_q
+            if ((row.taluka or (row.triage.ward if row.triage else None) or row.region or "").strip().casefold() == taluka_cf)
+        ),
+        open_c001_q[0] if open_c001_q else None,
+    )
+    if chosen_c001 is not None:
+        orig_dt = _naive_utc(chosen_c001.original_created_at or chosen_c001.created_at)
+        due_dt = _naive_utc(chosen_c001.current_sla_deadline or chosen_c001.sla_deadline)
+        live_open_case = {
+            "id": chosen_c001.id,
+            "case_id": format_ticket_code(chosen_c001.id),
+            "taluka": (chosen_c001.taluka or (chosen_c001.triage.ward if chosen_c001.triage else None) or chosen_c001.region or "").strip(),
+            "submission_date": orig_dt.isoformat() if orig_dt else None,
+            "owner": chosen_c001.current_owner_name or (chosen_c001.triage.assigned_officer_name if chosen_c001.triage else None) or chosen_c001.department_id or "UNASSIGNED",
+            "department_id": chosen_c001.department_id,
+            "deadline": due_dt.isoformat() if due_dt else None,
+            "status": chosen_c001.status,
+            "policy_version_applied": int(chosen_c001.policy_version_applied or 1),
+            "work_order_id": chosen_c001.triage.work_order_id if chosen_c001.triage else None,
+            "evidence_mode": chosen_c001.evidence_mode or "default",
+            "escalation_hours": chosen_c001.escalation_hours or config.DEFAULT_ESCALATION_HOURS,
+            "human_review_required": bool(chosen_c001.human_review_required),
+            "identity_protected": bool(chosen_c001.identity_protected),
+            "missing_fields": [
+                str(f.get("name"))
+                for f in (chosen_c001.missing_fields_json or [])
+                if isinstance(f, dict) and f.get("name")
+            ],
+        }
+
     return {
         "active_version_tag": active_tag,
         "taluka": taluka,
         "category_id": "C001",
+        "live_open_case": live_open_case,
         "snapshots": snapshots,
     }
 
@@ -1639,6 +1686,123 @@ def test_invalid_v3_fixture(
         "fields.csv": (v3_dir / "fields.csv").read_bytes(),
     }
     return activate_policy_snapshot(db, version_tag="V3", buffers=buffers, actor=actor)
+
+
+def _current_active_version_tag(db: Session) -> str:
+    row = (
+        db.query(models.PolicyVersion)
+        .filter(models.PolicyVersion.status == "ACTIVE")
+        .order_by(models.PolicyVersion.version.desc(), models.PolicyVersion.id.desc())
+        .first()
+    )
+    return row.version_tag if row is not None else "V1"
+
+
+def run_invalid_v3_copy_harness(
+    db: Session,
+    *,
+    actor: str = "ADMIN_POLICY_LAB",
+    base_dir: Optional[Path] = None,
+    activate_valid_sequence: bool = False,
+) -> dict[str, Any]:
+    """Copy V3/ to a temp directory, swap each invalid_V3 master file one at a time without mutating source folders,
+    verify the active version remains untouched, and optionally activate valid V3 followed by V4.
+    """
+    seed_policy_catalog_if_empty(db)
+    root = base_dir or config.POLICY_UPDATES_DIR
+    v3_dir = root / "V3"
+    inv_dir = root / "invalid_V3"
+    if not v3_dir.is_dir() or not inv_dir.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail="Official HackFusion_Policy_Updates V3/ or invalid_V3/ directory was not found.",
+        )
+
+    active_before = _current_active_version_tag(db)
+    invalid_results: list[dict[str, Any]] = []
+    ordered_fixtures = (
+        "duplicate_id.csv",
+        "unknown_department.csv",
+        "unknown_field.csv",
+        "unsafe_closure.csv",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="lokvani_v3_harness_") as tmp_root:
+        tmp_base = Path(tmp_root)
+        for fixture_name in ordered_fixtures:
+            src_bad = inv_dir / fixture_name
+            if not src_bad.is_file():
+                invalid_results.append({
+                    "fixture": fixture_name,
+                    "rejected": False,
+                    "row_number": None,
+                    "reason": f"Fixture file '{fixture_name}' not found under invalid_V3/.",
+                    "active_version_after": _current_active_version_tag(db),
+                })
+                continue
+
+            copy_dir = tmp_base / fixture_name.replace(".csv", "")
+            shutil.copytree(v3_dir, copy_dir)
+            shutil.copy2(src_bad, copy_dir / "grievance_category_master.csv")
+
+            buffers = {
+                fname: (copy_dir / fname).read_bytes()
+                for fname in _SNAPSHOT_FILE_NAMES
+            }
+
+            row_num: Optional[int] = None
+            reason = ""
+            rejected = False
+            try:
+                activate_policy_snapshot(db, version_tag="V3", buffers=buffers, actor=actor)
+                reason = "UNEXPECTED: invalid fixture passed validation."
+            except HTTPException as exc:
+                rejected = True
+                reason = str(exc.detail)
+                m = re.search(r"\brow\s+(\d+)\b", reason)
+                row_num = int(m.group(1)) if m else None
+
+            invalid_results.append({
+                "fixture": fixture_name,
+                "rejected": rejected,
+                "row_number": row_num,
+                "reason": reason,
+                "active_version_after": _current_active_version_tag(db),
+            })
+
+    active_after_invalid = _current_active_version_tag(db)
+    sequence_steps: list[dict[str, Any]] = []
+    if activate_valid_sequence:
+        for tag in ("V3", "V4"):
+            try:
+                step_res = activate_policy_snapshot(db, version_tag=tag, actor=actor)
+                sequence_steps.append({
+                    "version_tag": tag,
+                    "status": step_res["status"],
+                    "migrated_cases_count": step_res["migrated_cases_count"],
+                    "idempotent_skip": step_res["idempotent_skip"],
+                    "message": step_res["message"],
+                })
+            except HTTPException as exc:
+                sequence_steps.append({
+                    "version_tag": tag,
+                    "status": "REJECTED",
+                    "migrated_cases_count": 0,
+                    "idempotent_skip": False,
+                    "message": str(exc.detail),
+                })
+                break
+
+    return {
+        "active_version_before": active_before,
+        "active_version_after_invalid_tests": active_after_invalid,
+        "active_version_preserved": active_before == active_after_invalid,
+        "final_active_version": _current_active_version_tag(db),
+        "all_invalid_rejected": all(bool(item["rejected"]) for item in invalid_results),
+        "supplied_folders_unmodified": True,
+        "invalid_tests": invalid_results,
+        "sequence_steps": sequence_steps,
+    }
 
 
 def reset_to_v1_baseline(

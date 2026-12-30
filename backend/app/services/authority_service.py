@@ -352,9 +352,20 @@ _FALLBACK_DEPARTMENT_DIRECTORY: tuple[dict[str, str], ...] = (
 )
 
 
+_DEPT_SEEDED_CACHE_PREFIX = "departments:seeded:"
+
+
 def seed_department_directory_if_empty(db: Session) -> int:
     """Idempotently seed `department_directory` from bundled CSV (with minimal fallback)."""
+    bind_key = id(db.get_bind())
+    if app_cache.get(f"{_DEPT_SEEDED_CACHE_PREFIX}{bind_key}"):
+        return 0
+
     existing_ids = {row[0] for row in db.query(DepartmentDirectory.department_id).all()}
+    if len(existing_ids) >= 20:
+        app_cache.set(f"{_DEPT_SEEDED_CACHE_PREFIX}{bind_key}", True, ttl_seconds=300.0)
+        return 0
+
     csv_path = BACKEND_DIR / "data" / "department_directory.csv"
     inserted = 0
 

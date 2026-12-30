@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -255,6 +255,10 @@ class GrievanceResponse(BaseModel):
     policy_version_source: Optional[str] = None
     policy_version_subreason: Optional[str] = None
     matched_policy_category_id: Optional[str] = None
+    original_description: Optional[str] = None
+    translated_description: Optional[str] = None
+    translation_applied: bool = False
+    translation_method: Optional[str] = None
     missing_fields_json: list[dict[str, Any]] = Field(default_factory=list)
     invalid_fields_json: list[dict[str, Any]] = Field(default_factory=list)
     custom_fields_json: dict[str, Any] = Field(default_factory=dict)
@@ -702,13 +706,6 @@ class PublicTraceResponse(BaseModel):
     redacted_summary: str
 
 
-class PublicTraceListResponse(BaseModel):
-    traces: list[PublicTraceResponse] = Field(default_factory=list)
-    total: int = 0
-    langfuse_configured: bool = False
-    public_traces_enabled: bool = False
-
-
 class ObservabilityStatsResponse(BaseModel):
     total_traces: int = 0
     avg_latency_ms: float = 0.0
@@ -717,6 +714,14 @@ class ObservabilityStatsResponse(BaseModel):
     by_decision: dict[str, int] = Field(default_factory=dict)
     langfuse_configured: bool = False
     public_traces_enabled: bool = False
+
+
+class PublicTraceListResponse(BaseModel):
+    traces: list[PublicTraceResponse] = Field(default_factory=list)
+    total: int = 0
+    langfuse_configured: bool = False
+    public_traces_enabled: bool = False
+    stats: Optional[ObservabilityStatsResponse] = None
 
 
 class BatchCsvRowResult(BaseModel):
@@ -904,11 +909,57 @@ class C001VersionSnapshotPreview(BaseModel):
     mock_webhook_id: Optional[str] = None
 
 
+class LiveOpenC001CaseSummary(BaseModel):
+    id: int
+    case_id: str
+    taluka: str
+    submission_date: Optional[str] = None
+    owner: str
+    department_id: Optional[str] = None
+    deadline: Optional[str] = None
+    status: str
+    policy_version_applied: int = 1
+    work_order_id: Optional[str] = None
+    evidence_mode: str = "default"
+    escalation_hours: str = "24|12"
+    human_review_required: bool = False
+    identity_protected: bool = False
+    missing_fields: list[str] = Field(default_factory=list)
+
+
 class C001ComparisonResponse(BaseModel):
     active_version_tag: str
     taluka: str
     category_id: str = "C001"
+    live_open_case: Optional[LiveOpenC001CaseSummary] = None
     snapshots: list[C001VersionSnapshotPreview] = Field(default_factory=list)
+
+
+class InvalidV3HarnessItem(BaseModel):
+    fixture: str
+    rejected: bool
+    row_number: Optional[int] = None
+    reason: str
+    active_version_after: str
+
+
+class HarnessSequenceStep(BaseModel):
+    version_tag: str
+    status: str
+    migrated_cases_count: int = 0
+    idempotent_skip: bool = False
+    message: str
+
+
+class PolicyLabHarnessResponse(BaseModel):
+    active_version_before: str
+    active_version_after_invalid_tests: str
+    active_version_preserved: bool
+    final_active_version: str
+    all_invalid_rejected: bool
+    supplied_folders_unmodified: bool = True
+    invalid_tests: list[InvalidV3HarnessItem] = Field(default_factory=list)
+    sequence_steps: list[HarnessSequenceStep] = Field(default_factory=list)
 
 
 class EscalationSweepResponse(BaseModel):
@@ -930,6 +981,8 @@ class BlockingTaskSummary(BaseModel):
     task_id: str
     title: str
     status: str
+    owner_department_id: Optional[str] = None
+    owner_department_name: Optional[str] = None
 
 
 class GrievanceTaskResponse(BaseModel):
@@ -988,6 +1041,7 @@ class LoopEscalationAlertResponse(BaseModel):
     escalated_to: str
     message: str
     transferred_at: datetime
+    langfuse_trace_url: Optional[str] = None
 
 
 class GrievanceTasksBundleResponse(BaseModel):
@@ -1021,6 +1075,7 @@ class TaskDecomposeRequest(BaseModel):
 class TaskStatusUpdateRequest(BaseModel):
     status: Optional[TaskStatusLiteral] = None
     progress_note: Optional[str] = Field(default=None, max_length=1200)
+    work_note: Optional[str] = Field(default=None, max_length=1200)
     evidence_note: Optional[str] = Field(default=None, max_length=1200)
 
 
@@ -1031,9 +1086,18 @@ class TaskStatusUpdateResponse(BaseModel):
 
 
 class TaskTransferRequest(BaseModel):
-    to_department_id: str = Field(min_length=2, max_length=32)
+    to_department_id: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    to_department: Optional[str] = Field(default=None, min_length=2, max_length=120)
     from_department_id: Optional[str] = Field(default=None, max_length=32)
     reason: str = Field(min_length=3, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_target_department(self) -> "TaskTransferRequest":
+        target = (self.to_department_id or self.to_department or "").strip()
+        if len(target) < 2:
+            raise ValueError("Provide to_department_id or to_department")
+        self.to_department_id = target
+        return self
 
     @field_validator("reason")
     @classmethod
@@ -1052,6 +1116,8 @@ class TaskTransferResponse(BaseModel):
     task: GrievanceTaskResponse
     transfer_record: TaskTransferHistoryResponse
     bundle: GrievanceTasksBundleResponse
+    langfuse_trace_id: Optional[str] = None
+    langfuse_trace_url: Optional[str] = None
 
 
 HotspotPatternType = Literal["RECURRING_HOTSPOT", "SINGLE_INCIDENT_CLUSTER"]

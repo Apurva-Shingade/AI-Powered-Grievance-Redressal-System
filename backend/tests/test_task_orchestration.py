@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
@@ -27,7 +28,7 @@ from app.core.resilience import reset_all_rate_limiters  # noqa: E402
 from app.db import models  # noqa: E402
 from app.db.connection import SessionLocal, engine, initialize_database  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import agent_tools, incident_service  # noqa: E402
+from app.services import agent_tools, incident_service, observability_service  # noqa: E402
 from app.services.authority_service import (  # noqa: E402
     seed_default_authorities,
     seed_department_directory_if_empty,
@@ -283,6 +284,20 @@ class TaskOrchestrationAndLoopBreakerTests(unittest.TestCase):
             self.assertEqual(early_complete.status_code, 400)
             self.assertIn(t_water["title"], early_complete.json()["detail"])
 
+            # POST alias returns 409 Conflict on blocked tasks with plain-English dept blocker wording
+            self.assertEqual(
+                t_road["blocking_tasks"][0]["owner_department_name"],
+                t_water["owner_department_name"],
+            )
+            post_blocked = client.post(
+                f"/api/tasks/{t_road['task_id']}/status",
+                json={"status": "IN_PROGRESS", "work_note": "Tried starting early"},
+                headers=self._auth(self.district_token),
+            )
+            self.assertEqual(post_blocked.status_code, 409, post_blocked.text)
+            self.assertIn("waiting for", post_blocked.json()["detail"].lower())
+            self.assertIn(t_water["owner_department_name"], post_blocked.json()["detail"])
+
             # 2. Parent closure blocked while required child tasks remain incomplete (REST + incident + tool)
             close_attempt = client.put(
                 f"/grievance/{self.grievance_id}/status",
@@ -452,15 +467,38 @@ class TaskOrchestrationAndLoopBreakerTests(unittest.TestCase):
             self.assertEqual(flip_res.status_code, 200)
             self.assertEqual(flip_res.json()["task"]["progress_version"], 0)
 
-            # Bounce back D005 -> D002 without meaningful progress -> LOOP DETECTED!
-            tr2 = client.post(
-                f"/api/tasks/{t_loop['task_id']}/transfer",
-                json={
-                    "to_department_id": "D002",
-                    "reason": "Water seepage inside chamber, returning to Water Dept",
-                },
-                headers=self._auth(self.district_token),
-            )
+            # Bounce back D005 -> D002 without meaningful progress -> LOOP DETECTED + Langfuse PII-redacted trace!
+            class _FakeSpan:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            class _FakeLangfuse:
+                def __init__(self) -> None:
+                    self.spans: list[dict] = []
+
+                def start_as_current_observation(self, **kwargs):
+                    self.spans.append(kwargs)
+                    return _FakeSpan()
+
+                def set_current_trace_as_public(self) -> None:
+                    return None
+
+                def get_trace_url(self, *, trace_id: str) -> str:
+                    return f"https://cloud.langfuse.com/project/demo/traces/{trace_id}"
+
+            fake_lf = _FakeLangfuse()
+            with patch.object(observability_service, "_get_client", return_value=fake_lf):
+                tr2 = client.post(
+                    f"/api/tasks/{t_loop['task_id']}/transfer",
+                    json={
+                        "to_department_id": "D002",
+                        "reason": "Water seepage inside chamber, contact ramesh@example.com or 9876543210",
+                    },
+                    headers=self._auth(self.district_token),
+                )
             self.assertEqual(tr2.status_code, 200, tr2.text)
             tr2_body = tr2.json()
             self.assertTrue(tr2_body["loop_detected"])
@@ -469,6 +507,15 @@ class TaskOrchestrationAndLoopBreakerTests(unittest.TestCase):
                 tr2_body["escalated_to"],
                 "District Collector / Senior Nodal Officer",
             )
+            self.assertIsNotNone(tr2_body.get("langfuse_trace_id"))
+            self.assertIn("cloud.langfuse.com", tr2_body.get("langfuse_trace_url") or "")
+            loop_spans = [s for s in fake_lf.spans if s.get("name") == "HANDOFF_LOOP_ESCALATED"]
+            self.assertEqual(len(loop_spans), 1)
+            redacted_reason = loop_spans[0]["input"]["reason_redacted"]
+            self.assertNotIn("ramesh@example.com", redacted_reason)
+            self.assertNotIn("9876543210", redacted_reason)
+            self.assertIn("[REDACTED_EMAIL]", redacted_reason)
+            self.assertIn("[REDACTED_PHONE]", redacted_reason)
             # Task did NOT bounce back to D002
             self.assertEqual(tr2_body["task"]["owner_department_id"], "D005")
             self.assertEqual(tr2_body["task"]["status"], "ESCALATED")

@@ -3,6 +3,7 @@ import re
 from typing import Any
 
 from app.services.gemini_service import generate_intake_response
+from app.services.translation_service import translate_to_english
 from app.services.triage_service import classify_grievance
 
 
@@ -142,7 +143,8 @@ def draft_intake(turns: list[dict[str, str]], language: str) -> dict[str, Any]:
         has_location = model_result["has_location"] or local["has_location"]
         llm_question = model_result["follow_up_question"]
     else:
-        normalized_description = local["normalized_description"]
+        tr = translate_to_english(original_description, language)
+        normalized_description = str(tr["english_text"])
         has_issue = local["has_issue"]
         has_location = local["has_location"]
         llm_question = None

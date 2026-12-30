@@ -28,6 +28,7 @@ import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import VoiceRelayButton from "@/components/VoiceRelayButton";
 import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
+import SectionDropdown from "@/components/ui/SectionDropdown";
 import { useAdminSession } from "@/lib/admin-auth";
 import { extractApiError } from "@/lib/api";
 import {
@@ -632,7 +633,7 @@ export default function AdminGrievanceDetailWorkspace({
               <div className="flex flex-wrap items-center gap-2">
                 <VoiceRelayButton
                   text={inspected.description}
-                  language={inspected.language}
+                  language={inspected.translationApplied ? "en" : inspected.language}
                   secondaryText={inspected.category}
                   compact
                 />
@@ -645,9 +646,47 @@ export default function AdminGrievanceDetailWorkspace({
               </div>
             </div>
 
+            {inspected.translationApplied && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                <span className="rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-bold text-[#1D4ED8]">
+                  Translated to English for Authority ({inspected.language?.toUpperCase()} → EN)
+                </span>
+                <span className="text-[#4B5563]">
+                  Processed &amp; routed in English · original transcript preserved below
+                </span>
+              </div>
+            )}
+
             <p className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 text-[15px] text-[#0B2545] leading-relaxed">
               {inspected.description}
             </p>
+
+            {inspected.translationApplied &&
+              inspected.originalDescription &&
+              inspected.originalDescription !== inspected.description && (
+                <SectionDropdown
+                  tone="subtle"
+                  defaultOpen={false}
+                  icon={<Mic size={14} className="text-[#4B5563]" />}
+                  title={`Original Citizen Input (${
+                    inspected.language === "mr"
+                      ? "मराठी"
+                      : inspected.language === "hi"
+                      ? "हिंदी"
+                      : "Source"
+                  })`}
+                  badge={
+                    <span className="rounded border border-[#D1CCC0] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-[#4B5563]">
+                      Preserved Verbatim
+                    </span>
+                  }
+                  contentClassName="p-3.5"
+                >
+                  <p className="text-sm text-[#374151] leading-relaxed">
+                    {inspected.originalDescription}
+                  </p>
+                </SectionDropdown>
+              )}
 
             {(inspected.isGrouped ||
               (inspected.linkedReportsCount ?? inspected.incidentMemberCount ?? 1) > 1) &&
@@ -893,57 +932,100 @@ export default function AdminGrievanceDetailWorkspace({
             </div>
           )}
 
-          <LinkedTasksPanel
-            key={inspected.numericId}
-            grievanceId={inspected.numericId}
-            mode="admin"
-            onTasksChanged={handleTasksChanged}
-          />
+          <SectionDropdown
+            defaultOpen={false}
+            icon={<ClipboardCheck size={15} className="text-[#1D4ED8]" />}
+            title="Multi-Department Tasks & Dependencies"
+            subtitle="Linked tasks, readiness blockers, hand-off loops, and owner completion controls."
+            contentClassName="p-3 sm:p-4"
+          >
+            <LinkedTasksPanel
+              key={inspected.numericId}
+              grievanceId={inspected.numericId}
+              mode="admin"
+              onTasksChanged={handleTasksChanged}
+            />
+          </SectionDropdown>
 
-          <FieldVerificationPanel
-            grievance={inspected}
-            canApprove={tierLevel === "DISTRICT"}
-            onVerificationChanged={() => {
-              void loadGrievanceData(true);
-            }}
-          />
+          <SectionDropdown
+            defaultOpen={false}
+            icon={<ShieldAlert size={15} className="text-[#047857]" />}
+            title="Field Verification & Anti-Spoofing"
+            subtitle="Before/after photo proof check, EXIF/GPS match, and District approval gate."
+            contentClassName="p-3 sm:p-4"
+          >
+            <FieldVerificationPanel
+              grievance={inspected}
+              canApprove={tierLevel === "DISTRICT"}
+              onVerificationChanged={() => {
+                void loadGrievanceData(true);
+              }}
+            />
+          </SectionDropdown>
 
-          <OfficerAuditPanel grievanceId={inspected.numericId} />
+          <SectionDropdown
+            defaultOpen={false}
+            icon={<CheckSquare size={15} className="text-[#0B2545]" />}
+            title="Officer Security & Prompt-Injection Audit"
+            subtitle="Blocked adversarial instructions, protected identity logs, and policy receipts."
+            contentClassName="p-3 sm:p-4"
+          >
+            <OfficerAuditPanel grievanceId={inspected.numericId} />
+          </SectionDropdown>
 
           {/* Citizen Reply & Silent Case Control */}
           {!isResolvedCaseStatus(inspected.status) && (
-            <section className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5 shadow-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-[#92400E]">
-                  Citizen Follow-Up &amp; Reply Status
+            <SectionDropdown
+              tone="warning"
+              defaultOpen={
+                inspected.citizenReplyStatus === "REPLIED" ||
+                inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" ||
+                isWaitingForCitizenCase(inspected)
+              }
+              icon={<Mic size={15} className="text-[#92400E]" />}
+              title="Citizen Follow-Up & Reply Status"
+              subtitle="Request confirmation or view latest voice/text citizen replies."
+              badge={
+                <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[10px] font-bold text-[#92400E]">
+                  {inspected.citizenReplyStatus === "REPLIED"
+                    ? "Citizen Replied"
+                    : inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION"
+                    ? "Needs Attention"
+                    : inspected.citizenReplyStatus === "REMINDER_SENT"
+                    ? "Reminder Sent"
+                    : isWaitingForCitizenCase(inspected)
+                    ? "Waiting"
+                    : "Active"}
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {inspected.citizenReplyStatus === "REMINDER_SENT" && (
-                    <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
-                      Reminder Sent
-                    </span>
-                  )}
-                  {inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" && (
-                    <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-bold text-[#B91C1C]">
-                      Urgent — Needs Officer Attention
-                    </span>
-                  )}
-                  {inspected.citizenReplyStatus === "AWAITING_REPLY" && (
-                    <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
-                      Waiting for Citizen
-                    </span>
-                  )}
-                  {inspected.citizenReplyStatus === "REPLIED" && (
-                    <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
-                      Citizen Replied
-                    </span>
-                  )}
-                  {isWaitingForCitizenCase(inspected) && (
-                    <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
-                      Stay Open (No Reply)
-                    </span>
-                  )}
-                </div>
+              }
+              contentClassName="p-4 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {inspected.citizenReplyStatus === "REMINDER_SENT" && (
+                  <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
+                    Reminder Sent
+                  </span>
+                )}
+                {inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" && (
+                  <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-bold text-[#B91C1C]">
+                    Urgent — Needs Officer Attention
+                  </span>
+                )}
+                {inspected.citizenReplyStatus === "AWAITING_REPLY" && (
+                  <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
+                    Waiting for Citizen
+                  </span>
+                )}
+                {inspected.citizenReplyStatus === "REPLIED" && (
+                  <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                    Citizen Replied
+                  </span>
+                )}
+                {isWaitingForCitizenCase(inspected) && (
+                  <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
+                    Stay Open (No Reply)
+                  </span>
+                )}
               </div>
               <p className="text-xs text-[#78350F]">
                 Need the citizen to confirm a repair or share extra details? Mark this case as waiting — no reply never closes a case automatically.
@@ -996,15 +1078,23 @@ export default function AdminGrievanceDetailWorkspace({
                     : "Request Citizen Reply"}
                 </button>
               </div>
-            </section>
+            </SectionDropdown>
           )}
 
-          <UnifiedCaseTimeline
-            key={`admin-timeline-${inspected.numericId}`}
-            grievanceId={inspected.numericId}
-            simulatedNowIso={simulatedNowIso}
-            refreshSignal={timelineRefreshSignal}
-          />
+          <SectionDropdown
+            defaultOpen={false}
+            icon={<CalendarClock size={15} className="text-[#0B2545]" />}
+            title="Unified Case History & Escalation Timeline"
+            subtitle="Complete chronological ledger of events, deadlines, policy migrations, and escalations."
+            contentClassName="p-3 sm:p-4"
+          >
+            <UnifiedCaseTimeline
+              key={`admin-timeline-${inspected.numericId}`}
+              grievanceId={inspected.numericId}
+              simulatedNowIso={simulatedNowIso}
+              refreshSignal={timelineRefreshSignal}
+            />
+          </SectionDropdown>
         </div>
 
         {/* Right Sticky Column: Exact Leaflet GPS Map, Dates, AI Triage, Authority Transfer */}
@@ -1117,17 +1207,18 @@ export default function AdminGrievanceDetailWorkspace({
             </div>
           </section>
 
-          {/* AI Triage Reasoning */}
-          <section className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-2.5 shadow-xs">
-            <div className="flex items-center justify-between text-sm">
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-[#0B2545]">
-                <Bot size={15} className="text-[#1D4ED8]" />
-                AI Triage Reasoning
-              </span>
-              <span className="font-mono font-bold text-[#047857]">
+          {/* AI Triage Reasoning Dropdown */}
+          <SectionDropdown
+            defaultOpen={false}
+            icon={<Bot size={15} className="text-[#1D4ED8]" />}
+            title="AI Triage Reasoning & Action Plan"
+            badge={
+              <span className="font-mono text-[11px] font-bold text-[#047857]">
                 {inspected.confidence}% Confidence
               </span>
-            </div>
+            }
+            contentClassName="p-4 space-y-2.5"
+          >
             <p className="text-[14px] text-[#4B5563] leading-relaxed">
               {inspected.aiReasoning}
             </p>
@@ -1135,7 +1226,7 @@ export default function AdminGrievanceDetailWorkspace({
               <strong className="text-[#1D4ED8] block mb-1">Generated Action Plan:</strong>
               {inspected.actionPlan}
             </div>
-          </section>
+          </SectionDropdown>
 
           {/* Assigned Authority & Transfer Controls */}
           <section className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-5 space-y-3 shadow-xs">

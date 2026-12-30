@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 
+import SectionDropdown from "@/components/ui/SectionDropdown";
 import { extractApiError } from "@/lib/api";
 import { useAdminSession } from "@/lib/admin-auth";
 import { fetchIncidentDetail, updateIncidentStatus } from "@/lib/grievance-api";
@@ -269,18 +270,20 @@ function IncidentClusterDrawerBody({
                 </div>
               </div>
 
-              {/* Linked Citizen Grievances list */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-extrabold text-[#0B2545]">
-                    Individual Citizen Grievances in Cluster ({detail.linkedGrievances.length})
-                  </h3>
-                  <span className="font-mono text-[11px] text-[#4B5563]">
-                    Zero silent drops — each ID tracks separately
+              {/* Linked Citizen Grievances dropdown */}
+              <SectionDropdown
+                defaultOpen={true}
+                icon={<Layers size={15} className="text-[#1D4ED8]" />}
+                title={`Individual Citizen Grievances in Cluster (${detail.linkedGrievances.length})`}
+                subtitle="Zero silent drops — each citizen ticket ID tracks separately."
+                badge={
+                  <span className="px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-[10px] font-bold text-[#1D4ED8]">
+                    {detail.linkedGrievances.length} Reports
                   </span>
-                </div>
-
-                <div className="overflow-x-auto rounded-lg border border-[#E2DED5]">
+                }
+                contentClassName="p-0"
+              >
+                <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[11px] uppercase text-[#4B5563]">
                       <tr>
@@ -355,7 +358,7 @@ function IncidentClusterDrawerBody({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </SectionDropdown>
             </>
           ) : null}
         </div>

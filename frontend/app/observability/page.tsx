@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   Activity,
@@ -33,7 +34,6 @@ import {
 import CountUp from "@/components/CountUp";
 import GovHeader from "@/components/GovHeader";
 import GovFooter from "@/components/GovFooter";
-import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import SpotlightCard from "@/components/SpotlightCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,10 +41,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Link000 } from "@/components/ui/skiper-ui/skiper40";
 import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
-import {
-  fetchPublicObservabilityStats,
-  fetchPublicObservabilityTraces,
-} from "@/lib/grievance-api";
+import { fetchPublicObservabilityTraces } from "@/lib/grievance-api";
+
+const JudgeCsvRunner = dynamic(() => import("@/components/JudgeCsvRunner"), {
+  ssr: false,
+  loading: () => (
+    <div className="rounded-lg border border-border bg-card p-6 text-center font-mono text-xs text-muted-foreground">
+      Loading Judge CSV Runner…
+    </div>
+  ),
+});
 import type {
   ObservabilityNodeSpan,
   ObservabilityPolicyTier,
@@ -230,11 +236,16 @@ export default function PublicObservabilityPage() {
     };
   }, []);
 
+  const hasLoadedStatsRef = useRef(false);
+
   const applyBundle = useCallback(
-    (tracesRes: { traces: PublicTraceItem[]; total: number }, statsRes: ObservabilityStatsResponse) => {
+    (tracesRes: { traces: PublicTraceItem[]; total: number; stats?: ObservabilityStatsResponse }) => {
       setTraces(tracesRes.traces);
       setTotalMatchingTraces(tracesRes.total);
-      setStats(statsRes);
+      if (tracesRes.stats) {
+        setStats(tracesRes.stats);
+        hasLoadedStatsRef.current = true;
+      }
       setLastUpdated(new Date().toLocaleTimeString());
 
       const reqTrace = targetSelectionRef.current.traceId;
@@ -265,7 +276,7 @@ export default function PublicObservabilityPage() {
   );
 
   const loadData = useCallback(
-    async (silent = false) => {
+    async (silent = false, refreshStats = false) => {
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
@@ -277,19 +288,18 @@ export default function PublicObservabilityPage() {
       }
       setError("");
       try {
-        const [tracesRes, statsRes] = await Promise.all([
-          fetchPublicObservabilityTraces({
-            policyTier: tierFilter,
-            decision: decisionFilter,
-            q: debouncedSearch,
-            limit: tracePageSize,
-            offset: tracePage * tracePageSize,
-            signal: controller.signal,
-          }),
-          fetchPublicObservabilityStats({ signal: controller.signal }),
-        ]);
+        // Single HTTP round-trip fetches both traces and global stats when needed
+        const tracesRes = await fetchPublicObservabilityTraces({
+          policyTier: tierFilter,
+          decision: decisionFilter,
+          q: debouncedSearch,
+          limit: tracePageSize,
+          offset: tracePage * tracePageSize,
+          includeStats: refreshStats || !hasLoadedStatsRef.current,
+          signal: controller.signal,
+        });
         if (!controller.signal.aborted) {
-          applyBundle(tracesRes, statsRes);
+          applyBundle(tracesRes);
         }
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
@@ -306,21 +316,19 @@ export default function PublicObservabilityPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    Promise.all([
-      fetchPublicObservabilityTraces({
-        policyTier: tierFilter,
-        decision: decisionFilter,
-        q: debouncedSearch,
-        limit: tracePageSize,
-        offset: tracePage * tracePageSize,
-        signal: controller.signal,
-      }),
-      fetchPublicObservabilityStats({ signal: controller.signal }),
-    ])
-      .then(([tracesRes, statsRes]) => {
+    fetchPublicObservabilityTraces({
+      policyTier: tierFilter,
+      decision: decisionFilter,
+      q: debouncedSearch,
+      limit: tracePageSize,
+      offset: tracePage * tracePageSize,
+      includeStats: !hasLoadedStatsRef.current,
+      signal: controller.signal,
+    })
+      .then((tracesRes) => {
         if (controller.signal.aborted) return;
         setError("");
-        applyBundle(tracesRes, statsRes);
+        applyBundle(tracesRes);
       })
       .catch((err) => {
         if (controller.signal.aborted || (err as { name?: string })?.name === "AbortError") return;
@@ -452,7 +460,7 @@ export default function PublicObservabilityPage() {
               type="button"
               variant="outline"
               size="lg"
-              onClick={() => void loadData(true)}
+              onClick={() => void loadData(true, true)}
               disabled={refreshing}
               className="border-input bg-card hover:bg-muted text-foreground font-semibold cursor-pointer"
             >
@@ -475,12 +483,12 @@ export default function PublicObservabilityPage() {
           <JudgeCsvRunner
             compactHeader
             onBatchCompleted={() => {
-              void loadData(true);
+              void loadData(true, true);
             }}
             onSelectTrace={(traceId, grievanceId) => {
               targetSelectionRef.current = { traceId, grievanceId };
               setSelectedTraceId(traceId);
-              void loadData(true);
+              void loadData(true, true);
             }}
           />
         )}
@@ -524,7 +532,7 @@ export default function PublicObservabilityPage() {
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
               <span className="font-mono text-3xl font-extrabold tracking-tight text-foreground tabular-nums">
-                <CountUp to={stats?.totalTraces ?? 0} duration={0.8} trigger="load" />
+                <CountUp to={stats?.totalTraces ?? 0} duration={0.35} trigger="load" />
               </span>
               <span className="text-xs text-muted-foreground">anonymized runs</span>
             </div>
@@ -580,7 +588,7 @@ export default function PublicObservabilityPage() {
                   to={stats?.successRatePct ?? 0}
                   decimals={1}
                   suffix="%"
-                  duration={0.8}
+                  duration={0.35}
                   trigger="load"
                 />
               </span>

@@ -69,6 +69,7 @@ from app.services.task_orchestrator import (
     authority_to_department_ids,
     department_to_authority_id,
 )
+from app.services.translation_service import translate_to_english
 from app.services.triage_service import classify_grievance, detect_language
 from app.services.webhook_service import deliver_pending_webhooks, enqueue_webhook, scan_sla_prebreaches
 
@@ -297,11 +298,24 @@ def _grievance_payload(
     safe_description = (
         sanitize_case_text(grievance.description) if mask_identity else grievance.description
     )
+    custom_fields_raw = dict(grievance.custom_fields_json or {})
+    orig_desc_raw = custom_fields_raw.get("original_text")
+    trans_applied = bool(custom_fields_raw.get("translation_applied"))
+    trans_method = custom_fields_raw.get("translation_method")
+    safe_orig_desc = (
+        sanitize_case_text(str(orig_desc_raw))
+        if (mask_identity and isinstance(orig_desc_raw, str))
+        else (str(orig_desc_raw) if isinstance(orig_desc_raw, str) else None)
+    )
     return {
         "id": grievance.id,
         "grievance_id": ticket_code,
         "ticket_id": ticket_code,
         "description": safe_description,
+        "original_description": safe_orig_desc or safe_description,
+        "translated_description": safe_description,
+        "translation_applied": trans_applied,
+        "translation_method": str(trans_method) if trans_method else None,
         "category": grievance.category,
         "priority": grievance.priority,
         "region": grievance.region,
@@ -604,7 +618,11 @@ def _process_grievance_submission(
 ) -> tuple[models.Grievance, dict]:
     """Execute the full Triage -> 72h/1km Cluster -> 3-Tier Policy Gate -> RAG -> Observability pipeline."""
     authorities_list = authorities if authorities is not None else get_cached_public_authorities(db)
-    effective_language = detect_language(payload.description, payload.language)
+    translation_info = translate_to_english(payload.description, payload.language)
+    effective_language = str(translation_info["detected_language"])
+    translated_english_text = str(translation_info["english_text"])
+    translation_applied = bool(translation_info["translation_applied"])
+    translation_method = str(translation_info["translation_method"])
     raw_photo_bytes = before_photo_bytes
     if raw_photo_bytes is None and payload.before_photo_base64:
         raw_photo_bytes = _decode_base64_photo(payload.before_photo_base64)
@@ -616,7 +634,11 @@ def _process_grievance_submission(
         if raw_photo_bytes is not None
         else None
     )
-    triage_description = payload.normalized_description or payload.description
+    triage_description = (
+        translated_english_text
+        if translation_applied
+        else (payload.normalized_description or payload.description)
+    )
     t_intent_started = time.perf_counter()
     triage = classify_grievance(
         triage_description,
@@ -746,6 +768,12 @@ def _process_grievance_submission(
         else now_utc + timedelta(hours=initial_sla_hours)
     )
     custom_fields_dict = dict(payload.custom_fields or {})
+    if translation_applied:
+        custom_fields_dict["original_text"] = payload.description
+        custom_fields_dict["original_language"] = effective_language
+        custom_fields_dict["english_text"] = triage_description
+        custom_fields_dict["translation_applied"] = True
+        custom_fields_dict["translation_method"] = translation_method
     field_defs_db = load_active_field_defs_from_db(db) if live_rule is not None else {}
     req_dicts_live = list(live_rule.required_fields_json or []) if live_rule is not None else []
     req_ids_live = [f["name"] for f in req_dicts_live if isinstance(f, dict) and f.get("name")]
@@ -773,7 +801,7 @@ def _process_grievance_submission(
     )
 
     grievance = models.Grievance(
-        description=payload.description,
+        description=triage_description,
         category=triage["category"],
         priority=triage["priority"],
         region=region,
@@ -965,7 +993,7 @@ def _process_grievance_submission(
             precedents = precedents[:3]
         solution = generate_solution(
             triage["title"],
-            payload.normalized_description or payload.description,
+            triage_description,
             triage["category"],
             precedents=precedents,
         )
@@ -1195,7 +1223,7 @@ def _process_grievance_submission(
             )
         )
         pv_info = classify_complaint_policy_version(
-            payload.description,
+            triage_description,
             category_id=payload.category_id,
             category_name=triage.get("category"),
             custom_fields=custom_fields_dict,
@@ -1208,6 +1236,25 @@ def _process_grievance_submission(
             sla_overdue=bool(grievance.overdue_flagged),
             target_policy_stage=payload.target_policy_stage,
         )
+        if translation_applied:
+            db.add(
+                models.GrievanceEvent(
+                    grievance_id=grievance.id,
+                    root_incident_id=root_incident.id,
+                    event_type="COMPLAINT_TRANSLATED",
+                    actor=AI_ACTOR,
+                    previous_status=status_value,
+                    new_status=status_value,
+                    message=(
+                        f"Translated {effective_language.upper()} citizen input to English for AI triage and authority dispatch "
+                        f"({translation_method}); original transcript preserved."
+                    ),
+                    event_metadata={
+                        "original_language": effective_language,
+                        "translation_method": translation_method,
+                    },
+                )
+            )
         db.add(
             models.GrievanceAction(
                 grievance_id=grievance.id,

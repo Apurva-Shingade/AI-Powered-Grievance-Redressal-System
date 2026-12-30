@@ -6,6 +6,7 @@ import {
   ArrowRightLeft,
   CheckCircle2,
   Clock,
+  ExternalLink,
   FileCheck2,
   GitBranch,
   History,
@@ -54,30 +55,39 @@ function taskStatusStyle(status: TaskStatus): {
   switch (status) {
     case "READY":
       return {
-        label: "READY · Can Start Now",
+        label: "Ready to Start",
         classes: "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808]",
       };
     case "BLOCKED":
       return {
-        label: "BLOCKED · Must Wait",
+        label: "Waiting on Prerequisite",
         classes: "border-[#FCD34D] bg-[#FFFBEB] text-[#B45309]",
       };
     case "IN_PROGRESS":
       return {
-        label: "IN PROGRESS",
+        label: "In Progress",
         classes: "border-[#BFDBFE] bg-[#EFF6FF] text-[#133B6B]",
       };
     case "COMPLETED":
       return {
-        label: "COMPLETED",
+        label: "Completed",
         classes: "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]",
       };
     case "ESCALATED":
       return {
-        label: "ESCALATED · Loop Stopped",
+        label: "Escalated to Senior Officer",
         classes: "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]",
       };
   }
+}
+
+function isSafeTraceUrl(url?: string): url is string {
+  if (!url) return false;
+  return (
+    url.startsWith("https://") ||
+    url.startsWith("http://localhost") ||
+    url.startsWith("http://127.0.0.1")
+  );
 }
 
 export default function LinkedTasksPanel({
@@ -287,7 +297,7 @@ export default function LinkedTasksPanel({
       if (res.loopDetected) {
         playAlert();
         setLoopBanner(
-          "Transfer Loop Detected (A → B → A without progress). Transfers halted and escalated to District Collector / Senior Nodal Officer."
+          "Repeated hand-off loop stopped (A → B → A with no progress). Escalated to District Collector / Senior Nodal Officer."
         );
       } else {
         setBannerNotice(res.message);
@@ -307,8 +317,9 @@ export default function LinkedTasksPanel({
   const effectiveLoopAlert =
     loopBanner ||
     (bundle?.loopEscalationAlert?.detected
-      ? "Transfer Loop Detected (A → B → A without progress). Transfers halted and escalated to District Collector / Senior Nodal Officer."
+      ? "Repeated hand-off loop stopped (A → B → A with no progress). Escalated to District Collector / Senior Nodal Officer."
       : "");
+  const loopTraceUrl = bundle?.loopEscalationAlert?.langfuseTraceUrl;
 
   if (mode === "citizen" && !loading && tasks.length === 0 && !error) {
     return null;
@@ -397,17 +408,52 @@ export default function LinkedTasksPanel({
             role="alert"
             className="rounded-lg border-2 border-[#FECACA] bg-[#FEF2F2] p-4 text-xs sm:text-sm text-[#991B1B] space-y-1.5"
           >
-            <div className="flex items-center gap-2 font-extrabold text-[#B91C1C]">
-              <ShieldAlert size={17} className="shrink-0" />
-              <span>Hand-Off Loop Breaker Triggered</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-extrabold text-[#B91C1C]">
+                <ShieldAlert size={17} className="shrink-0" />
+                <span>Hand-Off Loop Breaker Triggered</span>
+              </div>
+              {isSafeTraceUrl(loopTraceUrl) && (
+                <a
+                  href={loopTraceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-[#133B6B] hover:underline"
+                >
+                  Langfuse Trace <ExternalLink size={12} />
+                </a>
+              )}
             </div>
-            <p className="font-semibold text-[#18181B]">{effectiveLoopAlert}</p>
+            <p className="font-semibold text-[#0B2545]">{effectiveLoopAlert}</p>
             {bundle?.loopEscalationAlert && (
               <p className="font-mono text-[11px] text-[#B91C1C]">
                 Task {bundle.loopEscalationAlert.taskId} · Senior Owner:{" "}
                 {bundle.loopEscalationAlert.escalatedTo}
               </p>
             )}
+          </div>
+        )}
+
+        {requiredTotal > 0 && (
+          <div
+            className={`rounded-md border px-3.5 py-2.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 ${
+              requiredCompleted >= requiredTotal
+                ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]"
+                : "border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]"
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {requiredCompleted >= requiredTotal ? (
+                <CheckCircle2 size={14} className="text-[#138808] shrink-0" />
+              ) : (
+                <Lock size={14} className="text-[#B45309] shrink-0" />
+              )}
+              <span>
+                {requiredCompleted >= requiredTotal
+                  ? `All required department tasks completed (${requiredCompleted} / ${requiredTotal} done). Parent grievance is ready for District closure.`
+                  : `Grievance stays open until all required tasks are completed (${requiredCompleted} / ${requiredTotal} done).`}
+              </span>
+            </span>
           </div>
         )}
 
@@ -582,74 +628,78 @@ export default function LinkedTasksPanel({
               const isBlocked = task.status === "BLOCKED";
               const isCompleted = task.status === "COMPLETED";
               const isEscalated = task.status === "ESCALATED";
-              const waitingTitles = task.blockingTasks
-                .map((b) => `${b.title} (${b.taskId})`)
-                .join(", ");
-              const blockTooltip = waitingTitles
-                ? `Blocked — waiting on ${waitingTitles} to finish first.`
-                : "Blocked until all prerequisite tasks are COMPLETED.";
+              const waitingLines = task.blockingTasks.map((b) =>
+                b.ownerDepartmentName
+                  ? `${b.ownerDepartmentName} — ${b.title}`
+                  : `${b.title} (${b.taskId})`
+              );
+              const waitingSummary = waitingLines.join(", ");
+              const blockTooltip = waitingSummary
+                ? `Cannot start or complete yet — waiting for ${waitingSummary} to be completed.`
+                : "Blocked until all prerequisite tasks are completed.";
 
               return (
                 <div
                   key={task.taskId}
                   className={`rounded-lg border p-4 space-y-2.5 transition-colors ${
                     isEscalated
-                      ? "border-[#FECACA] bg-[#FEF2F2]/45"
+                      ? "border-[#FECACA] bg-[#FEF2F2]/60"
                       : isBlocked
-                      ? "border-[#FDE68A] bg-[#FFFBEB]/40"
+                      ? "border-[#FDE68A] bg-[#FFFBEB]/60"
                       : isCompleted
-                      ? "border-[#99F6E4] bg-[#F0FDFA]/40"
-                      : "border-[#E4E4E7] bg-[#FAFAFA]"
+                      ? "border-[#A7F3D0] bg-[#ECFDF5]/45"
+                      : "border-[#E2DED5] bg-white"
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-extrabold text-[#18181B]">
+                        <span className="font-mono text-xs font-extrabold text-[#0B2545]">
                           {task.taskId}
                         </span>
                         <span
-                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-bold px-2 py-0.5 rounded border ${badge.classes}`}
+                          className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded border ${badge.classes}`}
                         >
                           {isBlocked && <Lock size={11} />}
+                          {isEscalated && <ShieldAlert size={11} />}
                           {badge.label}
                         </span>
-                        <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded border border-[#E4E4E7] bg-white text-[#52525B]">
+                        <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded border border-[#E2DED5] bg-[#F7F5F0] text-[#4B5563]">
                           {task.ownerDepartmentId} · {task.ownerDepartmentName}
                         </span>
-                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#52525B]">
-                          v{task.progressVersion}
+                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#EFECE6] text-[#4B5563]">
+                          Progress v{task.progressVersion}
                         </span>
                         {!task.isRequired && (
-                          <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#71717A]">
+                          <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#EFECE6] text-[#6B7280]">
                             Optional
                           </span>
                         )}
                       </div>
 
-                      <h4 className="text-sm font-bold text-[#18181B]">
+                      <h4 className="text-sm font-bold text-[#0B2545]">
                         {task.title}
                       </h4>
                       {task.description && (
-                        <p className="text-xs text-[#52525B] leading-relaxed">
+                        <p className="text-xs text-[#4B5563] leading-relaxed">
                           {task.description}
                         </p>
                       )}
 
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-[11px] text-[#52525B]">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-[11px] text-[#4B5563]">
                         <span className="inline-flex items-center gap-1 font-mono">
                           <Clock size={12} className="text-[#B45309]" />
                           Deadline: {formatCivicDate(task.deadline)}
                         </span>
-                        {task.dependsOnTaskIds.length > 0 && (
-                          <span className="font-mono text-[#1D4ED8]">
-                            Depends on: {task.dependsOnTaskIds.join(", ")}
-                          </span>
-                        )}
-                        {isBlocked && task.blockingTasks.length > 0 && (
+                        {isBlocked && waitingSummary && (
                           <span className="inline-flex items-center gap-1 font-semibold text-[#B45309]">
                             <Lock size={11} />
-                            Waiting on: {task.blockingTasks.map((b) => b.title).join(", ")}
+                            Must wait until: {waitingSummary} is completed
+                          </span>
+                        )}
+                        {!isBlocked && task.dependsOnTaskIds.length > 0 && (
+                          <span className="font-mono text-[#133B6B]">
+                            Depends on: {task.dependsOnTaskIds.join(", ")}
                           </span>
                         )}
                         {task.assignedSeniorOfficer && (
@@ -661,7 +711,7 @@ export default function LinkedTasksPanel({
                       </div>
 
                       {(task.latestProgressNote || task.evidenceNote) && (
-                        <div className="rounded border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-[11px] text-[#18181B] space-y-0.5">
+                        <div className="rounded border border-[#E2DED5] bg-[#F7F5F0] px-2.5 py-1.5 text-[11px] text-[#0B2545] space-y-0.5">
                           {task.latestProgressNote && (
                             <div>
                               <strong>Progress Note:</strong> {task.latestProgressNote}
@@ -827,13 +877,13 @@ export default function LinkedTasksPanel({
 
         {/* Chronological Transfer History Timeline */}
         {transfers.length > 0 && (
-          <div className="pt-3 border-t border-[#E4E4E7] space-y-2.5">
+          <div className="pt-3 border-t border-[#E2DED5] space-y-2.5">
             <div className="flex items-center justify-between">
-              <h4 className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#18181B]">
-                <History size={14} className="text-[#1D4ED8]" />
+              <h4 className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#0B2545]">
+                <History size={14} className="text-[#133B6B]" />
                 <span>Department Transfer History ({transfers.length})</span>
               </h4>
-              <span className="font-mono text-[11px] text-[#52525B]">
+              <span className="font-mono text-[11px] text-[#4B5563]">
                 Immutable hand-off &amp; loop ledger
               </span>
             </div>
@@ -845,33 +895,33 @@ export default function LinkedTasksPanel({
                   className={`rounded-md border p-3 text-xs space-y-1 ${
                     tr.loopDetected
                       ? "border-[#FECACA] bg-[#FEF2F2]"
-                      : "border-[#E4E4E7] bg-[#FAFAFA]"
+                      : "border-[#E2DED5] bg-[#F7F5F0]"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono font-extrabold text-[#18181B]">
+                      <span className="font-mono font-extrabold text-[#0B2545]">
                         {tr.taskId}
                       </span>
-                      <span className="font-semibold text-[#18181B]">
+                      <span className="font-semibold text-[#0B2545]">
                         {tr.fromDepartmentName} ({tr.fromDepartmentId}) →{" "}
                         {tr.toDepartmentName} ({tr.toDepartmentId})
                       </span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[#E4E4E7] bg-white text-[#52525B]">
-                        progress v{tr.progressVersionSnapshot}
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded border border-[#E2DED5] bg-white text-[#4B5563]">
+                        Progress v{tr.progressVersionSnapshot}
                       </span>
                       {tr.loopDetected && (
                         <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-[#B91C1C] text-white">
                           <AlertTriangle size={10} />
-                          LOOP BLOCKED · Escalated to {tr.escalatedTo}
+                          LOOP STOPPED · Escalated to {tr.escalatedTo}
                         </span>
                       )}
                     </div>
-                    <time className="font-mono text-[11px] text-[#71717A]">
+                    <time className="font-mono text-[11px] text-[#6B7280]">
                       {formatCivicDate(tr.transferredAt)}
                     </time>
                   </div>
-                  <p className="text-[#52525B]">
+                  <p className="text-[#4B5563]">
                     <strong>Reason:</strong> {tr.reason}
                   </p>
                 </li>
@@ -886,17 +936,17 @@ export default function LinkedTasksPanel({
             role="dialog"
             aria-modal="true"
             aria-labelledby="task-transfer-modal-title"
-            className="fixed inset-0 z-[60] bg-[#18181B]/55 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-[#0B2545]/55 flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-md rounded-lg border border-[#E4E4E7] bg-white p-5 shadow-lg space-y-4">
-              <div className="flex items-start justify-between gap-2 border-b border-[#E4E4E7] pb-3">
+            <div className="w-full max-w-md rounded-lg border border-[#E2DED5] bg-white p-5 shadow-lg space-y-4">
+              <div className="flex items-start justify-between gap-2 border-b border-[#E2DED5] pb-3">
                 <div>
-                  <span className="font-mono text-xs font-bold text-[#1D4ED8]">
-                    {transferModalTask.taskId} · progress v{transferModalTask.progressVersion}
+                  <span className="font-mono text-xs font-bold text-[#133B6B]">
+                    {transferModalTask.taskId} · Progress v{transferModalTask.progressVersion}
                   </span>
                   <h4
                     id="task-transfer-modal-title"
-                    className="text-base font-extrabold text-[#18181B]"
+                    className="text-base font-extrabold text-[#0B2545]"
                   >
                     Transfer Department Ownership
                   </h4>
@@ -905,32 +955,32 @@ export default function LinkedTasksPanel({
                   type="button"
                   onClick={() => setTransferModalTask(null)}
                   aria-label="Close transfer modal"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#D4D4D8] text-[#52525B] hover:text-[#18181B] cursor-pointer"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-[#D1CCC0] text-[#4B5563] hover:text-[#0B2545] cursor-pointer"
                 >
                   <X size={15} />
                 </button>
               </div>
 
               <form onSubmit={handleConfirmTransfer} className="space-y-3 text-xs">
-                <div className="rounded border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
-                  <span className="font-mono text-[10px] uppercase text-[#71717A] block">
+                <div className="rounded border border-[#E2DED5] bg-[#F7F5F0] p-2.5">
+                  <span className="font-mono text-[10px] uppercase text-[#6B7280] block">
                     Current Owner Department
                   </span>
-                  <strong className="text-[#18181B]">
+                  <strong className="text-[#0B2545]">
                     {transferModalTask.ownerDepartmentId} ·{" "}
                     {transferModalTask.ownerDepartmentName}
                   </strong>
                 </div>
 
                 <div>
-                  <label className="block font-mono text-[11px] font-bold uppercase text-[#52525B] mb-1">
+                  <label className="block font-mono text-[11px] font-bold uppercase text-[#4B5563] mb-1">
                     Transfer To Department *
                   </label>
                   <select
                     required
                     value={targetDeptId}
                     onChange={(e) => setTargetDeptId(e.target.value)}
-                    className="w-full h-9 rounded-md border border-[#D4D4D8] bg-white px-2.5 text-xs text-[#18181B]"
+                    className="w-full h-9 rounded-md border border-[#D1CCC0] bg-white px-2.5 text-xs text-[#0B2545]"
                   >
                     {(bundle?.departments ?? [])
                       .filter(
@@ -945,7 +995,7 @@ export default function LinkedTasksPanel({
                 </div>
 
                 <div>
-                  <label className="block font-mono text-[11px] font-bold uppercase text-[#52525B] mb-1">
+                  <label className="block font-mono text-[11px] font-bold uppercase text-[#4B5563] mb-1">
                     Hand-Off Reason *
                   </label>
                   <textarea
@@ -956,7 +1006,7 @@ export default function LinkedTasksPanel({
                     value={transferReason}
                     onChange={(e) => setTransferReason(e.target.value)}
                     placeholder="Explain why this task is being routed to the target department..."
-                    className="w-full rounded-md border border-[#D4D4D8] bg-[#FAFAFA] p-2.5 text-xs text-[#18181B] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
+                    className="w-full rounded-md border border-[#D1CCC0] bg-[#F7F5F0] p-2.5 text-xs text-[#0B2545] focus:border-[#133B6B] focus:bg-white focus:outline-none"
                   />
                 </div>
 
@@ -964,7 +1014,7 @@ export default function LinkedTasksPanel({
                   <button
                     type="button"
                     onClick={() => setTransferModalTask(null)}
-                    className="h-9 px-3.5 rounded-md border border-[#D4D4D8] bg-white text-xs font-semibold text-[#18181B] cursor-pointer"
+                    className="h-9 px-3.5 rounded-md border border-[#D1CCC0] bg-white text-xs font-semibold text-[#0B2545] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -973,7 +1023,7 @@ export default function LinkedTasksPanel({
                     disabled={
                       Boolean(busyKey) || !targetDeptId || transferReason.trim().length < 3
                     }
-                    className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#18181B] px-4 text-xs font-bold text-white hover:bg-[#27272A] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#0B2545] px-4 text-xs font-bold text-white hover:bg-[#133B6B] disabled:opacity-50 cursor-pointer"
                   >
                     <ArrowRightLeft size={13} />
                     <span>Confirm Transfer</span>

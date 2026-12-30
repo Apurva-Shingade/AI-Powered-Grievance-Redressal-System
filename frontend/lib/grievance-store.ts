@@ -375,6 +375,10 @@ export interface SimulatedGrievance {
   policyVersionSource?: string;
   policyVersionSubreason?: string;
   matchedPolicyCategoryId?: string;
+  originalDescription?: string;
+  translatedDescription?: string;
+  translationApplied?: boolean;
+  translationMethod?: string;
   missingFieldsJson?: PolicyFieldSchema[];
   invalidFieldsJson?: PolicyFieldSchema[];
   customFieldsJson?: Record<string, unknown>;
@@ -463,6 +467,10 @@ export interface TriageEvaluationResult {
   localizedCategory?: string;
   localizedReasoning?: string;
   localizedActionPlan?: string;
+  originalText?: string;
+  englishText?: string;
+  translationApplied?: boolean;
+  translationMethod?: string;
   matchedPolicyRule?: MatchedPolicyRuleSummary | null;
   securityActionBlocked?: boolean;
   securitySignalCategories?: string[];
@@ -875,6 +883,7 @@ export interface PublicTraceListResponse {
   total: number;
   langfuseConfigured: boolean;
   publicTracesEnabled: boolean;
+  stats?: ObservabilityStatsResponse;
 }
 
 export interface ObservabilityStatsResponse {
@@ -1060,11 +1069,57 @@ export interface C001VersionSnapshotPreview {
   mockWebhookId?: string;
 }
 
+export interface LiveOpenC001CaseSummary {
+  id: number;
+  caseId: string;
+  taluka: string;
+  submissionDate?: string;
+  owner: string;
+  departmentId?: string;
+  deadline?: string;
+  status: string;
+  policyVersionApplied: number;
+  workOrderId?: string;
+  evidenceMode: string;
+  escalationHours: string;
+  humanReviewRequired: boolean;
+  identityProtected: boolean;
+  missingFields: string[];
+}
+
 export interface C001ComparisonResponse {
   activeVersionTag: string;
   taluka: string;
   categoryId: string;
+  liveOpenCase?: LiveOpenC001CaseSummary;
   snapshots: C001VersionSnapshotPreview[];
+}
+
+export interface InvalidV3HarnessItem {
+  fixture: string;
+  rejected: boolean;
+  rowNumber?: number | null;
+  reason: string;
+  activeVersionAfter: string;
+}
+
+export interface HarnessSequenceStep {
+  versionTag: string;
+  status: string;
+  migratedCasesCount: number;
+  idempotentSkip: boolean;
+  message: string;
+}
+
+export interface PolicyLabHarnessResponse {
+  activeVersionBefore: string;
+  activeVersionAfterInvalidTests: string;
+  activeVersionPreserved: boolean;
+  finalActiveVersion: string;
+  allInvalidRejected: boolean;
+  suppliedFoldersUnmodified: boolean;
+  invalidTests: InvalidV3HarnessItem[];
+  sequenceSteps: HarnessSequenceStep[];
 }
 
 export interface EscalationSweepResponse {
@@ -1095,6 +1150,8 @@ export interface BlockingTaskSummary {
   taskId: string;
   title: string;
   status: string;
+  ownerDepartmentId?: string;
+  ownerDepartmentName?: string;
 }
 
 export interface GrievanceTaskItem {
@@ -1159,6 +1216,7 @@ export interface LoopEscalationAlert {
   escalatedTo: string;
   message: string;
   transferredAt: string;
+  langfuseTraceUrl?: string;
 }
 
 export interface GrievanceTasksBundle {
@@ -1188,6 +1246,8 @@ export interface TaskTransferResult {
   task: GrievanceTaskItem;
   transferRecord: TaskTransferHistoryItem;
   bundle: GrievanceTasksBundle;
+  langfuseTraceId?: string;
+  langfuseTraceUrl?: string;
 }
 
 export type HotspotPatternType =

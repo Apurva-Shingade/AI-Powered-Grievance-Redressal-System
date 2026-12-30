@@ -9,11 +9,37 @@ import secrets
 import sys
 from typing import Any, Iterable, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
 
 from app import config
+from app.core.resilience import app_cache
 from app.db import models
 from app.services.incident_service import format_incident_code, format_ticket_code
+
+
+_OBSERVABILITY_CACHE_PREFIX = "observability:"
+_DESCRIPTORS_TTL_SECONDS = 30.0
+_RESPONSE_TTL_SECONDS = 30.0
+_NAMES_TTL_SECONDS = 60.0
+
+
+def invalidate_observability_cache() -> None:
+    """Clear cached observability descriptors, traces, stats, and sensitive-name patterns."""
+    app_cache.invalidate_prefix(_OBSERVABILITY_CACHE_PREFIX)
+
+
+def _db_version_fingerprint(db: Session) -> str:
+    """Single lightweight scalar SQL query detecting any DB change across all trace sources."""
+    audit_count, audit_max, grv_count, grv_max, hist_count, hist_max = db.query(
+        db.query(func.count(models.AiAuditLog.id)).scalar_subquery(),
+        db.query(func.coalesce(func.max(models.AiAuditLog.id), 0)).scalar_subquery(),
+        db.query(func.count(models.Grievance.id)).scalar_subquery(),
+        db.query(func.coalesce(func.max(models.Grievance.id), 0)).scalar_subquery(),
+        db.query(func.count(models.MockGrievanceHistory.id)).scalar_subquery(),
+        db.query(func.coalesce(func.max(models.MockGrievanceHistory.id), 0)).scalar_subquery(),
+    ).one()
+    return f"{audit_count}:{audit_max}:{grv_count}:{grv_max}:{hist_count}:{hist_max}"
 
 
 _client = None
@@ -324,17 +350,32 @@ def record_ai_audit_log(
         or "Agentic policy pipeline completed.",
     )
     db.add(row)
+    invalidate_observability_cache()
     return row
 
 
+def _known_sensitive_names_and_pattern(
+    db: Session,
+    *,
+    cache_version: Optional[str] = None,
+) -> tuple[list[str], Optional[re.Pattern[str]]]:
+    key = f"{_OBSERVABILITY_CACHE_PREFIX}names:{cache_version or 'live'}"
+
+    def _load() -> tuple[list[str], Optional[re.Pattern[str]]]:
+        names: list[str] = []
+        for (name,) in db.query(models.User.name).all():
+            if name:
+                names.append(name)
+        for (officer_name,) in db.query(models.DepartmentAssignee.officer_name).all():
+            if officer_name:
+                names.append(officer_name)
+        return names, _compile_names_pattern(names)
+
+    return app_cache.get_or_set(key, _NAMES_TTL_SECONDS, _load)
+
+
 def _known_sensitive_names(db: Session) -> list[str]:
-    names: list[str] = []
-    for (name,) in db.query(models.User.name).all():
-        if name:
-            names.append(name)
-    for (officer_name,) in db.query(models.DepartmentAssignee.officer_name).all():
-        if officer_name:
-            names.append(officer_name)
+    names, _ = _known_sensitive_names_and_pattern(db)
     return names
 
 
@@ -669,50 +710,47 @@ def _build_audit_payload(
     }
 
 
-def _collect_trace_descriptors(db: Session) -> list[dict[str, Any]]:
-    """Collect lightweight metadata descriptors across audit logs, live grievances, and history without eager regex passes."""
-    audit_rows = (
-        db.query(models.AiAuditLog)
-        .options(
-            joinedload(models.AiAuditLog.grievance)
-            .defer(models.Grievance.before_photo_bytes)
-            .selectinload(models.Grievance.triage),
-            joinedload(models.AiAuditLog.grievance)
-            .defer(models.Grievance.before_photo_bytes)
-            .selectinload(models.Grievance.actions),
+def _collect_cached_traces(
+    db: Session,
+    *,
+    cache_version: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Load, sanitize, and cache pure dict traces (thread-safe, zero detached ORM instances)."""
+    version = cache_version or _db_version_fingerprint(db)
+    cache_key = f"{_OBSERVABILITY_CACHE_PREFIX}all_traces:{version}"
+
+    def _load_all() -> list[dict[str, Any]]:
+        sensitive_names, known_names_re = _known_sensitive_names_and_pattern(db, cache_version=version)
+
+        audit_rows = (
+            db.query(models.AiAuditLog)
+            .options(
+                joinedload(models.AiAuditLog.grievance)
+                .defer(models.Grievance.before_photo_bytes)
+                .selectinload(models.Grievance.triage),
+                joinedload(models.AiAuditLog.grievance)
+                .defer(models.Grievance.before_photo_bytes)
+                .selectinload(models.Grievance.actions),
+            )
+            .order_by(models.AiAuditLog.created_at.desc(), models.AiAuditLog.id.desc())
+            .all()
         )
-        .order_by(models.AiAuditLog.created_at.desc(), models.AiAuditLog.id.desc())
-        .all()
-    )
 
-    descriptors: list[dict[str, Any]] = []
-    seen_gids: set[int] = set()
-    seen_ticket_codes: set[str] = set()
+        traces: list[dict[str, Any]] = []
+        seen_gids: set[int] = set()
+        seen_ticket_codes: set[str] = set()
 
-    for row in audit_rows:
-        tier = normalize_policy_tier(row.policy_tier)
-        ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
-        spans = row.node_spans or []
-        has_failed = any(str(span.get("status") or "").upper() == "FAILED" for span in spans)
-        descriptors.append(
-            {
-                "kind": "audit",
-                "row": row,
-                "timestamp": row.created_at,
-                "policy_tier": tier,
-                "decision": row.decision,
-                "status_badge": _status_badge_for_decision(tier, row.decision),
-                "total_latency_ms": round(float(row.total_latency_ms or 0.0), 2),
-                "has_failed": has_failed,
-            }
-        )
-        seen_ticket_codes.add(ticket_code)
-        if row.grievance_id is not None:
-            seen_gids.add(row.grievance_id)
+        for row in audit_rows:
+            payload = _build_audit_payload(row, known_names_re=known_names_re)
+            spans = payload.get("node_spans") or []
+            payload["_has_failed"] = any(str(span.get("status") or "").upper() == "FAILED" for span in spans)
+            traces.append(payload)
+            seen_ticket_codes.add(payload["grievance_id"])
+            if row.grievance_id is not None:
+                seen_gids.add(row.grievance_id)
 
-    grievances = (
-        db.query(models.Grievance)
-        .options(
+        # Skip grievances already represented in ai_audit_logs right inside SQL (avoids heavy selectinload fanout)
+        grv_query = db.query(models.Grievance).options(
             defer(models.Grievance.before_photo_bytes),
             selectinload(models.Grievance.triage),
             selectinload(models.Grievance.actions),
@@ -720,114 +758,42 @@ def _collect_trace_descriptors(db: Session) -> list[dict[str, Any]]:
             selectinload(models.Grievance.action_logs),
             selectinload(models.Grievance.incident_membership).selectinload(models.IncidentMembership.root_incident),
         )
-        .order_by(models.Grievance.created_at.desc(), models.Grievance.id.desc())
-        .all()
-    )
-    for grievance in grievances:
-        if grievance.id in seen_gids:
-            continue
-        triage = grievance.triage
-        actions = list(grievance.actions or [])
-        action_logs = list(grievance.action_logs or [])
-        membership = grievance.incident_membership
-        root_inc = membership.root_incident if membership else None
-        tier = normalize_policy_tier(triage.tier if triage else None)
-        policy_action = next((a for a in actions if a.action == "POLICY_GATE_COMPLETED"), None)
-        policy_details = dict(policy_action.details or {}) if policy_action else {}
-        is_duplicate = bool(
-            policy_details.get("duplicate_linked")
-            or any(a.action == "DUPLICATE_LINKED" for a in actions)
-            or (root_inc is not None and root_inc.root_grievance_id != grievance.id)
-        )
-        work_order_id = (
-            (triage.work_order_id if triage else None)
-            or (root_inc.work_order_id if root_inc else None)
-        )
-        decision, status_badge = derive_decision_and_badge(
-            policy_tier=tier,
-            status=grievance.status,
-            work_order_id=work_order_id,
-            is_duplicate=is_duplicate,
-        )
-        tools_ms = round(sum(float(log.execution_ms or 0.0) for log in action_logs), 2)
-        total_ms = round(42.0 + 18.5 + 14.2 + 24.8 + (tools_ms if tools_ms > 0 else 19.6), 2)
-        t_code = format_ticket_code(grievance.id)
-        seen_ticket_codes.add(t_code)
-        descriptors.append(
-            {
-                "kind": "grievance",
-                "row": grievance,
-                "timestamp": grievance.created_at,
-                "policy_tier": tier,
-                "decision": decision,
-                "status_badge": status_badge,
-                "total_latency_ms": total_ms,
-                "has_failed": False,
-            }
-        )
+        if seen_gids:
+            grv_query = grv_query.filter(models.Grievance.id.notin_(list(seen_gids)))
+        grievances = grv_query.order_by(models.Grievance.created_at.desc(), models.Grievance.id.desc()).all()
 
-    history_rows = (
-        db.query(models.MockGrievanceHistory)
-        .order_by(models.MockGrievanceHistory.submission_date.desc(), models.MockGrievanceHistory.id.asc())
-        .all()
-    )
-    for hrow in history_rows:
-        h_code = (hrow.grievance_id or f"HIST-{hrow.id:05d}").strip()
-        if h_code in seen_ticket_codes:
-            continue
-        seen_ticket_codes.add(h_code)
-        cat_id = (hrow.category_id or "").strip().upper()
-        cat_label = hrow.category or "General Civic"
-        status_clean = (hrow.status or "").strip().casefold()
-        is_sensitive = bool(
-            hrow.sensitive
-            or hrow.identity_hiding
-            or cat_id in _SENSITIVE_CATEGORY_IDS
-            or cat_label.strip().casefold() in _SENSITIVE_CATEGORIES
-        )
-        if is_sensitive:
-            tier = "TIER_1_SENSITIVE"
-            decision = "HUMAN_REVIEW"
-            status_badge = "HUMAN_REVIEW"
-        elif status_clean == "submitted" and not hrow.ai_auto_closed:
-            tier = "TIER_3_CLARIFICATION"
-            decision = "CLARIFICATION_NEEDED"
-            status_badge = "CLARIFICATION"
-        else:
-            tier = "TIER_2_ROUTINE"
-            decision = f"WO-{stable_trace_id(f'hist-wo-{h_code}')[:6].upper()}"
-            status_badge = "SUCCESS"
+        for grievance in grievances:
+            payload = _synthesize_trace_from_grievance(
+                grievance,
+                known_names=sensitive_names,
+                known_names_re=known_names_re,
+            )
+            payload["_has_failed"] = False
+            seen_ticket_codes.add(payload["grievance_id"])
+            traces.append(payload)
 
-        if hrow.submission_date:
-            ts = datetime.combine(hrow.submission_date, time(12, 0))
-        else:
-            raw_dt = hrow.resolved_at or datetime(2025, 1, 1, 12, 0)
-            ts = raw_dt.replace(tzinfo=None) if raw_dt.tzinfo is not None else raw_dt
-
-        seed_num = hrow.id or 1
-        total_ms = round(
-            round(36.0 + (seed_num % 19) * 1.1, 2)
-            + round(14.0 + (seed_num % 9) * 1.2, 2)
-            + round(10.0 + (seed_num % 7) * 1.1, 2)
-            + round(19.0 + (seed_num % 11) * 1.1, 2)
-            + round(12.0 + (seed_num % 13) * 1.1, 2),
-            2,
+        history_rows = (
+            db.query(models.MockGrievanceHistory)
+            .order_by(models.MockGrievanceHistory.submission_date.desc(), models.MockGrievanceHistory.id.asc())
+            .all()
         )
-        descriptors.append(
-            {
-                "kind": "history",
-                "row": hrow,
-                "timestamp": ts,
-                "policy_tier": tier,
-                "decision": decision,
-                "status_badge": status_badge,
-                "total_latency_ms": total_ms,
-                "has_failed": False,
-            }
-        )
+        for hrow in history_rows:
+            h_code = (hrow.grievance_id or f"HIST-{hrow.id:05d}").strip()
+            if h_code in seen_ticket_codes:
+                continue
+            seen_ticket_codes.add(h_code)
+            payload = _synthesize_trace_from_history(hrow, known_names_re=known_names_re)
+            payload["_has_failed"] = False
+            traces.append(payload)
 
-    descriptors.sort(key=lambda item: item["timestamp"], reverse=True)
-    return descriptors
+        traces.sort(key=lambda item: item["timestamp"], reverse=True)
+        return traces
+
+    return app_cache.get_or_set(cache_key, _DESCRIPTORS_TTL_SECONDS, _load_all)
+
+
+def _strip_internal_fields(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
 def collect_public_traces(
@@ -838,98 +804,96 @@ def collect_public_traces(
     q: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    _version: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Assemble strictly anonymized public traces from `ai_audit_logs`, live tickets, and HackFusion history."""
-    descriptors = _collect_trace_descriptors(db)
+    version = _version or _db_version_fingerprint(db)
+    norm_tier = (policy_tier or "ALL").strip().upper() or "ALL"
+    norm_decision = (decision or "ALL").strip().upper() or "ALL"
+    norm_q = (q or "").strip().casefold()
 
-    if policy_tier and policy_tier.strip() and policy_tier.strip().upper() != "ALL":
-        target_tier = normalize_policy_tier(policy_tier)
-        descriptors = [d for d in descriptors if d["policy_tier"] == target_tier]
+    traces = _collect_cached_traces(db, cache_version=version)
 
-    if decision and decision.strip() and decision.strip().upper() != "ALL":
-        d_filter = decision.strip().upper()
-        if d_filter in {"WO", "WO-XXXX", "WORK_ORDER"}:
-            descriptors = [d for d in descriptors if str(d["decision"]).upper().startswith("WO-")]
-        elif d_filter == "SUCCESS":
-            descriptors = [d for d in descriptors if d["status_badge"] == "SUCCESS"]
+    if norm_tier != "ALL":
+        target_tier = normalize_policy_tier(norm_tier)
+        traces = [t for t in traces if t["policy_tier"] == target_tier]
+
+    if norm_decision != "ALL":
+        if norm_decision in {"WO", "WO-XXXX", "WORK_ORDER"}:
+            traces = [t for t in traces if str(t["decision"]).upper().startswith("WO-")]
+        elif norm_decision == "SUCCESS":
+            traces = [t for t in traces if t["status_badge"] == "SUCCESS"]
         else:
-            descriptors = [
-                d
-                for d in descriptors
-                if str(d["decision"]).upper() == d_filter or str(d["status_badge"]).upper() == d_filter
+            traces = [
+                t
+                for t in traces
+                if str(t["decision"]).upper() == norm_decision or str(t["status_badge"]).upper() == norm_decision
             ]
 
-    sensitive_names = _known_sensitive_names(db)
-    known_names_re = _compile_names_pattern(sensitive_names)
-
-    def _materialize(desc: dict[str, Any]) -> dict[str, Any]:
-        kind = desc["kind"]
-        if kind == "audit":
-            return _build_audit_payload(desc["row"], known_names_re=known_names_re)
-        if kind == "grievance":
-            return _synthesize_trace_from_grievance(
-                desc["row"],
-                known_names=sensitive_names,
-                known_names_re=known_names_re,
-            )
-        return _synthesize_trace_from_history(desc["row"], known_names_re=known_names_re)
-
-    if q and q.strip():
-        needle = q.strip().casefold()
-        matched: list[dict[str, Any]] = []
-        for desc in descriptors:
-            t = _materialize(desc)
+    if norm_q:
+        traces = [
+            t
+            for t in traces
             if (
-                needle in str(t.get("grievance_id") or "").casefold()
-                or needle in str(t.get("trace_id") or "").casefold()
-                or needle in str(t.get("category") or "").casefold()
-                or needle in str(t.get("ward") or "").casefold()
-                or needle in str(t.get("decision") or "").casefold()
-                or needle in str(t.get("redacted_summary") or "").casefold()
-            ):
-                matched.append(t)
-        return matched[offset : offset + limit], len(matched)
+                norm_q in str(t.get("grievance_id") or "").casefold()
+                or norm_q in str(t.get("trace_id") or "").casefold()
+                or norm_q in str(t.get("category") or "").casefold()
+                or norm_q in str(t.get("ward") or "").casefold()
+                or norm_q in str(t.get("decision") or "").casefold()
+                or norm_q in str(t.get("redacted_summary") or "").casefold()
+            )
+        ]
 
-    total = len(descriptors)
-    sliced = descriptors[offset : offset + limit]
-    return [_materialize(desc) for desc in sliced], total
+    total = len(traces)
+    sliced = traces[offset : offset + limit]
+    return [_strip_internal_fields(item) for item in sliced], total
 
 
-def compute_observability_stats(db: Session) -> dict[str, Any]:
+def compute_observability_stats(
+    db: Session,
+    *,
+    _version: Optional[str] = None,
+) -> dict[str, Any]:
     """Compute aggregate KPIs over all anonymized trace records."""
-    descriptors = _collect_trace_descriptors(db)
-    total = len(descriptors)
-    by_tier = {
-        "TIER_1_SENSITIVE": 0,
-        "TIER_2_ROUTINE": 0,
-        "TIER_3_CLARIFICATION": 0,
-    }
-    by_decision: dict[str, int] = {}
-    latency_sum = 0.0
-    succeeded = 0
+    version = _version or _db_version_fingerprint(db)
+    stats_key = f"{_OBSERVABILITY_CACHE_PREFIX}stats:{version}"
 
-    for item in descriptors:
-        tier = item["policy_tier"]
-        by_tier[tier] = by_tier.get(tier, 0) + 1
-        decision_bucket = (
-            "WO-XXXX"
-            if str(item["decision"]).upper().startswith("WO-")
-            else str(item["decision"])
-        )
-        by_decision[decision_bucket] = by_decision.get(decision_bucket, 0) + 1
-        latency_sum += float(item["total_latency_ms"] or 0.0)
-        if not item["has_failed"]:
-            succeeded += 1
+    def _load_stats() -> dict[str, Any]:
+        traces = _collect_cached_traces(db, cache_version=version)
+        total = len(traces)
+        by_tier = {
+            "TIER_1_SENSITIVE": 0,
+            "TIER_2_ROUTINE": 0,
+            "TIER_3_CLARIFICATION": 0,
+        }
+        by_decision: dict[str, int] = {}
+        latency_sum = 0.0
+        succeeded = 0
 
-    avg_latency = round(latency_sum / total, 2) if total > 0 else 0.0
-    success_rate = round((succeeded / total) * 100.0, 1) if total > 0 else 0.0
+        for item in traces:
+            tier = item["policy_tier"]
+            by_tier[tier] = by_tier.get(tier, 0) + 1
+            decision_bucket = (
+                "WO-XXXX"
+                if str(item["decision"]).upper().startswith("WO-")
+                else str(item["decision"])
+            )
+            by_decision[decision_bucket] = by_decision.get(decision_bucket, 0) + 1
+            latency_sum += float(item["total_latency_ms"] or 0.0)
+            if not item.get("_has_failed"):
+                succeeded += 1
 
-    return {
-        "total_traces": total,
-        "avg_latency_ms": avg_latency,
-        "success_rate_pct": success_rate,
-        "by_policy_tier": by_tier,
-        "by_decision": by_decision,
-        "langfuse_configured": is_langfuse_configured(),
-        "public_traces_enabled": is_public_traces_enabled(),
-    }
+        avg_latency = round(latency_sum / total, 2) if total > 0 else 0.0
+        success_rate = round((succeeded / total) * 100.0, 1) if total > 0 else 0.0
+
+        return {
+            "total_traces": total,
+            "avg_latency_ms": avg_latency,
+            "success_rate_pct": success_rate,
+            "by_policy_tier": by_tier,
+            "by_decision": by_decision,
+            "langfuse_configured": is_langfuse_configured(),
+            "public_traces_enabled": is_public_traces_enabled(),
+        }
+
+    return app_cache.get_or_set(stats_key, _RESPONSE_TTL_SECONDS, _load_stats)

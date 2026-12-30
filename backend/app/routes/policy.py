@@ -15,6 +15,7 @@ from app.db.schemas import (
     EscalationSweepResponse,
     LivePolicyApplyResponse,
     MasterPolicyRowCreate,
+    PolicyLabHarnessResponse,
     PolicyVersionHistoryItem,
     SnapshotActivationResponse,
 )
@@ -25,6 +26,7 @@ from app.services.live_policy_lab import (
     build_c001_comparison,
     reset_to_v1_baseline,
     run_escalation_sweep,
+    run_invalid_v3_copy_harness,
     test_invalid_v3_fixture,
 )
 from app.services.live_policy_manager import (
@@ -210,6 +212,27 @@ def trigger_invalid_v3_validation_test(
     """Test a corrupted invalid_V3 snapshot atomically, returning exact row # + cause without altering active rules."""
     require_district_admin(db, admin)
     return test_invalid_v3_fixture(db, fixture_name=fixture, actor=admin.email)
+
+
+@api_router.post(
+    "/lab/run-harness",
+    response_model=PolicyLabHarnessResponse,
+    dependencies=[Depends(rate_limit("policy-lab-harness", max_requests=10, window_seconds=60))],
+)
+def run_full_invalid_v3_harness(
+    activate_valid_sequence: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Copy V3/ into temp folders, test all 4 invalid_V3 master swaps atomically, verify prior version stays active,
+    and optionally activate valid V3 followed by V4.
+    """
+    require_district_admin(db, admin)
+    return run_invalid_v3_copy_harness(
+        db,
+        actor=admin.email,
+        activate_valid_sequence=activate_valid_sequence,
+    )
 
 
 @api_router.post(

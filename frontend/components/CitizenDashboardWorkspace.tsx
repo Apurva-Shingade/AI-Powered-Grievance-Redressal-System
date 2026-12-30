@@ -30,6 +30,7 @@ import CountUp from "@/components/CountUp";
 import AnimatedList, { type AnimatedListItem } from "@/components/AnimatedList";
 import LinkedTasksPanel from "@/components/LinkedTasksPanel";
 import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
+import SectionDropdown from "@/components/ui/SectionDropdown";
 import ChangePasswordCard from "@/components/ChangePasswordCard";
 import { extractApiError } from "@/lib/api";
 import { useAuthSession } from "@/lib/auth-session";
@@ -1357,17 +1358,33 @@ export default function CitizenDashboardWorkspace() {
                         </div>
                       )}
 
-                    <LinkedTasksPanel
-                      key={selectedGrievance.numericId}
-                      grievanceId={selectedGrievance.numericId}
-                      mode="citizen"
-                    />
+                    <SectionDropdown
+                      defaultOpen={false}
+                      icon={<Clock size={16} className="text-[#1D4ED8]" />}
+                      title="Linked Department Tasks & Progress"
+                      subtitle="Check which departments are working or waiting on dependencies."
+                      contentClassName="p-3"
+                    >
+                      <LinkedTasksPanel
+                        key={selectedGrievance.numericId}
+                        grievanceId={selectedGrievance.numericId}
+                        mode="citizen"
+                      />
+                    </SectionDropdown>
 
-                    <UnifiedCaseTimeline
-                      key={`timeline-${selectedGrievance.numericId}`}
-                      grievanceId={selectedGrievance.numericId}
-                      refreshSignal={timelineRefreshSignal}
-                    />
+                    <SectionDropdown
+                      defaultOpen={false}
+                      icon={<Clock size={16} className="text-[#0B2545]" />}
+                      title="Full Case History & Escalation Timeline"
+                      subtitle="Complete audit trail, status updates, and deadline changes under one ID."
+                      contentClassName="p-3"
+                    >
+                      <UnifiedCaseTimeline
+                        key={`timeline-${selectedGrievance.numericId}`}
+                        grievanceId={selectedGrievance.numericId}
+                        refreshSignal={timelineRefreshSignal}
+                      />
+                    </SectionDropdown>
 
                     {citizenReplyNotice && (
                       <div

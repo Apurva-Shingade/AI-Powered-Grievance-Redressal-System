@@ -13,6 +13,7 @@ from app.services.live_policy_lab import resolve_effective_rule_for_case
 from app.services.live_policy_manager import resolve_live_rule
 from app.services.observability_service import observe_policy
 from app.services.policy_gate import run_policy_gate
+from app.services.translation_service import translate_to_english
 from app.services.triage_service import classify_grievance, detect_language, localize_triage_result
 
 
@@ -32,9 +33,16 @@ class GrievanceRequest(BaseModel):
     dependencies=[Depends(rate_limit("ai-classify", max_requests=30, window_seconds=60))],
 )
 def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db)):
-    detected_lang = detect_language(req.text, req.language)
+    translation = translate_to_english(req.text, req.language)
+    detected_lang = str(translation["detected_language"])
+    english_text = str(translation["english_text"])
+    translation_applied = bool(translation["translation_applied"])
+    translation_method = str(translation["translation_method"])
     authorities = get_cached_public_authorities(db)
-    triage = classify_grievance(req.text, authorities=authorities or None, region=req.taluka)
+    triage = classify_grievance(english_text, authorities=authorities or None, region=req.taluka)
+    original_triage = classify_grievance(req.text, authorities=authorities or None, region=req.taluka)
+    if original_triage.get("tier") == "TYPE_1_SENSITIVE":
+        triage = original_triage
     session_seed = req.session_id or f"classify-{secrets.token_hex(16)}"
     with observe_policy(
         operation="ai.classify.policy_gate",
@@ -44,7 +52,7 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
     ):
         gated_triage, policy_result = run_policy_gate(
             triage,
-            description=req.text,
+            description=english_text,
             authorities=authorities,
             language=detected_lang,
             session_id=session_seed,
@@ -84,7 +92,7 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
 
         dept_map = _department_map(db)
         specs = _fallback_multi_dept_specs(
-            req.text,
+            english_text,
             (req.taluka or "Nanded").strip() or "Nanded",
             dept_map,
             grievance_department_id=(matched_policy_rule or {}).get("department_id"),
@@ -120,6 +128,11 @@ def classify_grievance_route(req: GrievanceRequest, db: Session = Depends(get_db
         "is_nonsense": bool(gated_triage.get("isNonsense")),
         "dismantled_reason": gated_triage.get("dismantledReason"),
         "detected_departments": detected_departments,
+        "original_text": req.text,
+        "english_text": english_text,
+        "translated_description": english_text,
+        "translation_applied": translation_applied,
+        "translation_method": translation_method,
     }
 
 

@@ -17,6 +17,7 @@ import {
   Upload,
 } from "lucide-react";
 
+import SectionDropdown from "@/components/ui/SectionDropdown";
 import { useDebounce } from "@/hooks/use-debounce";
 import { extractApiError } from "@/lib/api";
 import { useAdminSession } from "@/lib/admin-auth";
@@ -27,6 +28,7 @@ import {
   fetchActivePolicy,
   fetchC001LabComparison,
   fetchPolicyHistory,
+  runPolicyLabHarness,
   testInvalidV3Snapshot,
   triggerPolicyEscalationSweep,
   uploadPolicyLabSnapshot,
@@ -36,6 +38,7 @@ import {
   type ActivePolicyResponse,
   type C001ComparisonResponse,
   type LivePolicyApplyResponse,
+  type PolicyLabHarnessResponse,
   type PolicyVersionHistoryItem,
   type SnapshotActivationResponse,
 } from "@/lib/grievance-store";
@@ -126,6 +129,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(PRESET_V2, null, 2));
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [ruleSearch, setRuleSearch] = useState("");
+  const [ruleLimit, setRuleLimit] = useState(10);
   const debouncedRuleSearch = useDebounce(ruleSearch, 300);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -140,6 +144,8 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
     "unsafe_closure.csv" | "duplicate_id.csv" | "unknown_department.csv" | "unknown_field.csv"
   >("unsafe_closure.csv");
   const [escalationStatus, setEscalationStatus] = useState<string>("");
+  const [harnessReport, setHarnessReport] = useState<PolicyLabHarnessResponse | null>(null);
+  const [runningHarness, setRunningHarness] = useState(false);
 
   const [applyOutcome, setApplyOutcome] = useState<{
     kind: "applied" | "idempotent" | "rejected";
@@ -249,6 +255,28 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
       await loadAll(previewTaluka);
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handleRunFullHarness = async (activateValidSequence: boolean) => {
+    if (!isDistrict || applying || runningHarness) return;
+    setRunningHarness(true);
+    setApplyOutcome(null);
+    setHarnessReport(null);
+    try {
+      const report = await runPolicyLabHarness(activateValidSequence);
+      setHarnessReport(report);
+      playNotification();
+      await loadAll(previewTaluka);
+      onPolicyApplied?.();
+    } catch (cause) {
+      setApplyOutcome({
+        kind: "rejected",
+        message: extractApiError(cause, "Could not run invalid_V3 copy-swap harness."),
+      });
+      playAlert();
+    } finally {
+      setRunningHarness(false);
     }
   };
 
@@ -512,17 +540,94 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
             </select>
             <button
               type="button"
-              disabled={!isDistrict || applying}
+              disabled={!isDistrict || applying || runningHarness}
               onClick={() => void handleTestInvalidV3()}
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md border border-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] font-mono text-xs font-bold text-[#B91C1C] cursor-pointer disabled:opacity-50"
             >
               <AlertTriangle size={13} />
-              <span>Test invalid_V3 Upload</span>
+              <span>Test Single invalid_V3</span>
+            </button>
+            <button
+              type="button"
+              disabled={!isDistrict || applying || runningHarness}
+              onClick={() => void handleRunFullHarness(false)}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] font-mono text-xs font-bold text-[#92400E] cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck size={13} />
+              <span>{runningHarness ? "Testing..." : "Run All 4 invalid_V3"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!isDistrict || applying || runningHarness}
+              onClick={() => void handleRunFullHarness(true)}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#0B2545] bg-[#0B2545] hover:bg-[#133B6B] font-mono text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+            >
+              <Play size={13} />
+              <span>Full Harness (4 Invalid → V3 → V4)</span>
             </button>
             <span className="text-[11px] text-[#4B5563]">
-              Validates V3 + corrupted CSV atomically, prints exact row # + cause, and keeps active version untouched.
+              Copies V3/ into isolated temp folders, swaps each invalid_V3 master file, prints row # + cause, and verifies active version stays intact.
             </span>
           </div>
+
+          {harnessReport && (
+            <div className="rounded-md border border-[#E2DED5] bg-white p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono font-bold text-[#0B2545]">
+                  Temp-Copy Harness Report ({harnessReport.activeVersionBefore} → {harnessReport.activeVersionAfterInvalidTests} after 4 invalid tests → {harnessReport.finalActiveVersion} final)
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                    harnessReport.allInvalidRejected && harnessReport.activeVersionPreserved
+                      ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+                      : "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
+                  }`}
+                >
+                  {harnessReport.allInvalidRejected && harnessReport.activeVersionPreserved
+                    ? "ALL 4 REJECTED · PRIOR VERSION KEPT"
+                    : "CHECK RESULTS"}
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-[#E2DED5] rounded">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[10px] uppercase text-[#4B5563]">
+                      <th className="py-1.5 px-2.5">invalid_V3 File</th>
+                      <th className="py-1.5 px-2.5">Row #</th>
+                      <th className="py-1.5 px-2.5">Validation Cause</th>
+                      <th className="py-1.5 px-2.5">Active After</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2DED5]">
+                    {harnessReport.invalidTests.map((t) => (
+                      <tr key={t.fixture}>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-[#B91C1C]">{t.fixture}</td>
+                        <td className="py-1.5 px-2.5 font-mono text-[#0B2545]">{t.rowNumber ?? "—"}</td>
+                        <td className="py-1.5 px-2.5 text-[#374151]">{t.reason}</td>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-[#047857]">{t.activeVersionAfter}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {harnessReport.sequenceSteps.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {harnessReport.sequenceSteps.map((step) => (
+                    <span
+                      key={step.versionTag}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border font-mono text-[10px] font-bold ${
+                        step.status === "REJECTED"
+                          ? "bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]"
+                          : "bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]"
+                      }`}
+                    >
+                      {step.versionTag}: {step.status} ({step.migratedCasesCount} migrated)
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {escalationStatus && (
             <p className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-xs font-medium text-[#B45309]">
@@ -531,13 +636,21 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
           )}
         </div>
 
-        {/* 4-CSV Snapshot Folder / Copy Uploader (tests invalid_V3 files safely) */}
-        <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-[#0B2545]">
-              <FolderUp size={14} className="text-[#1D4ED8]" />
-              Upload 4-CSV Snapshot Copy (Test valid V2–V4 or invalid_V3 replacements)
+        {/* 4-CSV Snapshot Folder / Copy Uploader (collapsed dropdown by default to reduce scrolling) */}
+        <SectionDropdown
+          tone="subtle"
+          defaultOpen={false}
+          icon={<FolderUp size={15} className="text-[#1D4ED8]" />}
+          title="Upload 4-CSV Snapshot Copy"
+          subtitle="Test valid V2–V4 folders or invalid_V3 grievance_category_master.csv swaps manually."
+          badge={
+            <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#4B5563]">
+              Manual CSV Bundle
             </span>
+          }
+          contentClassName="p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <select
               aria-label="Uploaded snapshot version tag"
               value={uploadVersionTag}
@@ -618,7 +731,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
               <span>Validate &amp; Activate Uploaded CSVs</span>
             </button>
           </div>
-        </div>
+        </SectionDropdown>
 
         {/* Inline Activation / Idempotent / Rejection Report */}
         {applyOutcome?.kind === "applied" && (
@@ -672,16 +785,21 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
 
         {/* C001 Nanded Pothole Comparison Card (V1 -> V4) */}
         {c001Preview && c001Preview.snapshots.length > 0 && (
-          <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
-                  Live Case Comparison · C001 Pothole ({c001Preview.taluka}) Across V1 → V4
-                </span>
-                <p className="text-xs text-[#1E3A8A]">
-                  Shows how effective owner, SLA deadline (sample filed 2026-12-20), required fields, evidence_mode, and escalation_hours evolve live.
-                </p>
-              </div>
+          <SectionDropdown
+            tone="info"
+            defaultOpen={true}
+            icon={<Layers size={15} className="text-[#1D4ED8]" />}
+            title={`Live Case Comparison · C001 Pothole (${c001Preview.taluka}) Across V1 → V4`}
+            subtitle="Owner, SLA deadline (sample filed 2026-12-20), required fields, evidence_mode, and escalation_hours."
+            badge={
+              <span className="px-2 py-0.5 rounded bg-white border border-[#BFDBFE] font-mono text-[10px] font-bold text-[#1D4ED8]">
+                Active: {c001Preview.activeVersionTag}
+                {c001Preview.liveOpenCase ? ` · ${c001Preview.liveOpenCase.caseId}` : ""}
+              </span>
+            }
+            contentClassName="p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <select
                 aria-label="Preview C001 taluka"
                 value={previewTaluka}
@@ -699,6 +817,40 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                 ))}
               </select>
             </div>
+
+            {c001Preview.liveOpenCase && (
+              <div className="rounded-md border border-[#047857] bg-[#ECFDF5] p-3 text-xs text-[#064E3B] grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div>
+                  <span className="font-mono text-[10px] uppercase text-[#047857] block">Live Open Case</span>
+                  <span className="font-mono font-bold">{c001Preview.liveOpenCase.caseId}</span>
+                  {c001Preview.liveOpenCase.workOrderId && (
+                    <span className="font-mono text-[10px] ml-1.5 text-[#047857]">({c001Preview.liveOpenCase.workOrderId})</span>
+                  )}
+                </div>
+                <div>
+                  <span className="font-mono text-[10px] uppercase text-[#047857] block">Submitted</span>
+                  <span className="font-mono font-semibold">
+                    {c001Preview.liveOpenCase.submissionDate
+                      ? formatCivicDate(c001Preview.liveOpenCase.submissionDate)
+                      : "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-mono text-[10px] uppercase text-[#047857] block">Current Owner</span>
+                  <span className="font-semibold">
+                    {c001Preview.liveOpenCase.departmentId || "—"} · {c001Preview.liveOpenCase.owner}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-mono text-[10px] uppercase text-[#047857] block">Active Deadline</span>
+                  <span className="font-mono font-bold">
+                    {c001Preview.liveOpenCase.deadline
+                      ? formatCivicDate(c001Preview.liveOpenCase.deadline)
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
               {c001Preview.snapshots.map((snap) => {
@@ -769,16 +921,25 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                 );
               })}
             </div>
-          </div>
+          </SectionDropdown>
         )}
 
-        {/* JSON Update Editor + Version Audit History */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2 border-t border-[#E2DED5]">
-          <div className="lg:col-span-7 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#0B2545]">
-                Incremental JSON Rule Update / Single-File Test
+        {/* JSON Update Editor + Version Audit History as compact dropdowns */}
+        <div className="space-y-4 pt-2 border-t border-[#E2DED5]">
+          <SectionDropdown
+            tone="subtle"
+            defaultOpen={false}
+            icon={<FileCode2 size={15} className="text-[#0B2545]" />}
+            title="Incremental JSON Rule Update / Single-File Test"
+            subtitle="Load V2/V3/V4 presets, test invalid JSON rejection, or upload a .json policy update."
+            badge={
+              <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#4B5563]">
+                Editor &amp; Presets
               </span>
+            }
+            contentClassName="p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
@@ -868,19 +1029,23 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                 <span>{applying ? "Applying Live..." : "Apply JSON Update"}</span>
               </button>
             </div>
-          </div>
+          </SectionDropdown>
 
-          {/* Right Pane: Version History */}
-          <div className="lg:col-span-5 rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 flex flex-col space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-[#0B2545]">
-                <History size={13} />
-                Version Audit Log (V1–V4)
+          {/* Version Audit History Dropdown */}
+          <SectionDropdown
+            tone="subtle"
+            defaultOpen={false}
+            icon={<History size={15} className="text-[#0B2545]" />}
+            title="Version Audit Log (V1–V4)"
+            subtitle="Inspect applied, rolled-back, superseded, and rejected snapshot attempts."
+            badge={
+              <span className="px-2 py-0.5 rounded bg-white border border-[#D1CCC0] font-mono text-[10px] font-bold text-[#4B5563]">
+                {history.length} events
               </span>
-              <span className="font-mono text-[11px] text-[#4B5563]">{history.length} events</span>
-            </div>
-
-            <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+            }
+            contentClassName="p-4"
+          >
+            <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
               {history.length === 0 ? (
                 <p className="text-xs text-[#4B5563] py-4 text-center">No version events logged yet.</p>
               ) : (
@@ -924,20 +1089,39 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                 })
               )}
             </div>
-          </div>
+          </SectionDropdown>
         </div>
       </div>
 
-      {/* Live Category Rules Table */}
-      <div className="rounded-lg border border-[#E2DED5] bg-white p-6 shadow-xs space-y-4">
+      {/* Live Category Rules Table Dropdown */}
+      <SectionDropdown
+        tone="default"
+        defaultOpen={false}
+        icon={<Layers size={15} className="text-[#1D4ED8]" />}
+        title="Live Category Policy Rules & Required Form Schema"
+        subtitle="Queried directly from PostgreSQL on every citizen intake request, local taluka override, and escalation check."
+        badge={
+          <span className="px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-[10px] font-bold text-[#1D4ED8]">
+            {sortedRules.length} categories
+          </span>
+        }
+        contentClassName="p-4 sm:p-5 space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-extrabold text-[#0B2545]">
-              Live Category Policy Rules &amp; Required Form Schema
-            </h3>
-            <p className="text-xs text-[#4B5563]">
-              Queried directly from PostgreSQL on every citizen intake request, local taluka override, and escalation check.
-            </p>
+          <div className="flex items-center gap-2 text-xs text-[#4B5563]">
+            <label htmlFor="policy-rule-limit" className="font-mono text-[11px] font-semibold">
+              Rows shown:
+            </label>
+            <select
+              id="policy-rule-limit"
+              value={ruleLimit}
+              onChange={(e) => setRuleLimit(Number(e.target.value))}
+              className="h-9 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] px-2.5 font-mono text-xs font-bold text-[#0B2545]"
+            >
+              <option value={10}>10</option>
+              <option value={25}>25</option>
+              <option value={60}>60 (All)</option>
+            </select>
           </div>
           <input
             type="search"
@@ -978,7 +1162,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
                   </td>
                 </tr>
               ) : (
-                sortedRules.slice(0, 30).map((rule) => (
+                sortedRules.slice(0, ruleLimit).map((rule) => (
                 <tr key={rule.categoryId} className="hover:bg-[#F7F5F0]">
                   <td className="py-2.5 px-3">
                     <span className="font-mono font-bold text-[#1D4ED8] mr-1.5">{rule.categoryId}</span>
@@ -1034,7 +1218,7 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
             </tbody>
           </table>
         </div>
-      </div>
+      </SectionDropdown>
     </div>
   );
 }
