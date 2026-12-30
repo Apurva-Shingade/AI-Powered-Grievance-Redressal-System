@@ -6,6 +6,7 @@ import secrets
 import smtplib
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+import httpx
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
@@ -121,7 +122,9 @@ def _token_for(
 
 
 def _is_local_demo_preview_allowed() -> bool:
-    if config.SMTP_HOST:
+    if config.ALLOW_DEMO_OTP_PREVIEW:
+        return True
+    if config.RESEND_API_KEY or config.SMTP_HOST:
         return False
     if os.getenv("RENDER") or config.APP_ENV in {"production", "staging"}:
         return False
@@ -140,6 +143,40 @@ def _deliver_otp_email(*, recipient_email: str, purpose: str, otp_code: str) -> 
         f"Enter this code within {config.OTP_EXPIRY_MINUTES} minutes to {action_text}.\n"
         "If you did not request this code, you can safely ignore this message."
     )
+    if config.RESEND_API_KEY:
+        try:
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {config.RESEND_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "from": config.RESEND_FROM,
+                    "to": [recipient_email],
+                    "subject": subject,
+                    "text": body,
+                },
+                timeout=8.0,
+            )
+            if 200 <= resp.status_code < 300:
+                return "RESEND_API", None
+            _auth_logger.warning("otp_resend_send_failed status=%s", resp.status_code)
+            if not config.SIMULATE_NOTIFICATIONS and not config.ALLOW_DEMO_OTP_PREVIEW:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Could not deliver the verification email right now. Please try again shortly.",
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _auth_logger.warning("otp_resend_send_failed err=%s", type(exc).__name__)
+            if not config.SIMULATE_NOTIFICATIONS and not config.ALLOW_DEMO_OTP_PREVIEW:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Could not deliver the verification email right now. Please try again shortly.",
+                ) from exc
+
     if config.SMTP_HOST:
         msg = EmailMessage()
         msg["Subject"] = subject
@@ -156,7 +193,7 @@ def _deliver_otp_email(*, recipient_email: str, purpose: str, otp_code: str) -> 
             return "SMTP_EMAIL", None
         except Exception as exc:
             _auth_logger.warning("otp_smtp_send_failed err=%s", type(exc).__name__)
-            if not config.SIMULATE_NOTIFICATIONS:
+            if not config.SIMULATE_NOTIFICATIONS and not config.ALLOW_DEMO_OTP_PREVIEW:
                 raise HTTPException(
                     status_code=503,
                     detail="Could not deliver the verification email right now. Please try again shortly.",
