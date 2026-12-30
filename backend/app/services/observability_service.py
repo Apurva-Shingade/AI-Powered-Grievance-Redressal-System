@@ -517,8 +517,23 @@ def _synthesize_trace_from_grievance(
         known_names_re=known_names_re,
     )
 
+    ver_action = next(
+        (action for action in reversed(actions) if action.action == "POLICY_VERSION_LABELLED"),
+        None,
+    )
+    ver_details = dict(ver_action.details or {}) if ver_action else {}
+    pv_label = str(
+        ver_details.get("policy_version_label")
+        or (f"V{int(grievance.policy_version_applied or 1)}")
+    ).upper()
+    pv_reason = (
+        redact_pii(str(ver_details.get("policy_version_reason") or ""), known_names=known_names, known_names_re=known_names_re)
+        if ver_details.get("policy_version_reason")
+        else None
+    )
+
     summary_text = redact_pii(
-        f"{policy_tier} evaluated for {category_label} ({ward_label}) -> {decision}"
+        f"[{pv_label}] {policy_tier} evaluated for {category_label} ({ward_label}) -> {decision}"
         + (f" via cluster {incident_code}" if is_duplicate else "")
         + (f" · {len(events)} ledger event(s)" if events else ""),
         known_names=known_names,
@@ -541,6 +556,8 @@ def _synthesize_trace_from_grievance(
         "model_name": config.GEMINI_MODEL,
         "langfuse_url": langfuse_url,
         "is_public_trace": bool(langfuse_url and is_public_traces_enabled()),
+        "policy_version_label": pv_label,
+        "policy_version_reason": pv_reason,
         "redacted_summary": summary_text,
     }
 
@@ -690,6 +707,22 @@ def _build_audit_payload(
     tier = normalize_policy_tier(row.policy_tier)
     spans = _sanitize_spans(row.node_spans or [], known_names_re=known_names_re)
     ticket_code = format_ticket_code(row.grievance_id) if row.grievance_id else "GRV-000000"
+    ver_action = next(
+        (action for action in reversed(actions) if action.action == "POLICY_VERSION_LABELLED"),
+        None,
+    )
+    ver_details = dict(ver_action.details or {}) if ver_action else {}
+    pv_label = (
+        str(
+            ver_details.get("policy_version_label")
+            or (f"V{int(g.policy_version_applied or 1)}" if g else "V1")
+        ).upper()
+    )
+    pv_reason = (
+        redact_pii(str(ver_details.get("policy_version_reason") or ""), known_names_re=known_names_re)
+        if ver_details.get("policy_version_reason")
+        else None
+    )
     return {
         "trace_id": row.trace_id,
         "grievance_id": ticket_code,
@@ -706,6 +739,8 @@ def _build_audit_payload(
         "model_name": row.model_name or config.GEMINI_MODEL,
         "langfuse_url": row.langfuse_url,
         "is_public_trace": bool(row.is_public_trace),
+        "policy_version_label": pv_label,
+        "policy_version_reason": pv_reason,
         "redacted_summary": redact_pii(row.redacted_summary, known_names_re=known_names_re),
     }
 

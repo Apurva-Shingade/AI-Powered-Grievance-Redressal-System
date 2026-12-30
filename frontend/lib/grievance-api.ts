@@ -11,6 +11,8 @@ import {
   type BatchStateBreakdown,
   type C001ComparisonResponse,
   type PolicyBatchCompareResponse,
+  type PolicyLabCasesResponse,
+  type PolicyLabStage,
   type PolicySurgeForecastResponse,
   type CheckSilentFollowupsResult,
   type ChecklistItem,
@@ -1365,6 +1367,8 @@ interface ApiPublicTrace {
   model_name: string;
   langfuse_url?: string | null;
   is_public_trace: boolean;
+  policy_version_label?: string | null;
+  policy_version_reason?: string | null;
   redacted_summary: string;
 }
 
@@ -1462,6 +1466,8 @@ export async function fetchPublicObservabilityTraces(filters?: {
       modelName: t.model_name,
       langfuseUrl: t.langfuse_url ?? null,
       isPublicTrace: Boolean(t.is_public_trace),
+      policyVersionLabel: t.policy_version_label || null,
+      policyVersionReason: t.policy_version_reason || null,
       redactedSummary: t.redacted_summary,
     })),
     total: Number(data.total ?? 0),
@@ -3191,6 +3197,91 @@ export async function cleanVoiceTranscriptApi(
     changed: Boolean(data.changed),
     injectionDetected: Boolean(data.injection_detected),
     securitySignals: Array.isArray(data.security_signals) ? data.security_signals : [],
+  };
+}
+
+export async function fetchPolicyLabCases(
+  stage: "ALL" | PolicyLabStage = "ALL",
+  limit = 60
+): Promise<PolicyLabCasesResponse> {
+  const { data } = await api.get<{
+    stage_filter: string;
+    total: number;
+    counts_by_stage: Record<string, number>;
+    cases: {
+      id: number;
+      grievance_id: string;
+      category: string;
+      taluka: string;
+      status: string;
+      landmark?: string | null;
+      description_preview: string;
+      policy_version_label: string;
+      policy_version_reason?: string | null;
+      allowed_transitions: string[];
+      created_at: string;
+    }[];
+  }>("/api/policy/lab/cases", { params: { stage, limit } });
+  return {
+    stageFilter: data.stage_filter,
+    total: Number(data.total ?? 0),
+    countsByStage: data.counts_by_stage ?? {},
+    cases: (data.cases || []).map((c) => ({
+      id: Number(c.id),
+      grievanceId: c.grievance_id,
+      category: c.category,
+      taluka: c.taluka,
+      status: c.status,
+      landmark: c.landmark ?? null,
+      descriptionPreview: c.description_preview || "",
+      policyVersionLabel: c.policy_version_label || "V1",
+      policyVersionReason: c.policy_version_reason ?? null,
+      allowedTransitions: Array.isArray(c.allowed_transitions) ? c.allowed_transitions : [],
+      createdAt: c.created_at,
+    })),
+  };
+}
+
+export async function transitionPolicyLabCaseStage(
+  grievanceRef: number | string,
+  payload: {
+    targetStage: PolicyLabStage;
+    reason: string;
+    landmark?: string;
+  }
+): Promise<{
+  id: number;
+  grievanceId: string;
+  previousStage: string;
+  newStage: string;
+  reason: string;
+  landmark?: string | null;
+  allowedTransitions: string[];
+  langfuseTraceUrl?: string | null;
+}> {
+  const { data } = await api.post<{
+    id: number;
+    grievance_id: string;
+    previous_stage: string;
+    new_stage: string;
+    reason: string;
+    landmark?: string | null;
+    allowed_transitions: string[];
+    langfuse_trace_url?: string | null;
+  }>(`/api/policy/lab/cases/${encodeURIComponent(String(grievanceRef))}/transition`, {
+    target_stage: payload.targetStage,
+    reason: payload.reason,
+    landmark: payload.landmark || undefined,
+  });
+  return {
+    id: Number(data.id),
+    grievanceId: data.grievance_id,
+    previousStage: data.previous_stage,
+    newStage: data.new_stage,
+    reason: data.reason,
+    landmark: data.landmark ?? null,
+    allowedTransitions: Array.isArray(data.allowed_transitions) ? data.allowed_transitions : [],
+    langfuseTraceUrl: data.langfuse_trace_url ?? null,
   };
 }
 

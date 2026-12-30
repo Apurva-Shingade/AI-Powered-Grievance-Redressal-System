@@ -825,6 +825,27 @@ export default function PublicObservabilityPage() {
                         >
                           {tierMeta.label}
                         </Badge>
+                        {trace.policyVersionLabel && (
+                          <Badge
+                            variant="outline"
+                            title={trace.policyVersionReason || undefined}
+                            className={`rounded border px-1.5 py-0 text-[10px] font-bold ${
+                              trace.policyVersionLabel === "INVALID_V3"
+                                ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                                : trace.policyVersionLabel === "V4"
+                                ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                                : trace.policyVersionLabel === "V3"
+                                ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                                : trace.policyVersionLabel === "V2"
+                                ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                                : "border-[#D1CCC0] bg-[#F7F5F0] text-[#0B2545]"
+                            }`}
+                          >
+                            {trace.policyVersionLabel === "INVALID_V3"
+                              ? "Invalid V3"
+                              : `Type ${trace.policyVersionLabel}`}
+                          </Badge>
+                        )}
                         <Badge
                           variant="outline"
                           className="rounded border-border bg-secondary px-1.5 py-0 text-[10px] font-medium text-foreground"
@@ -912,7 +933,32 @@ export default function PublicObservabilityPage() {
                         >
                           {selectedTrace.policyTier}
                         </Badge>
+                        {selectedTrace.policyVersionLabel && (
+                          <Badge
+                            variant="outline"
+                            className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              selectedTrace.policyVersionLabel === "INVALID_V3"
+                                ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                                : selectedTrace.policyVersionLabel === "V4"
+                                ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                                : selectedTrace.policyVersionLabel === "V3"
+                                ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                                : selectedTrace.policyVersionLabel === "V2"
+                                ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                                : "border-[#D1CCC0] bg-[#F7F5F0] text-[#0B2545]"
+                            }`}
+                          >
+                            {selectedTrace.policyVersionLabel === "INVALID_V3"
+                              ? "Complaint Type: Invalid V3"
+                              : `Complaint Type: ${selectedTrace.policyVersionLabel}`}
+                          </Badge>
+                        )}
                       </div>
+                      {selectedTrace.policyVersionReason && (
+                        <p className="text-[11px] text-muted-foreground">
+                          {selectedTrace.policyVersionReason}
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
                         <span>trace_id: {selectedTrace.traceId}</span>

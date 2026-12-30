@@ -2223,8 +2223,9 @@ def classify_complaint_policy_version(
         for k, v in cf.items()
         if v is not None and (not isinstance(v, str) or v.strip() != "")
     }
+    # Landmark must be explicitly provided by the user (reject auto-filled placeholders).
     has_landmark = _is_real_landmark(landmark) or any(
-        bool(str(cf.get(k) or "").strip()) for k in ("landmark", "nearest_landmark")
+        _is_real_landmark(str(cf.get(k) or "")) for k in ("landmark", "nearest_landmark")
     )
 
     # 1. Explicit schema field origin (V4 > V3 > V2)

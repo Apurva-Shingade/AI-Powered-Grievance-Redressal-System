@@ -727,6 +727,8 @@ class PublicTraceResponse(BaseModel):
     model_name: str
     langfuse_url: Optional[str] = None
     is_public_trace: bool = False
+    policy_version_label: Optional[str] = None
+    policy_version_reason: Optional[str] = None
     redacted_summary: str
 
 
@@ -1059,6 +1061,47 @@ class PolicySurgeForecastResponse(BaseModel):
     daily_forecast: list[SurgeForecastPoint] = Field(default_factory=list)
     taluka_sla_risks: list[TalukaSlaRiskItem] = Field(default_factory=list)
     department_sla_risks: list[DepartmentSlaRiskItem] = Field(default_factory=list)
+
+
+PolicyStageLiteral = Literal["V1", "V2", "V3", "INVALID_V3", "V4"]
+
+
+class PolicyLabCaseItem(BaseModel):
+    id: int
+    grievance_id: str
+    category: str
+    taluka: str
+    status: str
+    landmark: Optional[str] = None
+    description_preview: str
+    policy_version_label: str
+    policy_version_reason: Optional[str] = None
+    allowed_transitions: list[str] = Field(default_factory=list)
+    created_at: datetime
+
+
+class PolicyLabCasesResponse(BaseModel):
+    stage_filter: str = "ALL"
+    total: int = 0
+    counts_by_stage: dict[str, int] = Field(default_factory=dict)
+    cases: list[PolicyLabCaseItem] = Field(default_factory=list)
+
+
+class PolicyLabStageTransitionRequest(BaseModel):
+    target_stage: PolicyStageLiteral
+    reason: str = Field(..., min_length=2, max_length=500)
+    landmark: Optional[str] = Field(default=None, max_length=240)
+
+
+class PolicyLabStageTransitionResponse(BaseModel):
+    id: int
+    grievance_id: str
+    previous_stage: str
+    new_stage: str
+    reason: str
+    landmark: Optional[str] = None
+    allowed_transitions: list[str] = Field(default_factory=list)
+    langfuse_trace_url: Optional[str] = None
 
 
 TaskStatusLiteral = Literal["READY", "BLOCKED", "IN_PROGRESS", "COMPLETED", "ESCALATED"]

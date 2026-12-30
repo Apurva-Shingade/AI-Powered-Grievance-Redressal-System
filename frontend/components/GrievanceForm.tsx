@@ -919,9 +919,7 @@ export default function GrievanceForm({
       };
       setEvaluation(mapped);
       setStructuredDraft(draftData);
-      if (draftData?.location && !landmarkInput.trim()) {
-        setLandmarkInput(draftData.location);
-      }
+      // Do NOT auto-populate landmarkInput — landmark must be entered manually by the citizen.
       setStep(2);
     } catch (requestError) {
       if (isRetryableNetworkFailure(requestError)) {
@@ -1005,13 +1003,8 @@ export default function GrievanceForm({
         description: description.trim(),
         ward: selectedTaluka || "Nanded",
         taluka: selectedTaluka || "Nanded",
-        landmark:
-          landmarkInput.trim() ||
-          (typeof nonEmptyCustomFields.nearest_landmark === "string"
-            ? nonEmptyCustomFields.nearest_landmark
-            : typeof nonEmptyCustomFields.landmark === "string"
-            ? nonEmptyCustomFields.landmark
-            : `Pinned location (${deviceCoordinates.latitude.toFixed(6)}, ${deviceCoordinates.longitude.toFixed(6)})`),
+        // Landmark must be strictly manual; never substitute GPS text or auto-extracted location.
+        landmark: landmarkInput.trim(),
         pin_code: "",
         latitude: deviceCoordinates.latitude,
         longitude: deviceCoordinates.longitude,
@@ -1428,8 +1421,8 @@ export default function GrievanceForm({
                     </span>
                     <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded border border-[#BFDBFE] bg-[#EFF6FF] text-[#133B6B]">
                       {landmarkInput.trim().length >= 2
-                        ? "Agent will evaluate as V2 (Landmark provided)"
-                        : "Agent auto-assigns V1 / V2 / V3 / V4 on submit"}
+                        ? "Manual landmark entered → V2"
+                        : "Blank landmark → V1 (baseline)"}
                     </span>
                   </div>
 
@@ -1441,7 +1434,7 @@ export default function GrievanceForm({
                       >
                         Landmark{" "}
                         <span className="font-normal text-[#4B5563]">
-                          (Recommended · auto-routes to V2)
+                          (Manual only · blank stays V1, filled routes to V2)
                         </span>
                       </label>
                       <input
@@ -1839,7 +1832,13 @@ export default function GrievanceForm({
                           Location
                         </span>
                         <span className="text-sm font-bold text-[#0B2545]">
-                          {structuredDraft?.location || landmarkInput.trim() || selectedTaluka || "Not specified"}
+                          {landmarkInput.trim() || structuredDraft?.location || selectedTaluka || "Not specified"}
+                        </span>
+                        <span className="block font-mono text-[10px] text-[#4B5563]">
+                          Manual landmark:{" "}
+                          {landmarkInput.trim()
+                            ? `${landmarkInput.trim()} (V2)`
+                            : "None (stays V1 unless missing/duplicate/invalid)"}
                         </span>
                         <span className="block font-mono text-[10px] text-[#4B5563]">
                           Taluka: {selectedTaluka}

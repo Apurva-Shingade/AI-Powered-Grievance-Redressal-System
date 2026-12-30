@@ -755,6 +755,104 @@ class LivePolicyLabTests(unittest.TestCase):
             self.assertNotIn("meena.lab@example.test", raw_json)
             self.assertNotIn("Meena Shinde", raw_json)
 
+    def test_11_manual_landmark_v1_v2_and_lab_stage_transitions(self) -> None:
+        from app.services.live_policy_lab import classify_complaint_policy_version
+
+        # No manual landmark -> V1 baseline
+        v1_info = classify_complaint_policy_version(
+            "Large potholes on main road near market.",
+            active_version=1,
+            landmark=None,
+        )
+        self.assertEqual(v1_info["policy_version_label"], "V1")
+
+        # Placeholder GPS string -> still V1 (never auto-landmark)
+        v1_placeholder = classify_complaint_policy_version(
+            "Large potholes on main road near market.",
+            active_version=1,
+            landmark="Pinned location (19.1600, 77.3100)",
+        )
+        self.assertEqual(v1_placeholder["policy_version_label"], "V1")
+
+        # Real manual landmark -> V2
+        v2_info = classify_complaint_policy_version(
+            "Large potholes on main road near market.",
+            active_version=1,
+            landmark="Near Gandhi Chowk water tank",
+        )
+        self.assertEqual(v2_info["policy_version_label"], "V2")
+
+        with (
+            patch("app.main.seed_mock_grievance_history_if_empty", return_value=0),
+            TestClient(app) as client,
+        ):
+            # Seed a clean V1 ticket inside the test DB directly
+            with SessionLocal() as db:
+                g = models.Grievance(
+                    description="Test manual landmark stage lifecycle complaint",
+                    category="Water Supply",
+                    priority="Medium",
+                    region="Nanded",
+                    status="AI Auto-Dispatched",
+                    user_id=self.citizen.id,
+                    policy_version_applied=1,
+                )
+                db.add(g)
+                db.flush()
+                db.add(
+                    models.GrievanceAction(
+                        grievance_id=g.id,
+                        actor="AI_SYSTEM",
+                        action="POLICY_VERSION_LABELLED",
+                        details={
+                            "policy_version_label": "V1",
+                            "policy_version_reason": "Valid baseline complaint without manual landmark.",
+                        },
+                    )
+                )
+                db.commit()
+                gid = g.id
+
+            # Lab queue lists V1 case
+            q_res = client.get(
+                "/api/policy/lab/cases",
+                params={"stage": "V1"},
+                headers=self._headers(self.district_token),
+            )
+            self.assertEqual(q_res.status_code, 200, q_res.text)
+            q_body = q_res.json()
+            self.assertGreaterEqual(q_body["counts_by_stage"]["V1"], 1)
+            self.assertTrue(any(c["id"] == gid for c in q_body["cases"]))
+
+            # Disallow jumping V1 -> V4 directly
+            bad_jump = client.post(
+                f"/api/policy/lab/cases/{gid}/transition",
+                headers=self._headers(self.district_token),
+                json={"target_stage": "V4", "reason": "Invalid direct skip"},
+            )
+            self.assertEqual(bad_jump.status_code, 409)
+
+            # V1 -> V2 -> V3 -> INVALID_V3 -> V2 -> V3 -> V4
+            for target in ("V2", "V3", "INVALID_V3", "V2", "V3", "V4"):
+                tr = client.post(
+                    f"/api/policy/lab/cases/{gid}/transition",
+                    headers=self._headers(self.district_token),
+                    json={"target_stage": target, "reason": f"Test transition to {target}"},
+                )
+                self.assertEqual(tr.status_code, 200, tr.text)
+                self.assertEqual(tr.json()["new_stage"], target)
+
+            # Observability traces expose policy_version_label ("V4")
+            traces_res = client.get("/api/observability/traces", params={"limit": 100})
+            self.assertEqual(traces_res.status_code, 200, traces_res.text)
+            code = f"GRV-{gid:06d}"
+            found = next(
+                (t for t in traces_res.json()["traces"] if t["grievance_id"] == code),
+                None,
+            )
+            self.assertIsNotNone(found)
+            self.assertEqual(found["policy_version_label"], "V4")
+
 
 if __name__ == "__main__":
     unittest.main()

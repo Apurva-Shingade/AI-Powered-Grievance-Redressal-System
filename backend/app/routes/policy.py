@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import require_admin, require_district_admin
 from app.core.resilience import app_cache, rate_limit
 from app.db.connection import get_db
-from app.db.models import Authority, User, WebhookOutbox
+from app.db.models import Authority, Grievance, GrievanceAction, GrievanceEvent, User, WebhookOutbox
 from app.db.schemas import (
     ActivePolicyResponse,
     C001ComparisonResponse,
@@ -17,12 +17,19 @@ from app.db.schemas import (
     LivePolicyApplyResponse,
     MasterPolicyRowCreate,
     PolicyBatchCompareResponse,
+    PolicyLabCasesResponse,
     PolicyLabHarnessResponse,
+    PolicyLabStageTransitionRequest,
+    PolicyLabStageTransitionResponse,
     PolicySurgeForecastResponse,
     PolicyVersionHistoryItem,
     SnapshotActivationResponse,
 )
+from app.services.analytics_service import invalidate_analytics_cache
+from app.services.incident_service import format_ticket_code
+from app.services.observability_service import invalidate_observability_cache, observe_policy
 from app.services.prophet_forecaster import generate_surge_forecast
+from sqlalchemy.orm import joinedload, selectinload
 from app.services.case_memory_service import case_memory_status
 from app.services.ground_truth_service import load_master_rows, master_csv_status, upsert_master_row
 from app.services.live_policy_lab import (
@@ -362,3 +369,207 @@ def get_policy_lab_surge_forecast(
 ):
     """Return 7-day district surge & taluka/department SLA risk summary (PII-free)."""
     return generate_surge_forecast(db, days_ahead=days_ahead)
+
+
+_LAB_ALLOWED_TRANSITIONS: dict[str, list[str]] = {
+    "V1": ["V2"],
+    "V2": ["V3"],
+    "V3": ["INVALID_V3", "V2", "V4"],
+    "INVALID_V3": ["V2", "V4"],
+    "V4": [],
+}
+_STAGE_TO_VERSION_INT: dict[str, int] = {
+    "V1": 1,
+    "V2": 2,
+    "V3": 3,
+    "INVALID_V3": 3,
+    "V4": 4,
+}
+
+
+def _resolve_stage_from_grievance(g: Grievance) -> tuple[str, str]:
+    ver_action = next(
+        (a for a in reversed(g.actions or []) if a.action == "POLICY_VERSION_LABELLED"),
+        None,
+    )
+    details = dict(ver_action.details or {}) if ver_action else {}
+    raw_label = str(
+        details.get("policy_version_label") or f"V{int(g.policy_version_applied or 1)}"
+    ).strip().upper()
+    if raw_label not in _LAB_ALLOWED_TRANSITIONS:
+        raw_label = "V1"
+    reason = str(details.get("policy_version_reason") or "").strip()
+    return raw_label, reason
+
+
+def _resolve_lab_grievance_numeric_id(ref: str) -> int:
+    cleaned = (ref or "").strip().upper()
+    if cleaned.startswith("GRV-"):
+        cleaned = cleaned[4:]
+    elif cleaned.startswith("GRV"):
+        cleaned = cleaned[3:]
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        raise HTTPException(status_code=404, detail="Grievance not found")
+    return int(cleaned)
+
+
+@api_router.get(
+    "/lab/cases",
+    response_model=PolicyLabCasesResponse,
+    dependencies=[Depends(rate_limit("policy-lab-cases", max_requests=60, window_seconds=60))],
+)
+def list_policy_lab_cases(
+    stage: str = Query(default="ALL", max_length=20),
+    limit: int = Query(default=60, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """List complaints in the Admin Policy Lab grouped by V1 / V2 / V3 / INVALID_V3 / V4 stage."""
+    norm_filter = (stage or "ALL").strip().upper()
+    rows = (
+        db.query(Grievance)
+        .options(
+            joinedload(Grievance.triage),
+            selectinload(Grievance.actions),
+        )
+        .order_by(Grievance.created_at.desc(), Grievance.id.desc())
+        .limit(400)
+        .all()
+    )
+    counts: dict[str, int] = {"V1": 0, "V2": 0, "V3": 0, "INVALID_V3": 0, "V4": 0}
+    items: list[dict[str, Any]] = []
+    for g in rows:
+        label, reason = _resolve_stage_from_grievance(g)
+        counts[label] = counts.get(label, 0) + 1
+        if norm_filter != "ALL" and label != norm_filter:
+            continue
+        if len(items) < limit:
+            items.append({
+                "id": g.id,
+                "grievance_id": format_ticket_code(g.id),
+                "category": g.category or "General",
+                "taluka": g.taluka or g.region or "Nanded",
+                "status": g.status,
+                "landmark": g.triage.landmark if g.triage else None,
+                "description_preview": (g.description or "")[:180],
+                "policy_version_label": label,
+                "policy_version_reason": reason or None,
+                "allowed_transitions": list(_LAB_ALLOWED_TRANSITIONS.get(label, [])),
+                "created_at": g.created_at,
+            })
+
+    return {
+        "stage_filter": norm_filter,
+        "total": sum(counts.values()) if norm_filter == "ALL" else counts.get(norm_filter, 0),
+        "counts_by_stage": counts,
+        "cases": items,
+    }
+
+
+@api_router.post(
+    "/lab/cases/{grievance_ref}/transition",
+    response_model=PolicyLabStageTransitionResponse,
+    dependencies=[Depends(rate_limit("policy-lab-transition", max_requests=40, window_seconds=60))],
+)
+def transition_policy_lab_case_stage(
+    grievance_ref: str,
+    payload: PolicyLabStageTransitionRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Transition a complaint cleanly along V1 -> V2 -> V3 <-> INVALID_V3 -> V2 / V4."""
+    numeric_id = _resolve_lab_grievance_numeric_id(grievance_ref)
+    g = (
+        db.query(Grievance)
+        .options(
+            joinedload(Grievance.triage),
+            selectinload(Grievance.actions),
+        )
+        .filter(Grievance.id == numeric_id)
+        .first()
+    )
+    if g is None:
+        raise HTTPException(status_code=404, detail="Grievance not found")
+
+    prev_stage, _ = _resolve_stage_from_grievance(g)
+    target = payload.target_stage.upper()
+    allowed = _LAB_ALLOWED_TRANSITIONS.get(prev_stage, [])
+    if target not in allowed:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Transition {prev_stage} -> {target} is not allowed. "
+                f"Allowed next stage(s) from {prev_stage}: {', '.join(allowed) if allowed else 'none'}."
+            ),
+        )
+
+    cleaned_reason = " ".join(payload.reason.split())[:500]
+    manual_landmark = (payload.landmark or "").strip()[:240] or None
+    if manual_landmark and g.triage is not None:
+        g.triage.landmark = manual_landmark
+
+    g.policy_version_applied = _STAGE_TO_VERSION_INT[target]
+    if target == "INVALID_V3":
+        g.status = "CLARIFICATION_NEEDED"
+    elif target == "V2" and prev_stage == "V1":
+        # Admin asked for more info when escalating V1 -> V2
+        if g.status not in {"Resolved", "RESOLVED", "CLOSED"}:
+            g.citizen_reply_status = "AWAITING_REPLY"
+
+    ticket_code = format_ticket_code(g.id)
+    trace_url: Optional[str] = None
+    with observe_policy(
+        operation="policy_lab.stage_transition",
+        seed=f"stage-{ticket_code}-{prev_stage}-{target}",
+        category=f"{target} ({g.category or 'General'})",
+        tier=target,
+    ) as telemetry:
+        trace_url = telemetry.get("trace_url")
+
+    reason_text = f"Transitioned {prev_stage} -> {target}: {cleaned_reason}"
+    db.add(
+        GrievanceAction(
+            grievance_id=g.id,
+            actor=admin.email,
+            action="POLICY_VERSION_LABELLED",
+            details={
+                "policy_version_label": target,
+                "policy_version_number": _STAGE_TO_VERSION_INT[target],
+                "previous_stage": prev_stage,
+                "policy_version_source": "admin_lab_transition",
+                "policy_version_reason": reason_text,
+                "landmark": manual_landmark,
+                "langfuse_trace_url": trace_url,
+            },
+        )
+    )
+    db.add(
+        GrievanceEvent(
+            grievance_id=g.id,
+            root_incident_id=g.root_incident_id,
+            event_type="POLICY_VERSION_LABELLED",
+            actor=admin.email,
+            previous_status=g.status,
+            new_status=g.status,
+            message=reason_text,
+            event_metadata={
+                "policy_version_label": target,
+                "previous_stage": prev_stage,
+                "landmark": manual_landmark,
+            },
+        )
+    )
+    db.commit()
+    invalidate_analytics_cache()
+    invalidate_observability_cache()
+
+    return {
+        "id": g.id,
+        "grievance_id": ticket_code,
+        "previous_stage": prev_stage,
+        "new_stage": target,
+        "reason": cleaned_reason,
+        "landmark": g.triage.landmark if g.triage else manual_landmark,
+        "allowed_transitions": list(_LAB_ALLOWED_TRANSITIONS.get(target, [])),
+        "langfuse_trace_url": trace_url,
+    }

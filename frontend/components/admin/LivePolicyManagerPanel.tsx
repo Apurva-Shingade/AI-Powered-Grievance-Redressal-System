@@ -34,10 +34,12 @@ import {
   fetchC001LabComparison,
   fetchPolicyBatchCompare,
   fetchPolicyHistory,
+  fetchPolicyLabCases,
   fetchPolicySurgeForecast,
   runPolicyLabHarness,
   supplementMissingGrievanceFields,
   testInvalidV3Snapshot,
+  transitionPolicyLabCaseStage,
   triggerPolicyEscalationSweep,
   uploadPolicyLabSnapshot,
 } from "@/lib/grievance-api";
@@ -47,7 +49,9 @@ import {
   type C001ComparisonResponse,
   type LivePolicyApplyResponse,
   type PolicyBatchCompareResponse,
+  type PolicyLabCasesResponse,
   type PolicyLabHarnessResponse,
+  type PolicyLabStage,
   type PolicySurgeForecastResponse,
   type PolicyVersionHistoryItem,
   type SnapshotActivationResponse,
@@ -169,6 +173,12 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   const [followUpSubmitting, setFollowUpSubmitting] = useState(false);
   const [followUpStatus, setFollowUpStatus] = useState<{ kind: "ok" | "err"; message: string } | null>(null);
 
+  // V1 / V2 / V3 / INVALID_V3 / V4 Complaint Stage Queue inside Admin Lab
+  const [labStageFilter, setLabStageFilter] = useState<"ALL" | PolicyLabStage>("ALL");
+  const [labCasesData, setLabCasesData] = useState<PolicyLabCasesResponse | null>(null);
+  const [stageBusyId, setStageBusyId] = useState<string | null>(null);
+  const [stageNotice, setStageNotice] = useState<{ kind: "ok" | "err"; message: string } | null>(null);
+
   const [applyOutcome, setApplyOutcome] = useState<{
     kind: "applied" | "idempotent" | "rejected";
     message: string;
@@ -179,14 +189,16 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
   const loadAll = useCallback(async (taluka = previewTaluka) => {
     setLoading(true);
     try {
-      const [policyData, historyData, c001Data] = await Promise.all([
+      const [policyData, historyData, c001Data, casesData] = await Promise.all([
         fetchActivePolicy(),
         fetchPolicyHistory(),
         fetchC001LabComparison(taluka),
+        fetchPolicyLabCases("ALL", 100),
       ]);
       setActivePolicy(policyData);
       setHistory(historyData);
       setC001Preview(c001Data);
+      setLabCasesData(casesData);
       setLoadError("");
     } catch (cause) {
       setLoadError(extractApiError(cause, "Could not load live policy state."));
@@ -194,6 +206,40 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
       setLoading(false);
     }
   }, [previewTaluka]);
+
+  const handleStageTransition = async (
+    grievanceId: string,
+    targetStage: PolicyLabStage,
+    reason: string,
+    landmark?: string
+  ) => {
+    if (stageBusyId) return;
+    setStageBusyId(grievanceId);
+    setStageNotice(null);
+    try {
+      const res = await transitionPolicyLabCaseStage(grievanceId, {
+        targetStage,
+        reason,
+        landmark,
+      });
+      setStageNotice({
+        kind: "ok",
+        message: `${res.grievanceId} moved ${res.previousStage} → ${res.newStage}. Trace & observability updated.`,
+      });
+      playNotification();
+      const refreshed = await fetchPolicyLabCases("ALL", 100);
+      setLabCasesData(refreshed);
+      onPolicyApplied?.();
+    } catch (cause) {
+      setStageNotice({
+        kind: "err",
+        message: extractApiError(cause, `Could not transition ${grievanceId} to ${targetStage}.`),
+      });
+      playAlert();
+    } finally {
+      setStageBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (!sessionToken) return;
@@ -1148,6 +1194,224 @@ export default function LivePolicyManagerPanel({ onPolicyApplied }: LivePolicyMa
             )}
           </SectionDropdown>
         )}
+
+        {/* Complaint Stage Queue inside Admin Lab (V1, V2, V3, Invalid V3, V4) */}
+        <SectionDropdown
+          tone="default"
+          defaultOpen={true}
+          icon={<Layers size={15} className="text-[#0B2545]" />}
+          title="Complaint Stage Queue (V1 · V2 · V3 · Invalid V3 · V4)"
+          subtitle="All V1, V2, V3, Invalid V3, and V4 complaints in one place with explicit escalation and return transitions."
+          badge={
+            <span className="px-2 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-[10px] font-bold text-[#1D4ED8]">
+              {labCasesData?.total ?? 0} total
+            </span>
+          }
+          contentClassName="p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "ALL", label: "All" },
+                { key: "V1", label: "V1" },
+                { key: "V2", label: "V2" },
+                { key: "V3", label: "V3" },
+                { key: "INVALID_V3", label: "Invalid V3" },
+                { key: "V4", label: "V4" },
+              ] as const
+            ).map((tab) => {
+              const count =
+                tab.key === "ALL"
+                  ? labCasesData?.total ?? 0
+                  : labCasesData?.countsByStage[tab.key] ?? 0;
+              const active = labStageFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setLabStageFilter(tab.key)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border font-mono text-xs font-bold cursor-pointer transition-colors ${
+                    active
+                      ? "border-[#0B2545] bg-[#0B2545] text-white"
+                      : "border-[#D1CCC0] bg-white text-[#0B2545] hover:bg-[#EFECE6]"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className={`px-1.5 py-0 rounded text-[10px] ${active ? "bg-white/20 text-white" : "bg-[#F7F5F0] text-[#4B5563]"}`}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {stageNotice && (
+            <div
+              role="status"
+              className={`rounded-md border px-3 py-2 text-xs font-semibold ${
+                stageNotice.kind === "ok"
+                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                  : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+              }`}
+            >
+              {stageNotice.message}
+            </div>
+          )}
+
+          {(() => {
+            const visibleCases = (labCasesData?.cases ?? []).filter(
+              (c) => labStageFilter === "ALL" || c.policyVersionLabel === labStageFilter
+            );
+            if (visibleCases.length === 0) {
+              return (
+                <p className="rounded border border-[#E2DED5] bg-[#F7F5F0] py-6 text-center text-xs text-[#4B5563]">
+                  No complaints currently in {labStageFilter === "INVALID_V3" ? "Invalid V3" : labStageFilter}.
+                </p>
+              );
+            }
+            return (
+              <div className="overflow-x-auto border border-[#E2DED5] rounded-md bg-white">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#F7F5F0] border-b border-[#E2DED5] font-mono text-[10px] uppercase text-[#4B5563]">
+                      <th className="py-2 px-3">Ticket</th>
+                      <th className="py-2 px-3">Type</th>
+                      <th className="py-2 px-3">Category / Taluka</th>
+                      <th className="py-2 px-3">Manual Landmark</th>
+                      <th className="py-2 px-3">Reason / Summary</th>
+                      <th className="py-2 px-3">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2DED5]">
+                    {visibleCases.slice(0, 40).map((item) => {
+                      const stageBadgeCls =
+                        item.policyVersionLabel === "INVALID_V3"
+                          ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                          : item.policyVersionLabel === "V4"
+                          ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                          : item.policyVersionLabel === "V3"
+                          ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                          : item.policyVersionLabel === "V2"
+                          ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                          : "border-[#D1CCC0] bg-[#F7F5F0] text-[#0B2545]";
+                      const busy = stageBusyId === item.grievanceId;
+                      return (
+                        <tr key={item.id} className="hover:bg-[#F7F5F0]/60 align-top">
+                          <td className="py-2.5 px-3 font-mono font-bold text-[#0B2545] whitespace-nowrap">
+                            <Link
+                              href={`/admin/grievances/${item.id}`}
+                              className="underline hover:text-[#1D4ED8]"
+                            >
+                              {item.grievanceId}
+                            </Link>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold ${stageBadgeCls}`}>
+                              {item.policyVersionLabel === "INVALID_V3"
+                                ? "Invalid V3"
+                                : item.policyVersionLabel}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-[#0B2545]">{item.category}</div>
+                            <div className="text-[11px] text-[#4B5563]">{item.taluka}</div>
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px]">
+                            {item.landmark ? (
+                              <span className="font-semibold text-[#0B2545]">{item.landmark}</span>
+                            ) : (
+                              <span className="text-[#71717A] italic">None (manual required)</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 max-w-[260px]">
+                            <p className="line-clamp-2 text-[11px] text-[#374151]">
+                              {item.policyVersionReason || item.descriptionPreview}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="flex flex-wrap gap-1.5">
+                              {item.allowedTransitions.includes("V2") && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleStageTransition(
+                                      item.grievanceId,
+                                      "V2",
+                                      item.policyVersionLabel === "V1"
+                                        ? "Admin requested additional information/landmark; escalated V1 to V2."
+                                        : "Transferred back from V3 queue to V2 for correction."
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[10px] font-bold text-[#1D4ED8] cursor-pointer disabled:opacity-50"
+                                >
+                                  {item.policyVersionLabel === "V1" ? "Ask Info → V2" : "Back → V2"}
+                                </button>
+                              )}
+                              {item.allowedTransitions.includes("V3") && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleStageTransition(
+                                      item.grievanceId,
+                                      "V3",
+                                      "Escalated from V2 to V3 for review/validation."
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[10px] font-bold text-[#B45309] cursor-pointer disabled:opacity-50"
+                                >
+                                  Escalate → V3
+                                </button>
+                              )}
+                              {item.allowedTransitions.includes("INVALID_V3") && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleStageTransition(
+                                      item.grievanceId,
+                                      "INVALID_V3",
+                                      "Marked as Invalid V3 (incomplete or non-actionable); can be sent back to V2."
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[10px] font-bold text-[#B91C1C] cursor-pointer disabled:opacity-50"
+                                >
+                                  Mark Invalid V3
+                                </button>
+                              )}
+                              {item.allowedTransitions.includes("V4") && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void handleStageTransition(
+                                      item.grievanceId,
+                                      "V4",
+                                      "Meets V4 resolution/escalation criteria; promoted to V4."
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded border border-[#A7F3D0] bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[10px] font-bold text-[#047857] cursor-pointer disabled:opacity-50"
+                                >
+                                  Promote → V4
+                                </button>
+                              )}
+                              {item.allowedTransitions.length === 0 && (
+                                <span className="font-mono text-[10px] text-[#047857] font-semibold">
+                                  Final stage (V4)
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </SectionDropdown>
 
         {/* NEW / OPEN Batch Evaluation Runner (8,000 rows per version, zero LLM calls) */}
         <SectionDropdown

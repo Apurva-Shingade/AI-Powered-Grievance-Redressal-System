@@ -875,6 +875,8 @@ export interface PublicTraceItem {
   modelName: string;
   langfuseUrl?: string | null;
   isPublicTrace: boolean;
+  policyVersionLabel?: string | null;
+  policyVersionReason?: string | null;
   redactedSummary: string;
 }
 
@@ -1195,6 +1197,29 @@ export interface PolicySurgeForecastResponse {
   dailyForecast: SurgeForecastPoint[];
   talukaSlaRisks: TalukaSlaRiskItem[];
   departmentSlaRisks: DepartmentSlaRiskItem[];
+}
+
+export type PolicyLabStage = "V1" | "V2" | "V3" | "INVALID_V3" | "V4";
+
+export interface PolicyLabCaseItem {
+  id: number;
+  grievanceId: string;
+  category: string;
+  taluka: string;
+  status: string;
+  landmark?: string | null;
+  descriptionPreview: string;
+  policyVersionLabel: string;
+  policyVersionReason?: string | null;
+  allowedTransitions: string[];
+  createdAt: string;
+}
+
+export interface PolicyLabCasesResponse {
+  stageFilter: string;
+  total: number;
+  countsByStage: Record<string, number>;
+  cases: PolicyLabCaseItem[];
 }
 
 export type TaskStatus =
