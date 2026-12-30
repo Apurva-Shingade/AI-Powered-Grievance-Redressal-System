@@ -286,6 +286,24 @@ def record_citizen_reply(
     )
     db.commit()
     db.refresh(grievance)
+
+    # If the citizen replies with a problem after the ticket was resolved/closed,
+    # reopen & overwrite the same ticket ID in place and escalate it upward.
+    if (
+        actor_user.role != models.UserRole.admin
+        and grievance.status in RESOLVED_STATUSES
+    ):
+        from app.services.escalation_engine import dispute_resolution
+
+        dispute_resolution(
+            db,
+            grievance.id,
+            reason=clean_msg,
+            actor_user=actor_user,
+            actor_label=safe_actor,
+        )
+        db.refresh(grievance)
+
     return grievance
 
 

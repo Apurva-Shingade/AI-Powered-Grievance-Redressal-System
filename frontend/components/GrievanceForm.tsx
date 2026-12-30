@@ -49,12 +49,15 @@ import {
 import {
   clearComplaintDraft,
   dataUrlToFile,
+  deleteDraftPhotoBlob,
   generateClientRequestId,
   isRetryableNetworkFailure,
   loadComplaintDraft,
+  loadDraftPhotoBlob,
   loadPendingQueue,
   removePendingQueueItem,
   saveComplaintDraft,
+  saveDraftPhotoBlob,
   upsertPendingQueueItem,
   type ComplaintDraftV1,
   type PendingComplaintItem,
@@ -111,7 +114,7 @@ async function compressPreviewDataUrl(file: File): Promise<string> {
     const img = new window.Image();
     img.onload = () => {
       try {
-        const maxSide = 900;
+        const maxSide = 800;
         let { width, height } = img;
         if (width > maxSide || height > maxSide) {
           const scale = maxSide / Math.max(width, height);
@@ -124,7 +127,7 @@ async function compressPreviewDataUrl(file: File): Promise<string> {
         const ctx = canvas.getContext("2d");
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL("image/jpeg", 0.78));
+          resolve(canvas.toDataURL("image/jpeg", 0.74));
         } else {
           resolve("");
         }
@@ -329,6 +332,67 @@ export default function GrievanceForm({
     submittedGrievance,
   ]);
 
+  // Flush draft immediately when leaving/refreshing so attached photo & text are never lost inside the debounce window
+  useEffect(() => {
+    if (
+      !draftHydrated ||
+      pendingDraftPrompt !== null ||
+      submittedGrievance ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const flushNow = () => {
+      const hasContent =
+        description.trim().length > 0 ||
+        deviceCoordinates !== null ||
+        Boolean(photoDataUrl || photoMeta) ||
+        selectedTaluka !== "Nanded" ||
+        Object.values(customFields).some((v) => String(v || "").trim().length > 0);
+      if (!hasContent) return;
+      saveComplaintDraft({
+        description,
+        locale,
+        taluka: selectedTaluka,
+        landmark: landmarkInput,
+        referenceId: referenceIdInput,
+        latitude: deviceCoordinates?.latitude ?? null,
+        longitude: deviceCoordinates?.longitude ?? null,
+        source: sourceMode,
+        customFields,
+        photo: photoMeta
+          ? {
+              name: photoMeta.name,
+              type: photoMeta.type,
+              size: photoMeta.size,
+              dataUrl: photoDataUrl,
+            }
+          : null,
+        savedAt: new Date().toISOString(),
+      });
+    };
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
+    };
+  }, [
+    customFields,
+    description,
+    deviceCoordinates,
+    draftHydrated,
+    landmarkInput,
+    locale,
+    pendingDraftPrompt,
+    photoDataUrl,
+    photoMeta,
+    referenceIdInput,
+    selectedTaluka,
+    sourceMode,
+    submittedGrievance,
+  ]);
+
   const flushPendingQueue = useCallback(
     async (manualTrigger = false) => {
       if (flushingQueueRef.current || typeof window === "undefined") return;
@@ -467,16 +531,27 @@ export default function GrievanceForm({
       if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
       return blobUrl;
     });
-    setPhotoMeta({ name: file.name, type: file.type || "image/jpeg", size: file.size });
+    const nextMeta = { name: file.name, type: file.type || "image/jpeg", size: file.size };
+    setPhotoMeta(nextMeta);
+
+    // Persist original file durably to IndexedDB immediately so back/reload/resume never drops it
+    void saveDraftPhotoBlob(file);
 
     const compressedDataUrl = await compressPreviewDataUrl(file);
-    setPhotoDataUrl(compressedDataUrl);
+    if (compressedDataUrl) {
+      setPhotoDataUrl(compressedDataUrl);
+      setPhotoPreviewUrl((prev) => {
+        if (prev.startsWith("blob:")) URL.revokeObjectURL(prev);
+        return compressedDataUrl;
+      });
+    }
   }, []);
 
   const handleRemovePhoto = () => {
     if (photoPreviewUrl.startsWith("blob:")) {
       URL.revokeObjectURL(photoPreviewUrl);
     }
+    void deleteDraftPhotoBlob();
     setPhotoFile(null);
     setPhotoPreviewUrl("");
     setPhotoDataUrl("");
@@ -661,7 +736,7 @@ export default function GrievanceForm({
     setStep(1);
   };
 
-  const handleResumeDraft = () => {
+  const handleResumeDraft = async () => {
     if (!pendingDraftPrompt) return;
     const draft = pendingDraftPrompt;
     setDescription(draft.description);
@@ -676,13 +751,37 @@ export default function GrievanceForm({
     if (draft.customFields) {
       setCustomFields(draft.customFields);
     }
-    if (draft.photo?.dataUrl) {
+
+    const idbFile = await loadDraftPhotoBlob();
+    if (idbFile) {
+      setPhotoFile(idbFile);
+      setPhotoMeta({
+        name: idbFile.name,
+        type: idbFile.type || draft.photo?.type || "image/jpeg",
+        size: idbFile.size,
+      });
+      if (draft.photo?.dataUrl) {
+        setPhotoDataUrl(draft.photo.dataUrl);
+        setPhotoPreviewUrl(draft.photo.dataUrl);
+      } else {
+        const preview = await compressPreviewDataUrl(idbFile);
+        if (preview) {
+          setPhotoDataUrl(preview);
+          setPhotoPreviewUrl(preview);
+        } else {
+          setPhotoPreviewUrl(URL.createObjectURL(idbFile));
+        }
+      }
+    } else if (draft.photo?.dataUrl) {
       const restoredFile = dataUrlToFile(
         draft.photo.dataUrl,
         draft.photo.name,
         draft.photo.type
       );
-      if (restoredFile) setPhotoFile(restoredFile);
+      if (restoredFile) {
+        setPhotoFile(restoredFile);
+        void saveDraftPhotoBlob(restoredFile);
+      }
       setPhotoDataUrl(draft.photo.dataUrl);
       setPhotoPreviewUrl(draft.photo.dataUrl);
       setPhotoMeta({
@@ -697,6 +796,7 @@ export default function GrievanceForm({
         size: draft.photo.size,
       });
     }
+
     setDraftSavedTime(formatTimeHHMM(draft.savedAt));
     setPendingDraftPrompt(null);
     setDraftResumedNotice(true);
@@ -1009,7 +1109,7 @@ export default function GrievanceForm({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleResumeDraft}
+              onClick={() => void handleResumeDraft()}
               className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer transition-colors"
             >
               <RotateCcw size={13} />
@@ -1480,15 +1580,14 @@ export default function GrievanceForm({
                   </div>
                 ) : photoPreviewUrl ? (
                   <div className="rounded-md border border-[#E2DED5] bg-white p-3 flex flex-col sm:flex-row items-center gap-4">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photoPreviewUrl}
-                      alt="Attached grievance evidence preview"
-                      width={160}
-                      height={112}
-                      loading="lazy"
-                      className="h-28 w-full sm:w-40 rounded border border-[#E2DED5] object-cover bg-[#F7F5F0]"
-                    />
+                    <div className="flex h-36 sm:h-40 w-full sm:w-48 shrink-0 items-center justify-center overflow-hidden rounded border border-[#E2DED5] bg-[#F7F5F0] p-1">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={photoPreviewUrl}
+                        alt="Attached grievance evidence preview"
+                        className="max-h-full max-w-full rounded-sm object-contain"
+                      />
+                    </div>
                     <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
                       <div>
                         <p className="text-sm font-bold text-[#0B2545] truncate">

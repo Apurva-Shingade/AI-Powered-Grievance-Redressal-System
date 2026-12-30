@@ -48,6 +48,7 @@ import {
   getPolicyVersionBadgeClass,
   parseUtcTimestamp,
   useGrievancesStore,
+  type GrievanceStatus,
   type SimulatedGrievance,
 } from "@/lib/grievance-store";
 
@@ -387,6 +388,8 @@ export default function CitizenDashboardWorkspace() {
       });
       replaceCachedGrievance({
         ...grievance,
+        status: res.reopened ? (res.status as GrievanceStatus) : grievance.status,
+        resolvedAt: res.reopened ? undefined : grievance.resolvedAt,
         citizenReplyStatus: res.citizenReplyStatus,
       });
       setReplyDialogState({ open: false, mode: "TEXT" });
@@ -1386,19 +1389,49 @@ export default function CitizenDashboardWorkspace() {
 
                     {isResolvedTicket(selectedGrievance.status) && (
                       <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-4 space-y-3">
-                        <div className="space-y-0.5">
+                        <div className="space-y-1">
                           <div className="title-4 text-[#B91C1C]">
-                            Still Having This Issue? Reopen Under {selectedGrievance.id}
+                            Still Having This Issue? Reply or Reopen Under {selectedGrievance.id}
                           </div>
+                          {selectedGrievance.resolutionNote && (
+                            <p className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                              <strong>District Resolution Note:</strong>{" "}
+                              {selectedGrievance.resolutionNote}
+                            </p>
+                          )}
                           <p className="caption-5 text-[#991B1B]">
-                            Reopened under the same reference number — your earlier evidence and history are preserved, and the complaint moves up to the Supervisor.
+                            If the issue is still not solved, reply by voice/text or describe it below. Your reply will reopen and update this exact ticket under the same reference number — preserving all earlier evidence and history.
                           </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCitizenReplyError("");
+                              setReplyDialogState({ open: true, mode: "VOICE" });
+                            }}
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#133B6B] hover:bg-[#0B2545] text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Microphone size={14} weight="bold" />
+                            <span>Reply by Voice</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCitizenReplyError("");
+                              setReplyDialogState({ open: true, mode: "TEXT" });
+                            }}
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#0B2545] bg-white hover:bg-[#F7F5F0] text-[#0B2545] text-xs font-bold cursor-pointer"
+                          >
+                            <NotePencil size={14} weight="bold" />
+                            <span>Write Reply</span>
+                          </button>
                         </div>
                         <textarea
                           rows={2}
                           value={disputeReason}
                           onChange={(e) => setDisputeReason(e.target.value)}
-                          placeholder="Tell us what is still broken (for example: Pipe started leaking again after repair)"
+                          placeholder="Or write directly what is still broken (for example: Pipe started leaking again after repair)"
                           className="w-full rounded-md border border-[#FECACA] bg-white px-3 py-2 text-xs text-[#18181B] placeholder:text-[#71717A] focus:border-[#B91C1C] focus:outline-none"
                         />
                         <button
@@ -1429,7 +1462,11 @@ export default function CitizenDashboardWorkspace() {
           open={replyDialogState.open}
           ticketId={selectedGrievance.id}
           officerName={selectedGrievance.assignedAuthorityName}
-          officerQuestion={extractOfficerReplyPrompt(selectedGrievance)}
+          officerQuestion={
+            isResolvedTicket(selectedGrievance.status)
+              ? "Your grievance was marked resolved by the District Authority. If the problem is still not fixed or you want to add new details, reply below — your ticket will be reopened and updated under the same reference number."
+              : extractOfficerReplyPrompt(selectedGrievance)
+          }
           initialMode={replyDialogState.mode}
           submitting={citizenReplyBusy}
           errorMsg={citizenReplyError}

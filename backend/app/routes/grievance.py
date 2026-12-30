@@ -2152,6 +2152,11 @@ def update_grievance_status(
         or grievance.identity_protected
     )
     if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
+        if actor_authority.tier_level != "DISTRICT" and not actor_authority.is_apex:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the District Authority (Rank #1) can resolve or close a grievance. Lower authorities must upload a repair proof image for AI verification and District approval.",
+            )
         if (grievance.evidence_mode or "").lower() == "officer_note" and not note:
             raise HTTPException(
                 status_code=400,
@@ -2217,6 +2222,29 @@ def update_grievance_status(
                 event_metadata={"resolution_note": note},
             )
         )
+        if next_status in {"Resolved", "RESOLVED", "CLOSED"}:
+            ticket_code = format_ticket_code(grievance.id)
+            citizen_recipient = (
+                "protected-citizen@lokvani.local"
+                if grievance.identity_protected
+                else (grievance.user.email if grievance.user else "citizen@lokvani.local")
+            )
+            db.add(
+                models.NotificationLog(
+                    grievance_id=grievance.id,
+                    recipient=citizen_recipient[:180],
+                    recipient_role="CITIZEN",
+                    channel="EMAIL",
+                    delivery_status="SIMULATED_SENT",
+                    subject=f"[{ticket_code}] Your Grievance Has Been Resolved by District Authority",
+                    message_preview=(
+                        f"Your grievance {ticket_code} has been marked {next_status} by the District Authority."
+                        + (f" Resolution note: {note}." if note else "")
+                        + " If the issue is still not fixed, please reply on your dashboard to reopen and update this ticket."
+                    )[:1000],
+                    execution_ms=1.5,
+                )
+            )
         updated_grievances = [grievance]
 
     db.commit()

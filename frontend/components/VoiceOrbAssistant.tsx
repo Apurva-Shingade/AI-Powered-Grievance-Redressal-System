@@ -147,17 +147,32 @@ export default function VoiceOrbAssistant({
       const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
       if (synth && spokenText.trim()) {
         const bcp47 = toBcp47Locale(targetLocale);
-        const utterance = new SpeechSynthesisUtterance(spokenText);
-        utterance.lang = bcp47;
-        const matchedVoice = pickSpeechVoice(synth.getVoices(), bcp47);
-        if (matchedVoice) {
-          utterance.voice = matchedVoice;
+        const startUtterance = () => {
+          const utterance = new SpeechSynthesisUtterance(spokenText);
+          utterance.lang = bcp47;
+          const matchedVoice = pickSpeechVoice(synth.getVoices(), bcp47);
+          if (matchedVoice) {
+            utterance.voice = matchedVoice;
+          }
+          utterance.rate = 0.96;
+          utterance.onend = finishSpeaking;
+          utterance.onerror = finishSpeaking;
+          synth.speak(utterance);
+          speakTimeoutRef.current = window.setTimeout(finishSpeaking, 7000);
+        };
+        if (synth.getVoices().length === 0) {
+          let fired = false;
+          const onVoices = () => {
+            if (fired) return;
+            fired = true;
+            synth.removeEventListener("voiceschanged", onVoices);
+            startUtterance();
+          };
+          synth.addEventListener("voiceschanged", onVoices);
+          window.setTimeout(onVoices, 250);
+        } else {
+          startUtterance();
         }
-        utterance.rate = 0.98;
-        utterance.onend = finishSpeaking;
-        utterance.onerror = finishSpeaking;
-        synth.speak(utterance);
-        speakTimeoutRef.current = window.setTimeout(finishSpeaking, 6500);
       } else {
         speakTimeoutRef.current = window.setTimeout(finishSpeaking, 2200);
       }
@@ -381,7 +396,13 @@ export default function VoiceOrbAssistant({
                 className="inline-flex items-center gap-1.5 min-h-9 px-3.5 py-1.5 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer transition-colors"
               >
                 <MicrophoneSlash size={15} weight="bold" />
-                <span>Stop Listening</span>
+                <span>
+                  {locale === "hi"
+                    ? "सुनना रोकें"
+                    : locale === "mr"
+                    ? "ऐकणे थांबवा"
+                    : "Stop Listening"}
+                </span>
               </button>
             ) : (
               <button
@@ -404,7 +425,7 @@ export default function VoiceOrbAssistant({
                 className="inline-flex items-center gap-1 min-h-9 px-2.5 py-1.5 rounded-md border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] text-[#0B2545] text-xs font-semibold cursor-pointer"
               >
                 <Stop size={13} weight="fill" />
-                <span>Mute</span>
+                <span>{locale === "hi" ? "रोकें" : locale === "mr" ? "थांबवा" : "Mute"}</span>
               </button>
             )}
           </div>

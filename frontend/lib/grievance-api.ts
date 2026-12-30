@@ -665,6 +665,18 @@ export async function fetchAdminGrievances(
   return mapped;
 }
 
+export async function fetchAdminGrievanceById(
+  numericId: number,
+  options?: { signal?: AbortSignal },
+): Promise<SimulatedGrievance> {
+  const { data } = await api.get<ApiGrievance>(`/grievance/${numericId}`, {
+    signal: options?.signal,
+  });
+  const mapped = mapGrievanceFromApi(data);
+  replaceCachedGrievance(mapped);
+  return mapped;
+}
+
 export async function fetchAuthorities(): Promise<AuthorityNode[]> {
   const { data } = await api.get<ApiAuthority[]>("/authorities");
   const mapped = data.map(mapAuthorityFromApi).sort((a, b) => a.rank - b.rank);
@@ -2762,6 +2774,7 @@ export async function submitCitizenReplyApi(
   grievanceDbId: number;
   status: string;
   citizenReplyStatus: CitizenReplyStatus;
+  reopened?: boolean;
   inputMode?: "TEXT" | "VOICE";
   language?: "en" | "hi" | "mr";
   replyMessage?: string;
@@ -2771,6 +2784,7 @@ export async function submitCitizenReplyApi(
     grievance_db_id: number;
     status: string;
     citizen_reply_status: CitizenReplyStatus;
+    reopened?: boolean;
     input_mode?: "TEXT" | "VOICE";
     language?: "en" | "hi" | "mr";
     reply_message?: string;
@@ -2784,6 +2798,7 @@ export async function submitCitizenReplyApi(
     grievanceDbId: Number(data.grievance_db_id),
     status: data.status,
     citizenReplyStatus: data.citizen_reply_status,
+    reopened: Boolean(data.reopened),
     inputMode: data.input_mode,
     language: data.language,
     replyMessage: data.reply_message,

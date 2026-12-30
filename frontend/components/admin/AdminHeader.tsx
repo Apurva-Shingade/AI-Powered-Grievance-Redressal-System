@@ -45,11 +45,33 @@ export default function AdminHeader({ session }: { session: AdminSession }) {
   const { open, openMobile, isMobile, toggleSidebar } = useSidebar();
   const sidebarOpen = isMobile ? openMobile : open;
 
-  const currentPage = PAGE_LABELS[pathname] ?? "Command Queue";
-  const items = [
-    { title: session.bodyName, link: "/admin" },
-    { title: currentPage, link: pathname },
-  ];
+  const isGrievanceDetail = pathname.startsWith("/admin/grievances/");
+  const grievanceSlug = isGrievanceDetail
+    ? (() => {
+        const raw = pathname.slice("/admin/grievances/".length).split("/")[0] || "";
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      })()
+    : "";
+
+  const currentPage = isGrievanceDetail
+    ? grievanceSlug
+      ? `${grievanceSlug} · Checklist & Map`
+      : "Checklist & Map"
+    : PAGE_LABELS[pathname] ?? "Command Queue";
+  const items = isGrievanceDetail
+    ? [
+        { title: session.bodyName, link: "/admin" },
+        { title: "Command Queue", link: "/admin" },
+        { title: currentPage, link: pathname },
+      ]
+    : [
+        { title: session.bodyName, link: "/admin" },
+        { title: currentPage, link: pathname },
+      ];
 
   const tierPillStyle =
     session.level === "DISTRICT"
@@ -64,7 +86,8 @@ export default function AdminHeader({ session }: { session: AdminSession }) {
       label: "Command Queue",
       tab: "queue",
       icon: LayoutDashboard,
-      active: pathname === "/admin" || pathname === "/admin/dashboard",
+      active:
+        pathname === "/admin" || pathname === "/admin/dashboard" || isGrievanceDetail,
     },
     {
       href: "/admin/policy-lab",

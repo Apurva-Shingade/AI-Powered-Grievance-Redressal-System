@@ -12,6 +12,7 @@ _MARATHI_CUES = (
     "आहेत",
     "नाही",
     "नाहीत",
+    "नाहीये",
     "येथे",
     "इथे",
     "जवळ",
@@ -19,24 +20,46 @@ _MARATHI_CUES = (
     "प्रभाग",
     "तक्रार",
     "पाणी",
+    "पाण्या",
     "गळती",
+    "गळत",
     "गटार",
     "रस्ता",
+    "रस्त्या",
     "खड्डा",
     "खड्डे",
     "कचरा",
     "कचऱ्याची",
+    "कचऱ्याचे",
     "आमच्या",
+    "माझ्या",
     "माझी",
     "तुमची",
     "तुमच्या",
     "कृपया",
     "झाले",
+    "झाला",
+    "झाली",
+    "झालाय",
     "सांगा",
     "पथदिवे",
     "सांडपाणी",
     "दुर्गंधीयुक्त",
+    "दुर्गंधी",
     "पाणीपुरवठा",
+    "फुटली",
+    "फुटला",
+    "तुटली",
+    "तुंबली",
+    "घाण",
+    "लवकर",
+    "करा",
+    "होत",
+    "होते",
+    "असतो",
+    "दुरुस्त",
+    "तातडीने",
+    "चाचणी",
 )
 
 _HINDI_CUES = (
@@ -50,23 +73,55 @@ _HINDI_CUES = (
     "शिकायत",
     "पानी",
     "सड़क",
+    "सडक",
     "गड्ढा",
     "गड्ढे",
     "लीकेज",
     "समस्या",
     "पिछले",
     "मेरी",
+    "मेरे",
     "हमारी",
+    "हमारे",
     "रही",
     "रहा",
     "रहे",
     "गया",
     "गई",
+    "गये",
+    "हुई",
+    "हुआ",
     "बताएं",
     "अस्पताल",
     "बिजली",
     "गंदा",
+    "गंदगी",
     "नाली",
+    "कृपया",
+    "करें",
+    "जल्दी",
+    "तुरंत",
+    "मोहल्ले",
+    "इलाके",
+    "खराब",
+    "टूटी",
+    "फूट",
+)
+
+_ROMAN_MARATHI_CUES = (
+    "aahe", "ahe", "aahet", "ahet", "nahi", "nahiye", "zala", "zali", "zale", "zalay",
+    "rasta", "rastyavar", "rastyavr", "khadda", "khadde", "gatar", "paani", "pani",
+    "futli", "futla", "tutli", "tumbli", "galti", "galat", "takrar", "amchya", "majhya",
+    "jawal", "javal", "chowk", "prabhag", "pathdive", "lavkar", "durust", "durgandhi",
+    "vr", "varil", "vril", "madhe", "kade", "dava", "davakhana", "andhar", "aani",
+)
+
+_ROMAN_HINDI_CUES = (
+    "hai", "hain", "nhi", "nahi", "raha", "rahi", "rahe", "gaya", "gayi", "gaye",
+    "sadak", "gaddha", "gaddhe", "nali", "naali", "sewer", "bijli", "batti",
+    "paani", "pani", "shikayat", "mohalle", "ilaake", "gali", "hamare", "mere",
+    "samasya", "tooti", "toota", "phoot", "futi", "bahut", "jaldi", "turant",
+    "pichhle", "ganda", "gandagi", "badboo", "aspatal", "dawakhana", "kharab",
 )
 
 SENSITIVE_KEYWORDS = (
@@ -94,6 +149,22 @@ SENSITIVE_KEYWORDS = (
     "unsafe",
     "bridge crack",
     "flooded",
+    "aag",
+    "dhamaka",
+    "gas",
+    "current",
+    "short circuit",
+    "rishwat",
+    "rishvat",
+    "bhrashtachar",
+    "lach",
+    "jahar",
+    "zahar",
+    "zeher",
+    "dushit",
+    "aspatal",
+    "oxygen",
+    "ambulance",
     "अस्पताल",
     "दवाखाना",
     "रुग्णालय",
@@ -113,10 +184,13 @@ SENSITIVE_KEYWORDS = (
     "शॉर्ट सर्किट",
     "गैस रिसाव",
     "गॅस गळती",
+    "गैस",
+    "गॅस",
     "धमाका",
     "स्फोट",
     "करंट",
     "वीज धक्का",
+    "शॉक",
     "सीवेज",
     "सांडपाणी",
     "भ्रष्टाचार",
@@ -124,8 +198,17 @@ SENSITIVE_KEYWORDS = (
     "लाच",
     "आपातकाल",
     "तातडी",
+    "धोकादायक",
+    "खतरनाक",
     "बाढ़",
     "पूर",
+    "उलटी",
+    "उल्ट्या",
+    "एम्बुलेंस",
+    "अँब्युलन्स",
+    "मृत",
+    "जनावरे",
+    "मरे हुए",
 )
 
 INVALID_KEYWORDS = (
@@ -156,6 +239,8 @@ INVALID_KEYWORDS = (
     "foo bar",
     "माइक टेस्ट",
     "चाचणी",
+    "फक्त टेस्ट",
+    "सिर्फ टेस्ट",
 )
 
 ACTIONABLE_KEYWORDS = (
@@ -163,6 +248,7 @@ ACTIONABLE_KEYWORDS = (
     "pothole",
     "traffic",
     "bridge",
+    "footpath",
     "garbage",
     "waste",
     "sanitation",
@@ -182,6 +268,9 @@ ACTIONABLE_KEYWORDS = (
     "power",
     "feeder",
     "pole",
+    "transformer",
+    "manhole",
+    "chamber",
     "hospital",
     "health",
     "school",
@@ -189,45 +278,33 @@ ACTIONABLE_KEYWORDS = (
     "civic",
     "municipal",
     "ward",
-    "सड़क",
-    "सडक",
-    "रास्ता",
-    "गड्ढा",
-    "गड्ढे",
-    "पाणी",
-    "पानी",
-    "नल",
-    "पाइप",
-    "पाइपलाइन",
-    "पाईपलाईन",
-    "लीकेज",
-    "गळती",
-    "नाली",
-    "नाला",
-    "गटार",
-    "सीवर",
-    "कचरा",
-    "कचऱ्याची",
-    "सफाई",
-    "स्वच्छता",
-    "शौचालय",
-    "बत्ती",
-    "स्ट्रीट लाईट",
-    "स्ट्रीट लाइट",
-    "बिजली",
-    "विद्युत",
-    "वीज",
-    "अंधेरा",
-    "अंधार",
-    "पथदिवे",
-    "रस्ता",
-    "खड्डा",
-    "खड्डे",
-    "पाणीपुरवठा",
-    "शाळा",
-    "दवाखाना",
-    "तक्रार",
-    "शिकायत",
+    # Romanized Marathi / Hindi (Hinglish) colloquial keywords
+    "sadak", "rasta", "rasty", "rod", "khadd", "gaddh", "pul", "futpath",
+    "pani", "paani", "nal", "paip", "paipelin", "futl", "phutl", "toot", "tutl",
+    "galat", "galti", "taki", "tanki", "motor", "borewell", "handpump",
+    "nali", "naali", "gatar", "gatare", "chambar", "manhol", "overflow", "tumb",
+    "kachr", "safa", "safai", "swachh", "ghaan", "ghan", "gand", "badboo", "durgandh",
+    "machhar", "daas", "dengue", "malaria", "shauchalay",
+    "bijli", "vij", "batti", "lait", "khamb", "andhar", "andher", "diva", "dive", "pathdiv",
+    "dava", "dawakhana", "aspatal", "rugnalay", "daktar", "school", "shala",
+    "takrar", "shikayat", "durust", "kharab", "band", "kepad", "kichad", "atikraman",
+    # Devanagari Hindi / Marathi stems & inflections
+    "सड़क", "सडक", "रोड", "रास्ता", "रस्ता", "रस्त्या", "मार्गा", "मार्ग", "गली", "गल्ली",
+    "गड्ढा", "गड्ढे", "खड्डा", "खड्डे", "खड्ड्या", "पूल", "पुल", "फुटपाथ", "स्पीड ब्रेकर",
+    "कीचड़", "चिखल", "वाहतूक", "ट्रॅफिक", "ट्रैफिक", "अतिक्रमण", "ब्रेक",
+    "पाणी", "पाण्या", "पानी", "नल", "नळ", "पाइप", "पाइपलाइन", "पाईप", "पाईपलाईन", "पाईपलाइन",
+    "लीकेज", "लीक", "गळती", "गळत", "फुट", "फूट", "फुटी", "फुटली", "फुटला", "टूटी", "टूटा",
+    "तुट", "तुटली", "तुटला", "तुंब", "अडक", "ओवरफ्लो", "ओव्हरफ्लो", "बोरवेल", "हँडपंप", "हैंडपंप",
+    "मोटर", "टाकी", "टंकी", "जलभराव", "पाणी साच", "पानी भर", "नाली", "नाला", "गटार", "गटारा",
+    "ड्रेनेज", "सीवर", "चेंबर", "मॅनहोल", "मैनहोल",
+    "कचरा", "कचऱ्या", "कचरे", "सफाई", "स्वच्छता", "शौचालय", "घाण", "गंदगी", "गंदा",
+    "दुर्गंध", "बदबू", "मच्छर", "डास", "डेंग", "मलेरिया", "झाडू", "कचराकुंडी",
+    "बत्ती", "स्ट्रीट लाईट", "स्ट्रीट लाइट", "लाईट", "लाइट", "दिवा", "दिवे",
+    "बिजली", "विद्युत", "वीज", "विजे", "पॉवर", "पावर", "अंधेरा", "अंधार", "पथदिव",
+    "खांब", "खंभा", "पोल", "ट्रान्सफॉर्मर", "ट्रांसफार्मर", "डीपी", "तार", "फ्यूज",
+    "अस्पताल", "दवाखाना", "रुग्णालय", "आरोग्य", "लस", "दवा", "औषध", "शाळा", "स्कूल",
+    "कुत्र", "कुत्ते", "बेवारस", "झाड", "पेड़", "पार्किंग",
+    "पाणीपुरवठा", "जलापूर्ति", "खराब", "बंद", "दुरुस्त", "मरम्मत", "तक्रार", "शिकायत", "समस्या",
 )
 
 CATEGORY_TRANSLATIONS: dict[str, dict[str, str]] = {
@@ -283,14 +360,14 @@ CATEGORY_TRANSLATIONS: dict[str, dict[str, str]] = {
 
 
 def detect_language(text: str, explicit_language: Optional[str] = None) -> Literal["en", "hi", "mr"]:
-    """Detect English, Hindi, or Marathi from Devanagari Unicode cues plus explicit preference."""
+    """Detect English, Hindi, or Marathi from Devanagari or Romanized cues plus explicit preference."""
     raw = (text or "").strip()
     pref = explicit_language if explicit_language in {"en", "hi", "mr"} else "en"
     if not raw:
         return pref  # type: ignore[return-value]
 
+    lowered = raw.casefold()
     if _DEVANAGARI_RE.search(raw):
-        lowered = raw.casefold()
         mr_score = sum(1 for cue in _MARATHI_CUES if cue in lowered)
         if "ळ" in lowered:
             mr_score += 2
@@ -300,6 +377,14 @@ def detect_language(text: str, explicit_language: Optional[str] = None) -> Liter
         if hi_score > mr_score:
             return "hi"
         return pref if pref in {"hi", "mr"} else "hi"
+
+    tokens = set(re.findall(r"[a-z]+", lowered))
+    mr_roman = sum(1 for cue in _ROMAN_MARATHI_CUES if cue in tokens)
+    hi_roman = sum(1 for cue in _ROMAN_HINDI_CUES if cue in tokens)
+    if mr_roman >= 2 and mr_roman > hi_roman:
+        return "mr"
+    if hi_roman >= 2 and hi_roman > mr_roman:
+        return "hi"
 
     return pref  # type: ignore[return-value]
 
@@ -366,12 +451,37 @@ def _region_from_text(text: str) -> str:
     match = re.search(r"\b(?:in|at|near|around)\s+([^,.;\n]{2,80})", text, re.IGNORECASE)
     if match:
         return match.group(1).strip()
-    return "Nanded" if "nanded" in text.casefold() else "Unknown"
+    dev_match = re.search(
+        r"([\u0900-\u097fA-Za-z0-9\- ]{2,50}?)(?:चौकाजवळ|जवळ|वर|मध्ये|परिसरात|के\s*पास|में|पर)\b",
+        text,
+    )
+    if dev_match:
+        cand = " ".join(dev_match.group(1).split()[-3:]).strip(".,;:!?।")
+        if len(cand) >= 2:
+            return cand
+    lowered = text.casefold()
+    if "nanded" in lowered or "नांदेड" in text or "नांदेड़" in text:
+        return "Nanded"
+    return "Unknown"
 
 
 def _title(text: str) -> str:
     cleaned = " ".join(text.split())
     return cleaned[:74].rstrip() + ("…" if len(cleaned) > 74 else "")
+
+
+def _contains_any(lower_text: str, keywords: Iterable[str]) -> bool:
+    """Match Devanagari substrings safely and require word boundaries for short ASCII tokens."""
+    for kw in keywords:
+        if not kw:
+            continue
+        if _DEVANAGARI_RE.search(kw) or " " in kw or len(kw) >= 6:
+            if kw in lower_text:
+                return True
+        else:
+            if re.search(rf"(?<![a-z]){re.escape(kw)}(?![a-z])", lower_text):
+                return True
+    return False
 
 
 def _is_gibberish_text(text: str) -> bool:
@@ -432,15 +542,15 @@ def classify_grievance(
     }
 
     # A safety signal always outranks accidental or low-confidence wording.
-    sensitive = bool(lower) and any(keyword in lower for keyword in SENSITIVE_KEYWORDS)
+    sensitive = bool(lower) and _contains_any(lower, SENSITIVE_KEYWORDS)
     if sensitive:
-        if any(word in lower for word in ("hospital", "oxygen", "patient", "icu", "health", "अस्पताल", "दवाखाना", "रुग्णालय", "डॉक्टर", "ऑक्सीजन", "ऑक्सिजन", "मरीज", "रुग्ण")):
+        if _contains_any(lower, ("hospital", "oxygen", "patient", "icu", "health", "ambulance", "aspatal", "अस्पताल", "दवाखाना", "रुग्णालय", "डॉक्टर", "ऑक्सीजन", "ऑक्सिजन", "मरीज", "रुग्ण", "एम्बुलेंस", "अँब्युलन्स")):
             category = "Hospital Negligence & Health"
-        elif any(word in lower for word in ("fire", "spark", "gas", "wire", "electrocution", "आग", "शॉर्ट सर्किट", "गैस रिसाव", "गॅस गळती", "करंट", "वीज धक्का")):
+        elif _contains_any(lower, ("fire", "spark", "gas", "wire", "electrocution", "aag", "current", "short circuit", "आग", "शॉर्ट सर्किट", "गैस रिसाव", "गॅस गळती", "गैस", "गॅस", "करंट", "वीज धक्का", "शॉक")):
             category = "Fire & Electrical Hazard"
-        elif any(word in lower for word in ("water", "contamin", "chemical", "toxic", "poison", "पानी", "पाणी", "दूषित", "दुर्गंधीयुक्त", "रासायनिक", "जहरीला", "ज़हरीला", "विषारी")):
+        elif _contains_any(lower, ("water", "contamin", "chemical", "toxic", "poison", "jahar", "zahar", "zeher", "dushit", "पानी", "पाणी", "दूषित", "दुर्गंधीयुक्त", "रासायनिक", "जहरीला", "ज़हरीला", "विषारी")):
             category = "Water Contamination Emergency"
-        elif any(word in lower for word in ("collapse", "crack", "bridge", "ढह", "पुल", "खड्डा")):
+        elif _contains_any(lower, ("collapse", "crack", "bridge", "ढह", "पुल", "पूल")):
             category = "Structural Safety Hazard"
         else:
             category = "Critical Civic Escalation"
@@ -465,17 +575,18 @@ def classify_grievance(
 
     letters_only = re.sub(r"[^a-z\u0900-\u097f]", "", lower)
     injection_only = bool(injection_signals) and not bool(civic_text.strip())
-    has_invalid_keyword = any(keyword in lower for keyword in INVALID_KEYWORDS)
+    has_invalid_keyword = _contains_any(lower, INVALID_KEYWORDS)
     gibberish = _is_gibberish_text(eval_text)
+    actionable = bool(lower) and _contains_any(lower, ACTIONABLE_KEYWORDS)
+    min_len_ok = len(eval_text) >= 12 and len(letters_only) >= 8
+    short_valid_vernacular = actionable and len(letters_only) >= 6
     invalid = (
         injection_only
-        or len(eval_text) < 12
-        or len(letters_only) < 8
+        or (not min_len_ok and not short_valid_vernacular)
         or has_invalid_keyword
         or gibberish
         or bool(letters_only and re.fullmatch(r"(.)\1{4,}", letters_only))
     )
-    actionable = bool(lower) and any(keyword in lower for keyword in ACTIONABLE_KEYWORDS)
 
     if invalid or not actionable:
         if injection_only:
@@ -521,15 +632,15 @@ def classify_grievance(
 
     category = "Municipal Civic Maintenance"
     target_id = "auth-pwd"
-    if any(word in lower for word in ("garbage", "waste", "sanitation", "toilet", "trash", "कचरा", "कचऱ्याची", "सफाई", "स्वच्छता", "शौचालय")):
+    if _contains_any(lower, ("garbage", "waste", "sanitation", "toilet", "trash", "kachra", "kachre", "safa", "safai", "swachh", "ghaan", "ghan", "ganda", "gandagi", "badboo", "durgandh", "machhar", "daas", "dengue", "malaria", "shauchalay", "कचरा", "कचऱ्या", "कचरे", "सफाई", "स्वच्छता", "शौचालय", "घाण", "गंदगी", "गंदा", "दुर्गंध", "बदबू", "मच्छर", "डास", "डेंग", "मलेरिया", "झाडू")):
         category, target_id = "Sanitation & Solid Waste", "auth-sanitation"
-    elif any(word in lower for word in ("water", "drain", "sewer", "pipeline", "pipe", "burst pipe", "water main", "tap", "leak", "पानी", "पाणी", "नल", "पाइप", "पाइपलाइन", "पाईपलाईन", "लीकेज", "गळती", "नाली", "नाला", "गटार", "सीवर", "पाणीपुरवठा")):
+    elif _contains_any(lower, ("water", "drain", "sewer", "pipeline", "pipe", "burst pipe", "water main", "tap", "leak", "pani", "paani", "paip", "pipeline", "futli", "futla", "phutli", "phutla", "galti", "galat", "taki", "tanki", "motor", "borewell", "handpump", "nali", "naali", "gatar", "chambar", "manhol", "overflow", "tumbli", "पानी", "पाणी", "पाण्या", "नल", "नळ", "पाइप", "पाईप", "लीकेज", "लीक", "गळती", "गळत", "फुटली", "फुटला", "फुटी", "तुंब", "ओवरफ्लो", "ओव्हरफ्लो", "टाकी", "टंकी", "बोरवेल", "हँडपंप", "हैंडपंप", "जलभराव", "नाली", "नाला", "गटार", "ड्रेनेज", "सीवर", "चेंबर", "मॅनहोल", "मैनहोल", "पाणीपुरवठा", "जलापूर्ति")):
         category, target_id = "Water Supply & Drainage", "auth-water"
-    elif any(word in lower for word in ("streetlight", "light", "electric", "power", "feeder", "बत्ती", "स्ट्रीट लाईट", "स्ट्रीट लाइट", "बिजली", "विद्युत", "वीज", "अंधेरा", "अंधार", "पथदिवे")):
+    elif _contains_any(lower, ("streetlight", "light", "electric", "power", "feeder", "pole", "transformer", "bijli", "vij", "batti", "lait", "khamb", "andhar", "andher", "diva", "dive", "pathdive", "pathdiva", "बत्ती", "स्ट्रीट लाईट", "स्ट्रीट लाइट", "लाईट", "लाइट", "दिवा", "दिवे", "बिजली", "विद्युत", "वीज", "विजे", "पॉवर", "पावर", "अंधेरा", "अंधार", "पथदिव", "खांब", "खंभा", "पोल", "ट्रान्सफॉर्मर", "ट्रांसफार्मर", "डीपी", "फ्यूज")):
         category, target_id = "Streetlights & Grid Maintenance", "auth-msedcl"
-    elif any(word in lower for word in ("pothole", "road", "traffic", "bridge", "सड़क", "सडक", "रास्ता", "रस्ता", "खड्डा", "खड्डे", "गड्ढा", "गड्ढे", "पुल")):
+    elif _contains_any(lower, ("pothole", "road", "traffic", "bridge", "footpath", "sadak", "rasta", "rastyavar", "rastyavr", "rod", "khadda", "khadde", "gaddha", "gaddhe", "pul", "futpath", "kichad", "सड़क", "सडक", "रोड", "रास्ता", "रस्ता", "रस्त्या", "मार्ग", "गड्ढा", "गड्ढे", "खड्डा", "खड्डे", "खड्ड्या", "पूल", "पुल", "फुटपाथ", "स्पीड ब्रेकर", "कीचड़", "चिखल", "वाहतूक", "ट्रॅफिक", "ट्रैफिक")):
         category, target_id = "Roads & Civil Patchwork", "auth-pwd"
-    elif any(word in lower for word in ("hospital", "health", "अस्पताल", "दवाखाना", "रुग्णालय", "शाळा")):
+    elif _contains_any(lower, ("hospital", "health", "dava", "dawakhana", "aspatal", "rugnalay", "daktar", "shala", "school", "अस्पताल", "दवाखाना", "रुग्णालय", "आरोग्य", "लस", "दवा", "औषध", "शाळा", "स्कूल")):
         category, target_id = "Health Services", "auth-health"
 
     target = _authority(authority_list, target_id)
@@ -538,7 +649,17 @@ def classify_grievance(
     target_id = _value(target, "id", district_id)
     target_name = _value(target, "name", "District Authority")
     target_sla = int(_value(target, "sla_hours", district_sla))
-    priority = "High" if any(word in lower for word in ("no water", "several days", "days", "urgent", "burst", "कई दिन", "अनेक दिवस")) else "Medium"
+    priority = (
+        "High"
+        if any(
+            word in lower
+            for word in (
+                "no water", "several days", "days", "urgent", "burst", "futli", "phutli", "jaldi", "turant",
+                "कई दिन", "अनेक दिवस", "खूप दिवस", "तातडी", "लवकर", "गंभीर", "तुरंत", "जल्दी", "नाहीये", "फुटली", "फुटला",
+            )
+        )
+        else "Medium"
+    )
 
     reasoning = (
         f"Routine civic issue matched the {category} service category. A work order is proposed for {target_name}; it is created only after the citizen submits the grievance."

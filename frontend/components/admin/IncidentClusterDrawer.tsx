@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { extractApiError } from "@/lib/api";
+import { useAdminSession } from "@/lib/admin-auth";
 import { fetchIncidentDetail, updateIncidentStatus } from "@/lib/grievance-api";
 import { formatCivicDate, type RootIncidentDetail } from "@/lib/grievance-store";
 
@@ -57,6 +58,8 @@ function IncidentClusterDrawerBody({
   onInspectTicket: (ticketId: string) => void;
   onClusterUpdated: () => Promise<unknown>;
 }) {
+  const session = useAdminSession();
+  const isDistrict = (session?.level ?? "DISTRICT") === "DISTRICT";
   const [detail, setDetail] = useState<RootIncidentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
@@ -237,19 +240,29 @@ function IncidentClusterDrawerBody({
                 <div className="flex flex-wrap items-center gap-2">
                   {INCIDENT_STATUS_STEPS.map((step) => {
                     const active = detail.status === step.value;
+                    const blockedByRole = step.value === "RESOLVED" && !isDistrict;
                     return (
                       <button
                         key={step.value}
                         type="button"
-                        disabled={updating}
+                        disabled={updating || blockedByRole}
+                        title={
+                          blockedByRole
+                            ? "Only the District Authority (Rank #1) can resolve or close an incident cluster."
+                            : undefined
+                        }
                         onClick={() => handleFanOutStatus(step.value)}
-                        className={`h-9 px-3.5 rounded-md text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                        className={`h-9 px-3.5 rounded-md text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                           active
                             ? "bg-[#0B2545] text-white border-[#0B2545]"
                             : "bg-white text-[#0B2545] border-[#D1CCC0] hover:border-[#1D4ED8] hover:text-[#1D4ED8]"
                         }`}
                       >
-                        {updating ? "Updating…" : `Set ${step.label}`}
+                        {updating
+                          ? "Updating…"
+                          : blockedByRole
+                          ? `Set ${step.label} (District only)`
+                          : `Set ${step.label}`}
                       </button>
                     );
                   })}

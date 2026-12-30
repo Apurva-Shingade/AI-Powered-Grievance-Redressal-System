@@ -41,6 +41,8 @@ const ADVISORY_BANNER_TEXT =
 
 function formatPlainVerdictLabel(verdict?: string): string {
   switch (verdict) {
+    case "PLAUSIBLE_FOR_REVIEW":
+      return "Ready for District Approval";
     case "VERIFIED_MATCH":
       return "Verified Match";
     case "SUSPICIOUS_HOLD":
@@ -215,7 +217,7 @@ export default function FieldVerificationPanel({
       setVerifications((prev) => [created, ...prev]);
       setSelectedVerId(created.verificationId);
       setStatusMsg(
-        `Automated forensic & Vision checks complete (${created.verificationId}: ${created.verdict}). Ticket routed to HUMAN_VERIFICATION_REQUIRED.`
+        `AI verification complete (${created.verificationId}: ${formatPlainVerdictLabel(created.verdict)}). Submitted to District Authority for final resolution & closure.`
       );
       if (created.verdict === "SUSPICIOUS_HOLD") {
         playAlert();
@@ -282,7 +284,10 @@ export default function FieldVerificationPanel({
       : "bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8]";
 
   return (
-    <section className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4">
+    <section
+      id="repair-verification"
+      className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-4 scroll-mt-24"
+    >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DED5] pb-3">
         <div>
@@ -638,35 +643,39 @@ export default function FieldVerificationPanel({
                 />
                 <div className="flex flex-wrap items-center gap-2">
                   {canApprove ? (
-                    <button
-                      type="button"
-                      disabled={reviewing}
-                      onClick={() => void handleHumanReview("APPROVED")}
-                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                    >
-                      <CheckCircle2 size={14} />
-                      <span>Approve</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={reviewing}
+                        onClick={() => void handleHumanReview("APPROVED")}
+                        className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>Approve &amp; Resolve Case</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={reviewing}
+                        onClick={() =>
+                          void handleHumanReview("REJECTED_REQUEST_REUPLOAD")
+                        }
+                        className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] text-xs font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        <AlertTriangle size={14} />
+                        <span>Request More Evidence</span>
+                      </button>
+                    </>
                   ) : (
                     <span
                       title="Only the District Authority (Rank #1) can approve repair verification and close a case."
                       className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md border border-[#E2DED5] bg-[#F7F5F0] text-[#4B5563] text-xs font-semibold cursor-not-allowed"
                     >
                       <ShieldAlert size={14} className="text-[#B45309]" />
-                      <span>Approval Restricted to District Authority</span>
+                      <span>
+                        AI Check Complete — Awaiting District Authority Approval to Resolve
+                      </span>
                     </span>
                   )}
-                  <button
-                    type="button"
-                    disabled={reviewing}
-                    onClick={() =>
-                      void handleHumanReview("REJECTED_REQUEST_REUPLOAD")
-                    }
-                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-md border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] text-xs font-bold cursor-pointer disabled:opacity-60"
-                  >
-                    <AlertTriangle size={14} />
-                    <span>Request More Evidence</span>
-                  </button>
                 </div>
               </>
             ) : (

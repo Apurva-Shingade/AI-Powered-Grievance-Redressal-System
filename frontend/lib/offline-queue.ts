@@ -4,6 +4,118 @@ import type { Locale } from "@/components/LanguageContext";
 
 export const DRAFT_STORAGE_KEY = "lokvani_complaint_draft_v1";
 export const PENDING_QUEUE_STORAGE_KEY = "lokvani_pending_queue";
+const DRAFT_PHOTO_DB_NAME = "lokvani_draft_media_v1";
+const DRAFT_PHOTO_STORE = "draft_photos";
+const DRAFT_PHOTO_KEY = "active_draft_photo";
+
+export interface DraftPhotoBlobRecord {
+  blob: Blob;
+  name: string;
+  type: string;
+  size: number;
+}
+
+function openDraftMediaDb(): Promise<IDBDatabase | null> {
+  if (typeof window === "undefined" || typeof indexedDB === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(DRAFT_PHOTO_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(DRAFT_PHOTO_STORE)) {
+          db.createObjectStore(DRAFT_PHOTO_STORE);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function saveDraftPhotoBlob(file: File): Promise<boolean> {
+  const db = await openDraftMediaDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DRAFT_PHOTO_STORE, "readwrite");
+      const record: DraftPhotoBlobRecord = {
+        blob: file,
+        name: file.name || "evidence_before.jpg",
+        type: file.type || "image/jpeg",
+        size: file.size,
+      };
+      tx.objectStore(DRAFT_PHOTO_STORE).put(record, DRAFT_PHOTO_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function loadDraftPhotoBlob(): Promise<File | null> {
+  const db = await openDraftMediaDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(DRAFT_PHOTO_STORE, "readonly");
+      const req = tx.objectStore(DRAFT_PHOTO_STORE).get(DRAFT_PHOTO_KEY);
+      req.onsuccess = () => {
+        db.close();
+        const rec = req.result as DraftPhotoBlobRecord | undefined;
+        if (!rec || !(rec.blob instanceof Blob)) {
+          resolve(null);
+          return;
+        }
+        resolve(
+          new File([rec.blob], rec.name || "evidence_before.jpg", {
+            type: rec.type || rec.blob.type || "image/jpeg",
+          })
+        );
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteDraftPhotoBlob(): Promise<void> {
+  const db = await openDraftMediaDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(DRAFT_PHOTO_STORE, "readwrite");
+      tx.objectStore(DRAFT_PHOTO_STORE).delete(DRAFT_PHOTO_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
 
 export interface SavedDraftPhoto {
   name: string;
@@ -146,6 +258,7 @@ export function clearComplaintDraft(): void {
   } catch {
     // Ignore storage unavailable errors
   }
+  void deleteDraftPhotoBlob();
 }
 
 export function loadPendingQueue(): PendingComplaintItem[] {

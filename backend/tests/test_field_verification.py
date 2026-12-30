@@ -526,6 +526,57 @@ class FieldVerificationTests(unittest.TestCase):
             self.assertEqual(hist.status_code, 200)
             self.assertGreaterEqual(len(hist.json()), 1)
 
+            # Lower body (non-District) CANNOT resolve/close via PUT /grievance/{id}/status (403)
+            lower_close = client.put(
+                f"/grievance/{int(self.state['t4_id'])}/status",
+                headers=self._headers(self.pwd_token),
+                json={"status": "Resolved", "resolution_note": "Trying to self-resolve"},
+            )
+            self.assertEqual(lower_close.status_code, 403, lower_close.text)
+
+            # Citizen replying on CLOSED ticket reopens & overwrites same ticket ID
+            with SessionLocal() as db:
+                district_notifs = (
+                    db.query(models.NotificationLog)
+                    .filter(
+                        models.NotificationLog.grievance_id == t1_id,
+                        models.NotificationLog.recipient_role == "DISTRICT_AUTHORITY",
+                    )
+                    .all()
+                )
+                citizen_notifs = (
+                    db.query(models.NotificationLog)
+                    .filter(
+                        models.NotificationLog.grievance_id == t1_id,
+                        models.NotificationLog.recipient_role == "CITIZEN",
+                    )
+                    .all()
+                )
+                self.assertGreaterEqual(len(district_notifs), 1)
+                self.assertGreaterEqual(len(citizen_notifs), 1)
+
+            reply_res = client.post(
+                f"/api/grievances/{t1_id}/citizen-reply",
+                headers=self._headers(self.citizen_token),
+                json={
+                    "message": "The road cracked again right next to the patched spot.",
+                    "input_mode": "TEXT",
+                    "language": "en",
+                },
+            )
+            self.assertEqual(reply_res.status_code, 200, reply_res.text)
+            reply_body = reply_res.json()
+            self.assertTrue(reply_body["reopened"])
+            self.assertNotIn(reply_body["status"], {"Resolved", "RESOLVED", "CLOSED"})
+            self.assertEqual(reply_body["grievance_db_id"], t1_id)
+
+            reopened_ticket = client.get(
+                f"/grievance/{t1_id}",
+                headers=self._headers(self.district_token),
+            ).json()
+            self.assertGreaterEqual(reopened_ticket["reopen_count"], 1)
+            self.assertIsNone(reopened_ticket["resolved_at"])
+
 
 if __name__ == "__main__":
     unittest.main()

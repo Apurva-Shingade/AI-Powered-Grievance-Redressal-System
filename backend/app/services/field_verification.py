@@ -912,6 +912,33 @@ def run_repair_verification(
             },
         )
     )
+    district_auth = (
+        db.query(models.Authority)
+        .filter(models.Authority.is_apex.is_(True), models.Authority.active.is_(True))
+        .first()
+    )
+    district_email = (
+        district_auth.contact_email
+        if district_auth and district_auth.contact_email
+        else "district.collector@nanded.gov.in"
+    )
+    ticket_code = format_ticket_code(grievance.id)
+    db.add(
+        models.NotificationLog(
+            grievance_id=grievance.id,
+            recipient=district_email[:180],
+            recipient_role="DISTRICT_AUTHORITY",
+            channel="EMAIL",
+            delivery_status="SIMULATED_SENT",
+            subject=f"[{ticket_code}] AI Repair Verification Ready for District Approval ({canonical_code})",
+            message_preview=(
+                f"{actor_email} uploaded a repair proof image for {ticket_code}. "
+                f"AI verification ({canonical_code}) finished with advisory verdict {verdict}. "
+                f"Final resolution and closure require District Authority approval."
+            )[:1000],
+            execution_ms=1.6,
+        )
+    )
     db.commit()
     db.refresh(row)
     return row
@@ -959,6 +986,30 @@ def review_repair_verification(
                     grievance.triage.authority and grievance.triage.authority.tier_level == "LOCAL_BODY"
                 )
                 grievance.triage.resolution_note = closing_note
+            ticket_code = format_ticket_code(grievance.id)
+            citizen_recipient = (
+                "protected-citizen@lokvani.local"
+                if grievance.identity_protected
+                else (grievance.user.email if grievance.user else "citizen@lokvani.local")
+            )
+            db.add(
+                models.NotificationLog(
+                    grievance_id=grievance.id,
+                    recipient=citizen_recipient[:180],
+                    recipient_role="CITIZEN",
+                    channel="EMAIL",
+                    delivery_status="SIMULATED_SENT",
+                    subject=f"[{ticket_code}] Your Grievance Has Been Resolved by District Authority",
+                    message_preview=(
+                        f"Your grievance {ticket_code} has been verified and marked CLOSED by the District Authority "
+                        f"after reviewing repair proof {verification.verification_id}."
+                        + (f" Note: {note}." if note else "")
+                        + " If the problem still exists, reply on your dashboard to reopen and update this ticket."
+                    )[:1000],
+                    execution_ms=1.6,
+                    created_at=now,
+                )
+            )
         message = (
             f"Human reviewer ({reviewer_email}) APPROVED repair proof {verification.verification_id}; "
             f"ticket marked CLOSED." + (f" Note: {note}" if note else "")

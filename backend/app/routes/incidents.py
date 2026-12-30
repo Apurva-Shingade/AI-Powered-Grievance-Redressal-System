@@ -233,6 +233,15 @@ def _apply_incident_fanout(
         triage = root_g.triage
         if actor_authority.tier_level != "DISTRICT" and triage and triage.assigned_authority_id != actor_authority.id:
             raise HTTPException(status_code=403, detail="Only the assigned authority may update this incident")
+        if (
+            (payload.status or "").strip().upper() in {"RESOLVED", "CLOSED"}
+            and actor_authority.tier_level != "DISTRICT"
+            and not actor_authority.is_apex
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Only the District Authority (Rank #1) can resolve or close an incident cluster. Lower authorities must upload a repair proof image for AI verification and District approval.",
+            )
 
     try:
         updated_grievances = propagate_incident_status(

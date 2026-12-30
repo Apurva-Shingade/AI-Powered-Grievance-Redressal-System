@@ -538,6 +538,30 @@ def propagate_incident_status(
                 },
             )
         )
+        if target_grievance_status in {"Resolved", "RESOLVED", "CLOSED"}:
+            citizen_recipient = (
+                "protected-citizen@lokvani.local"
+                if grievance.identity_protected
+                else (grievance.user.email if grievance.user else "citizen@lokvani.local")
+            )
+            db.add(
+                models.NotificationLog(
+                    grievance_id=grievance.id,
+                    recipient=citizen_recipient[:180],
+                    recipient_role="CITIZEN",
+                    channel="EMAIL",
+                    delivery_status="SIMULATED_SENT",
+                    subject=f"[{ticket_id}] Your Grievance Has Been Resolved by District Authority",
+                    message_preview=(
+                        f"Your grievance {ticket_id} (linked to {incident_code}) has been marked "
+                        f"{target_grievance_status} by the District Authority."
+                        + (f" Resolution note: {note}." if note else "")
+                        + " If the issue is still not fixed, please reply on your dashboard to reopen and update this ticket."
+                    )[:1000],
+                    execution_ms=1.5,
+                    created_at=now,
+                )
+            )
 
     db.flush()
     return linked_grievances

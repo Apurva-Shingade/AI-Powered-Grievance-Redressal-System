@@ -298,6 +298,23 @@ class IncidentClusteringAndFanoutTests(unittest.TestCase):
             self.assertEqual(in_prog["status"], "IN_PROGRESS")
             self.assertTrue(all(item["status"] == "In Progress" for item in in_prog["linked_grievances"]))
 
+            district_admin = self._load_user(db, self.district_id)
+
+            # Lower body (Water Supply) CANNOT resolve/close an incident cluster
+            with self.assertRaises(HTTPException) as ctx:
+                incident_routes.update_work_order_status(
+                    work_order_id=work_order_id,
+                    payload=db_schemas.IncidentStatusUpdate(
+                        status="RESOLVED",
+                        resolution_note="Lower body attempted self-resolution",
+                    ),
+                    background_tasks=BackgroundTasks(),
+                    db=db,
+                    admin=water_admin,
+                )
+            self.assertEqual(ctx.exception.status_code, 403)
+
+            # Only District Authority may resolve/close the incident cluster
             resolved = incident_routes.update_work_order_status(
                 work_order_id=work_order_id,
                 payload=db_schemas.IncidentStatusUpdate(
@@ -306,7 +323,7 @@ class IncidentClusteringAndFanoutTests(unittest.TestCase):
                 ),
                 background_tasks=BackgroundTasks(),
                 db=db,
-                admin=water_admin,
+                admin=district_admin,
             )
             self.assertEqual(resolved["status"], "RESOLVED")
             self.assertTrue(all(item["status"] == "Resolved" for item in resolved["linked_grievances"]))
@@ -316,11 +333,13 @@ class IncidentClusteringAndFanoutTests(unittest.TestCase):
             ev_2 = grievance_routes.get_grievance_events(grievance_id=second["id"], db=db, current_user=c2)
             self.assertEqual([e["event_type"] for e in ev_1], [
                 "INCIDENT_SPAWNED",
+                "POLICY_VERSION_LABELLED",
                 "INCIDENT_STATUS_PROPAGATED",
                 "INCIDENT_STATUS_PROPAGATED",
             ])
             self.assertEqual([e["event_type"] for e in ev_2], [
                 "DUPLICATE_LINKED",
+                "POLICY_VERSION_LABELLED",
                 "INCIDENT_STATUS_PROPAGATED",
                 "INCIDENT_STATUS_PROPAGATED",
             ])

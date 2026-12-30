@@ -8,6 +8,7 @@ const MARATHI_CUES = [
   "आहेत",
   "नाही",
   "नाहीत",
+  "नाहीये",
   "येथे",
   "इथे",
   "जवळ",
@@ -15,24 +16,42 @@ const MARATHI_CUES = [
   "प्रभाग",
   "तक्रार",
   "पाणी",
+  "पाण्या",
   "गळती",
+  "गळत",
   "गटार",
   "रस्ता",
+  "रस्त्या",
   "खड्डा",
   "खड्डे",
   "कचरा",
   "कचऱ्याची",
+  "कचऱ्याचे",
   "आमच्या",
+  "माझ्या",
   "माझी",
   "तुमची",
   "तुमच्या",
   "कृपया",
   "झाले",
+  "झाला",
+  "झाली",
+  "झालाय",
   "सांगा",
   "पथदिवे",
   "सांडपाणी",
   "दुर्गंधीयुक्त",
+  "दुर्गंधी",
   "पाणीपुरवठा",
+  "फुटली",
+  "फुटला",
+  "तुटली",
+  "तुंबली",
+  "घाण",
+  "लवकर",
+  "करा",
+  "दुरुस्त",
+  "चाचणी",
 ];
 
 const HINDI_CUES = [
@@ -46,23 +65,54 @@ const HINDI_CUES = [
   "शिकायत",
   "पानी",
   "सड़क",
+  "सडक",
   "गड्ढा",
   "गड्ढे",
   "लीकेज",
   "समस्या",
   "पिछले",
   "मेरी",
+  "मेरे",
   "हमारी",
+  "हमारे",
   "रही",
   "रहा",
   "रहे",
   "गया",
   "गई",
+  "गये",
+  "हुई",
+  "हुआ",
   "बताएं",
   "अस्पताल",
   "बिजली",
   "गंदा",
+  "गंदगी",
   "नाली",
+  "कृपया",
+  "करें",
+  "जल्दी",
+  "तुरंत",
+  "मोहल्ले",
+  "इलाके",
+  "खराब",
+  "टूटी",
+];
+
+const ROMAN_MARATHI_CUES = [
+  "aahe", "ahe", "aahet", "ahet", "nahi", "nahiye", "zala", "zali", "zale", "zalay",
+  "rasta", "rastyavar", "rastyavr", "khadda", "khadde", "gatar", "paani", "pani",
+  "futli", "futla", "tutli", "tumbli", "galti", "galat", "takrar", "amchya", "majhya",
+  "jawal", "javal", "chowk", "prabhag", "pathdive", "lavkar", "durust", "durgandhi",
+  "vr", "varil", "vril", "madhe", "davakhana", "andhar", "aani",
+];
+
+const ROMAN_HINDI_CUES = [
+  "hai", "hain", "nhi", "nahi", "raha", "rahi", "rahe", "gaya", "gayi", "gaye",
+  "sadak", "gaddha", "gaddhe", "nali", "naali", "bijli", "batti", "paani", "pani",
+  "shikayat", "mohalle", "ilaake", "gali", "hamare", "mere", "samasya", "tooti",
+  "toota", "phoot", "futi", "bahut", "jaldi", "turant", "pichhle", "ganda",
+  "gandagi", "badboo", "aspatal", "dawakhana", "kharab",
 ];
 
 export const LOCALE_META: Record<
@@ -159,6 +209,18 @@ export function detectLanguageFromText(text: string, preferredLocale: Locale = "
     if (hiScore > mrScore) return "hi";
     return preferredLocale === "hi" || preferredLocale === "mr" ? preferredLocale : "hi";
   }
+
+  const words = new Set(cleaned.toLowerCase().match(/[a-z]+/g) || []);
+  let mrRoman = 0;
+  let hiRoman = 0;
+  for (const cue of ROMAN_MARATHI_CUES) {
+    if (words.has(cue)) mrRoman += 1;
+  }
+  for (const cue of ROMAN_HINDI_CUES) {
+    if (words.has(cue)) hiRoman += 1;
+  }
+  if (mrRoman >= 2 && mrRoman > hiRoman) return "mr";
+  if (hiRoman >= 2 && hiRoman > mrRoman) return "hi";
 
   return preferredLocale;
 }

@@ -215,6 +215,46 @@ class MultilingualAndCitizenPhotoTests(unittest.TestCase):
             valid_body = valid_res.json()
             self.assertTrue(valid_body["before_photo_url"])
 
+    def test_03_colloquial_and_romanized_hindi_marathi_intake_and_location(self) -> None:
+        from app.services.intake_service import draft_intake
+
+        samples = [
+            # (text, expected_lang, expected_tier, expected_category)
+            ("माझ्या घरासमोर पाण्याची टाकी गळत आहे", "mr", "TYPE_2_AUTOMATED", "Water Supply & Drainage"),
+            ("भावा रोड खराब झालाय लवकर दुरुस्त करा", "mr", "TYPE_2_AUTOMATED", "Roads & Civil Patchwork"),
+            ("संध्याकाळपासून लाईट गेली आहे", "mr", "TYPE_2_AUTOMATED", "Streetlights & Grid Maintenance"),
+            ("गल्लीत खूप घाण झाली आहे आणि दुर्गंधी येत आहे", "mr", "TYPE_2_AUTOMATED", "Sanitation & Solid Waste"),
+            ("हमारे मोहल्ले में तीन दिन से लाइट नहीं आ रही", "hi", "TYPE_2_AUTOMATED", "Streetlights & Grid Maintenance"),
+            ("मेरे घर के पास का ट्रांसफार्मर जल गया है", "hi", "TYPE_2_AUTOMATED", "Streetlights & Grid Maintenance"),
+            ("Dp road vr pipeline futli", "mr", "TYPE_2_AUTOMATED", "Water Supply & Drainage"),
+            ("rastyavr khadde aahet pani nahi", "mr", "TYPE_2_AUTOMATED", "Water Supply & Drainage"),
+            ("hamare gali me sadak kharab hai jaldi thik karo", "hi", "TYPE_2_AUTOMATED", "Roads & Civil Patchwork"),
+            ("रोड खराब है", "hi", "TYPE_2_AUTOMATED", "Roads & Civil Patchwork"),
+            ("रुग्णालयात ऑक्सिजन नाही तातडीने मदत करा", "mr", "TYPE_1_SENSITIVE", "Hospital Negligence & Health"),
+            ("माइक टेस्ट चाचणी", "mr", "TYPE_3_INVALID", "Needs Manual Review"),
+            ("asdf qwerty testing", "en", "TYPE_3_INVALID", "Needs Manual Review"),
+        ]
+        for text, exp_lang, exp_tier, exp_cat in samples:
+            self.assertEqual(detect_language(text, "en"), exp_lang, f"Language mismatch for: {text}")
+            result = classify_grievance(text)
+            self.assertEqual(result["tier"], exp_tier, f"Tier mismatch for {text}: {result}")
+            self.assertEqual(result["category"], exp_cat, f"Category mismatch for {text}: {result}")
+
+        # Ensure Marathi/Hindi postposition-after-noun location extraction marks draft ready_to_submit
+        mr_draft = draft_intake(
+            [{"role": "user", "content": "वजिराबाद चौकाजवळ रस्त्यावर खूप मोठे खड्डे झाले आहेत"}],
+            "mr",
+        )
+        self.assertTrue(mr_draft["ready_to_submit"], f"Expected Marathi draft ready: {mr_draft}")
+        self.assertEqual(mr_draft["missing_details"], [])
+
+        hi_draft = draft_intake(
+            [{"role": "user", "content": "वार्ड 4 में बिजली का खंभा टूट गया है"}],
+            "hi",
+        )
+        self.assertTrue(hi_draft["ready_to_submit"], f"Expected Hindi draft ready: {hi_draft}")
+        self.assertEqual(hi_draft["missing_details"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

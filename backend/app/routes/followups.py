@@ -132,6 +132,7 @@ def submit_citizen_reply(
     if current_user.role != models.UserRole.admin and grievance.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Grievance not found")
     try:
+        was_resolved = grievance.status in {"Resolved", "RESOLVED", "CLOSED"}
         updated = record_citizen_reply(
             db,
             grievance.id,
@@ -140,17 +141,24 @@ def submit_citizen_reply(
             input_mode=payload.input_mode,
             language=payload.language,
         )
+        reopened = was_resolved and updated.status not in {"Resolved", "RESOLVED", "CLOSED"}
+        ticket_code = f"GRV-{updated.id:06d}"
         return {
             "grievance_db_id": updated.id,
             "status": updated.status,
             "citizen_reply_status": updated.citizen_reply_status,
+            "reopened": reopened,
             "input_mode": payload.input_mode,
             "language": payload.language,
             "reply_message": " ".join((payload.message or "").split())[:1500],
             "message": (
-                "Your voice reply has been sent to the assigned officer."
-                if payload.input_mode == "VOICE"
-                else "Your reply has been sent to the assigned officer."
+                f"Your reply reopened and updated ticket {ticket_code} under the same reference number and escalated it to the District Authority."
+                if reopened
+                else (
+                    "Your voice reply has been sent to the assigned officer."
+                    if payload.input_mode == "VOICE"
+                    else "Your reply has been sent to the assigned officer."
+                )
             ),
         }
     except FollowupNotFoundError as exc:

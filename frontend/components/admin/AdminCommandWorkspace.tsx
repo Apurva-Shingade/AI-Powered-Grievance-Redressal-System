@@ -10,8 +10,6 @@ import {
   ArrowUp,
   BarChart3,
   Bot,
-  Building2,
-  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -36,16 +34,11 @@ import {
   Save,
   Search,
   ShieldAlert,
-  Square,
-  CheckSquare,
   Trash2,
-  X,
 } from "lucide-react";
 
 import OfficerKpiGrid from "@/components/admin/OfficerKpiGrid";
 import AdminProvisioningPanel from "@/components/admin/AdminProvisioningPanel";
-import OfficerAuditPanel from "@/components/admin/OfficerAuditPanel";
-import FieldVerificationPanel from "@/components/admin/FieldVerificationPanel";
 import LivePolicyManagerPanel from "@/components/admin/LivePolicyManagerPanel";
 import PolicyReadinessPanel from "@/components/admin/PolicyReadinessPanel";
 import SupervisorAlertsPanel from "@/components/admin/SupervisorAlertsPanel";
@@ -53,12 +46,12 @@ import IncidentClusterDrawer from "@/components/admin/IncidentClusterDrawer";
 import ProactiveSlaPanel from "@/components/admin/ProactiveSlaPanel";
 import AutonomousActionsPanel from "@/components/admin/AutonomousActionsPanel";
 import RecurringHotspotsPanel from "@/components/admin/RecurringHotspotsPanel";
-import LinkedTasksPanel from "@/components/LinkedTasksPanel";
-import UnifiedCaseTimeline, { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
+import { getEscalationBadgeMeta } from "@/components/UnifiedCaseTimeline";
 import JudgeCsvRunner from "@/components/JudgeCsvRunner";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ElectricBorder from "@/components/ElectricBorder";
 import SpotlightCard from "@/components/SpotlightCard";
+import VoiceRelayButton from "@/components/VoiceRelayButton";
 import type { HotspotPoint, MapGrievance } from "@/components/AdminGrievanceMap";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useAdminSession } from "@/lib/admin-auth";
@@ -71,10 +64,8 @@ import {
   fetchAdminGrievances,
   fetchAuthorities,
   fetchHotspotAnalysis,
-  markAwaitingCitizenReplyApi,
   replaceCachedGrievance,
   sendAdminStatusUpdate,
-  sendChecklistUpdate,
   sendGrievanceTransfer,
 } from "@/lib/grievance-api";
 
@@ -104,7 +95,6 @@ import {
   useGrievancesStore,
   type AuthorityNode,
   type GrievanceStatus,
-  type GrievanceTasksBundle,
   type GrievanceTier,
   type HotspotAnalysisBundle,
   type SimulatedGrievance,
@@ -210,9 +200,6 @@ export default function AdminCommandWorkspace({
   const [groupByIncident, setGroupByIncident] = useState(true);
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const [inspectedIncidentId, setInspectedIncidentId] = useState<string | null>(null);
-  const [inspectedId, setInspectedId] = useState<string | null>(null);
-  const [inspectedTasksBundle, setInspectedTasksBundle] = useState<GrievanceTasksBundle | null>(null);
-  const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
   const [workflowError, setWorkflowError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [busyTicketKey, setBusyTicketKey] = useState<string | null>(null);
@@ -236,9 +223,23 @@ export default function AdminCommandWorkspace({
   const [slaClockNotice, setSlaClockNotice] = useState("");
   const [followupBusy, setFollowupBusy] = useState(false);
   const [followupNotice, setFollowupNotice] = useState("");
-  const [awaitingNoteDraft, setAwaitingNoteDraft] = useState("");
-  const [markingAwaitingBusy, setMarkingAwaitingBusy] = useState(false);
-  const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
+
+  const navigateToGrievanceDetail = useCallback(
+    (ticketId: string, opts?: { requireNote?: boolean }) => {
+      const params = new URLSearchParams();
+      if (simulatedNowIso) {
+        params.set("simulatedNow", simulatedNowIso);
+      }
+      if (opts?.requireNote) {
+        params.set("requireNote", "1");
+      }
+      const query = params.toString();
+      router.push(
+        `/admin/grievances/${encodeURIComponent(ticketId)}${query ? `?${query}` : ""}`
+      );
+    },
+    [router, simulatedNowIso]
+  );
 
   useEffect(() => {
     let active = true;
@@ -294,7 +295,6 @@ export default function AdminCommandWorkspace({
         playAlert();
       }
       await fetchAdminGrievances();
-      setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not check overdue deadlines right now."));
     } finally {
@@ -324,37 +324,10 @@ export default function AdminCommandWorkspace({
         playNotification();
       }
       await fetchAdminGrievances();
-      setTimelineRefreshSignal((n) => n + 1);
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not check pending citizen replies right now."));
     } finally {
       setFollowupBusy(false);
-    }
-  };
-
-  const handleMarkAwaitingReply = async (grievance: SimulatedGrievance) => {
-    if (markingAwaitingBusy) return;
-    setMarkingAwaitingBusy(true);
-    setWorkflowError("");
-    try {
-      const res = await markAwaitingCitizenReplyApi(
-        grievance.numericId,
-        awaitingNoteDraft.trim() || undefined
-      );
-      replaceCachedGrievance({
-        ...grievance,
-        citizenReplyStatus: res.citizenReplyStatus,
-        awaitingReplySince: res.awaitingReplySince,
-        reminderCount: res.reminderCount,
-      });
-      setAwaitingNoteDraft("");
-      setFollowupNotice(res.message);
-      await fetchAdminGrievances();
-      setTimelineRefreshSignal((n) => n + 1);
-    } catch (requestError) {
-      setWorkflowError(extractApiError(requestError, "Could not mark case as waiting for citizen reply."));
-    } finally {
-      setMarkingAwaitingBusy(false);
     }
   };
 
@@ -408,57 +381,6 @@ export default function AdminCommandWorkspace({
     () => authorities.find((a) => a.id === session?.authorityId) ?? authorities[0],
     [authorities, session?.authorityId]
   );
-
-  const inspected = useMemo(
-    () => (inspectedId ? grievances.find((g) => g.id === inspectedId) ?? null : null),
-    [grievances, inspectedId]
-  );
-
-  const grievancesRef = useRef(grievances);
-  useEffect(() => {
-    grievancesRef.current = grievances;
-  }, [grievances]);
-
-  const handleInspectedTasksChanged = useCallback((bundle: GrievanceTasksBundle) => {
-    setInspectedTasksBundle(bundle);
-    const target = grievancesRef.current.find((item) => item.numericId === bundle.grievanceDbId);
-    if (
-      target &&
-      (target.tasksTotal !== bundle.summary.totalTasks ||
-        target.tasksCompleted !== bundle.summary.completedTasks ||
-        target.requiredTasksTotal !== bundle.summary.requiredTasks ||
-        target.requiredTasksCompleted !== bundle.summary.requiredCompletedTasks ||
-        Boolean(target.hasEscalatedTask) !== (bundle.summary.escalatedTasks > 0))
-    ) {
-      replaceCachedGrievance({
-        ...target,
-        tasksTotal: bundle.summary.totalTasks,
-        tasksCompleted: bundle.summary.completedTasks,
-        requiredTasksTotal: bundle.summary.requiredTasks,
-        requiredTasksCompleted: bundle.summary.requiredCompletedTasks,
-        hasEscalatedTask: bundle.summary.escalatedTasks > 0,
-      });
-    }
-  }, []);
-
-  const inspectedRequiredTotal =
-    inspectedTasksBundle && inspected && inspectedTasksBundle.grievanceDbId === inspected.numericId
-      ? inspectedTasksBundle.summary.requiredTasks
-      : (inspected?.requiredTasksTotal ?? 0);
-  const inspectedRequiredCompleted =
-    inspectedTasksBundle && inspected && inspectedTasksBundle.grievanceDbId === inspected.numericId
-      ? inspectedTasksBundle.summary.requiredCompletedTasks
-      : (inspected?.requiredTasksCompleted ?? 0);
-  const inspectedBlockedByTasks =
-    inspectedRequiredTotal > 0 && inspectedRequiredCompleted < inspectedRequiredTotal;
-  const inspectedCloseBlockReason =
-    (inspectedTasksBundle &&
-      inspected &&
-      inspectedTasksBundle.grievanceDbId === inspected.numericId &&
-      inspectedTasksBundle.blockingCloseReason) ||
-    (inspectedBlockedByTasks
-      ? `${inspectedRequiredCompleted} / ${inspectedRequiredTotal} required child tasks completed. Complete all required department tasks before closing.`
-      : "");
 
   const tahsilAuthorities = useMemo(
     () => authorities.filter((a) => a.tierLevel === "TAHSIL" && a.active),
@@ -688,9 +610,7 @@ export default function AdminCommandWorkspace({
     const grievance = grievances.find((item) => item.id === grievanceId);
     if (!grievance) return;
     if ((nextStatus === "Resolved" || nextStatus === "RESOLVED") && grievance.tier === "TYPE_1_SENSITIVE" && !resolutionNote?.trim()) {
-      setWorkflowError("Sensitive grievances require a human resolution note before they can be closed.");
-      setInspectedId(grievance.id);
-      setResolutionNoteDraft(grievance.resolutionNote ?? "");
+      navigateToGrievanceDetail(grievance.id, { requireNote: true });
       return;
     }
     setWorkflowError("");
@@ -703,22 +623,6 @@ export default function AdminCommandWorkspace({
       }
     } catch (requestError) {
       setWorkflowError(extractApiError(requestError, "Could not update grievance status."));
-    } finally {
-      setBusyTicketKey(null);
-    }
-  };
-
-  const handleChecklistToggle = async (grievanceId: string, itemId: string, completed: boolean) => {
-    if (busyTicketKey) return;
-    const grievance = grievances.find((item) => item.id === grievanceId);
-    if (!grievance) return;
-    setWorkflowError("");
-    setBusyTicketKey(`chk:${grievanceId}:${itemId}`);
-    try {
-      const updated = await sendChecklistUpdate(grievance, itemId, completed);
-      replaceCachedGrievance(updated);
-    } catch (requestError) {
-      setWorkflowError(extractApiError(requestError, "Could not update the field checklist."));
     } finally {
       setBusyTicketKey(null);
     }
@@ -825,7 +729,6 @@ export default function AdminCommandWorkspace({
   };
 
   const handleResetDemo = () => {
-    setInspectedId(null);
     void refreshBackend();
   };
 
@@ -1522,7 +1425,15 @@ export default function AdminCommandWorkspace({
                         <span className="inline-flex items-center gap-1.5">
                           {g.source === "Voice Dictation" ? <Mic size={14} /> : <Monitor size={14} />}
                           {g.source}
+                          {g.language === "mr" ? " · मराठी" : g.language === "hi" ? " · हिंदी" : ""}
                         </span>
+                        {(g.language === "mr" || g.language === "hi" || g.source === "Voice Dictation") && (
+                          <VoiceRelayButton
+                            text={g.description}
+                            language={g.language}
+                            compact
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -1584,43 +1495,41 @@ export default function AdminCommandWorkspace({
                           </div>
                         )}
 
-                      {/* Level 3 Local Body gets direct Solved / Not Solved execution controls when primary owner */}
+                      {/* Level 3 Local Body uploads repair proof photo for AI verification; only District Authority resolves */}
                       {tierLevel === "LOCAL_BODY" ? (
                         g.assignedAuthorityId === session?.authorityId ? (
-                          (() => {
-                            const queueBlockedByTasks =
-                              g.status !== "Resolved" &&
-                              (g.requiredTasksTotal ?? 0) > 0 &&
-                              (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
-                            return (
-                              <button
-                                type="button"
-                                disabled={queueBlockedByTasks}
-                                title={
-                                  queueBlockedByTasks
-                                    ? `${g.requiredTasksCompleted ?? 0} / ${g.requiredTasksTotal} required tasks completed`
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  handleStatusChange(
-                                    g.id,
-                                    g.status === "Resolved" ? "In Progress" : "Resolved",
-                                    g.resolutionNote
-                                  )
-                                }
-                                className={`inline-flex items-center gap-1.5 h-10 px-4 rounded-md border text-xs sm:text-sm font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                                  g.status === "Resolved"
-                                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#138808] hover:bg-[#D1FAE5]"
-                                    : "border-[#D1CCC0] bg-white text-[#0B2545] hover:border-[#138808] hover:text-[#138808]"
-                                }`}
-                              >
-                                <CheckCircle2 size={15} />
-                                <span>
-                                  {g.status === "Resolved" ? "Solved (Verified)" : "Mark Solved"}
-                                </span>
-                              </button>
-                            );
-                          })()
+                          isResolvedCaseStatus(g.status) ? (
+                            <span className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] text-xs font-bold text-[#138808]">
+                              <CheckCircle2 size={15} />
+                              <span>Resolved by District</span>
+                            </span>
+                          ) : g.status === "HUMAN_VERIFICATION_REQUIRED" ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                router.push(
+                                  `/admin/grievances/${encodeURIComponent(g.id)}#repair-verification`
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] text-xs font-bold text-[#B45309] cursor-pointer transition-colors"
+                            >
+                              <Clock size={14} />
+                              <span>Awaiting District Approval</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                router.push(
+                                  `/admin/grievances/${encodeURIComponent(g.id)}#repair-verification`
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-xs sm:text-sm font-bold text-[#1D4ED8] cursor-pointer transition-colors"
+                            >
+                              <ClipboardCheck size={15} />
+                              <span>Upload Repair Proof</span>
+                            </button>
+                          )
                         ) : (
                           <span className="inline-flex items-center gap-1.5 h-10 px-3 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-bold text-[#1D4ED8]">
                             Linked Task Assigned
@@ -1638,13 +1547,20 @@ export default function AdminCommandWorkspace({
                           {ALL_STATUSES.map((st) => {
                             const isResolveOption =
                               st === "Resolved" || st === "RESOLVED" || st === "CLOSED";
+                            const blockedByRole = isResolveOption && tierLevel !== "DISTRICT";
                             const blockedResolve =
                               isResolveOption &&
                               (g.requiredTasksTotal ?? 0) > 0 &&
                               (g.requiredTasksCompleted ?? 0) < (g.requiredTasksTotal ?? 0);
                             return (
-                              <option key={st} value={st} disabled={blockedResolve}>
-                                {blockedResolve
+                              <option
+                                key={st}
+                                value={st}
+                                disabled={blockedByRole || blockedResolve}
+                              >
+                                {blockedByRole
+                                  ? `${formatPlainStatusLabel(st)} (District only)`
+                                  : blockedResolve
                                   ? `${formatPlainStatusLabel(st)} (Finish tasks first)`
                                   : formatPlainStatusLabel(st)}
                               </option>
@@ -1655,11 +1571,7 @@ export default function AdminCommandWorkspace({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          setInspectedTasksBundle(null);
-                          setInspectedId(g.id);
-                          setResolutionNoteDraft(g.resolutionNote ?? "");
-                        }}
+                        onClick={() => navigateToGrievanceDetail(g.id)}
                         className="inline-flex items-center gap-1.5 h-10 px-4 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
                       >
                         <Navigation size={14} />
@@ -1727,10 +1639,7 @@ export default function AdminCommandWorkspace({
                             </div>
                             <button
                               type="button"
-                              onClick={() => {
-                                setInspectedId(member.id);
-                                setResolutionNoteDraft(member.resolutionNote ?? "");
-                              }}
+                              onClick={() => navigateToGrievanceDetail(member.id)}
                               className="font-semibold text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
                             >
                               Inspect ({member.status})
@@ -1857,21 +1766,13 @@ export default function AdminCommandWorkspace({
         <RecurringHotspotsPanel
           mapGrievances={mapGrievances}
           onAnalysisUpdated={setHotspotAnalysis}
-          onInspectTicket={(ticketId) => {
-            const match = grievances.find((item) => item.id === ticketId);
-            setInspectedId(ticketId);
-            setResolutionNoteDraft(match?.resolutionNote ?? "");
-          }}
+          onInspectTicket={(ticketId) => navigateToGrievanceDetail(ticketId)}
         />
       )}
 
       {activeTab === "escalations" && (
         <ProactiveSlaPanel
-          onInspectTicket={(ticketId) => {
-            const match = grievances.find((item) => item.id === ticketId);
-            setInspectedId(ticketId);
-            setResolutionNoteDraft(match?.resolutionNote ?? "");
-          }}
+          onInspectTicket={(ticketId) => navigateToGrievanceDetail(ticketId)}
           onEscalateTicket={async (numericId) => {
             setWorkflowError("");
             await api.put(`/grievance/${numericId}/status`, {
@@ -1885,11 +1786,7 @@ export default function AdminCommandWorkspace({
       {activeTab === "actions" && (
         <AutonomousActionsPanel
           canOverrideWebhook={tierLevel === "DISTRICT"}
-          onInspectTicket={(ticketId) => {
-            const match = grievances.find((item) => item.id === ticketId);
-            setInspectedId(ticketId);
-            setResolutionNoteDraft(match?.resolutionNote ?? "");
-          }}
+          onInspectTicket={(ticketId) => navigateToGrievanceDetail(ticketId)}
         />
       )}
 
@@ -2297,628 +2194,12 @@ export default function AdminCommandWorkspace({
         />
       )}
 
-      {/* Detailed Grievance Inspector Drawer: Leaflet Map + Dates + Checklist + Tier Transfer */}
-      {inspected && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="inspector-title"
-          className="fixed inset-0 z-50 bg-[#0B2545]/55 flex items-center justify-end p-0 sm:p-4"
-        >
-          <div className="w-full max-w-3xl h-full sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-lg bg-white border border-[#E2DED5] flex flex-col overflow-hidden shadow-lg">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2DED5] px-4 sm:px-6 py-4 bg-[#F7F5F0]">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm font-extrabold text-[#0B2545]">
-                    {inspected.id}
-                  </span>
-                  <span
-                    title={inspected.policyVersionReason}
-                    className={`font-mono text-xs font-extrabold px-2 py-0.5 rounded-md border ${getPolicyVersionBadgeClass(
-                      inspected.policyVersionLabel
-                    )}`}
-                  >
-                    Policy {inspected.policyVersionLabel || `V${inspected.policyVersionApplied ?? 1}`}
-                  </span>
-                  <span
-                    className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${tierBadge(
-                      inspected.tier
-                    )}`}
-                  >
-                    {inspected.tierLabel}
-                  </span>
-                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-md bg-white border border-[#E2DED5] text-[#0B2545]">
-                    {formatPlainStatusLabel(inspected.status)}
-                  </span>
-                  {(() => {
-                    const roleMeta = getEscalationBadgeMeta({
-                      escalationLevel: inspected.escalationLevel,
-                      ownerRole: inspected.ownerRole,
-                      humanInterventionRequired: inspected.humanInterventionRequired,
-                      status: inspected.status,
-                    });
-                    return (
-                      <span
-                        className={`text-xs font-bold px-2.5 py-0.5 rounded-md border ${roleMeta.className}`}
-                      >
-                        {roleMeta.label}
-                      </span>
-                    );
-                  })()}
-                </div>
-                <h2 id="inspector-title" className="text-lg font-extrabold text-[#0B2545] mt-1">
-                  Exact Location, Timeline & Execution Checklist
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectedId(null);
-                  setInspectedTasksBundle(null);
-                }}
-                aria-label="Close inspector"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#D1CCC0] bg-white text-[#4B5563] hover:text-[#0B2545] cursor-pointer"
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
-              <div className="space-y-1.5">
-                <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#1D4ED8]">
-                  Citizen Submission ({inspected.source} · {inspected.language.toUpperCase()})
-                </span>
-                <p className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-4 text-[15px] text-[#0B2545] leading-relaxed">
-                  {inspected.description}
-                </p>
-                {(inspected.isGrouped ||
-                  (inspected.linkedReportsCount ?? inspected.incidentMemberCount ?? 1) > 1) &&
-                  inspected.rootIncidentId && (
-                    <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-semibold text-[#1D4ED8] flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        Incident Cluster <span className="font-mono">{inspected.rootIncidentId}</span>{" "}
-                        · {inspected.linkedReportsCount ?? inspected.incidentMemberCount ?? 2}{" "}
-                        reports linked
-                        {inspected.matchMetadata
-                          ? ` (${Math.round(inspected.matchMetadata.semanticScore * 100)}% match${
-                              inspected.matchMetadata.distanceKm !== null
-                                ? `, ${inspected.matchMetadata.distanceKm.toFixed(2)} km`
-                                : ", ward fallback"
-                            })`
-                          : ""}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInspectedId(null);
-                          setInspectedIncidentId(inspected.rootIncidentId || null);
-                        }}
-                        className="font-bold underline cursor-pointer"
-                      >
-                        Inspect All Linked Reports
-                      </button>
-                    </div>
-                  )}
-                {inspected.groundTruthCaseId && (
-                  <p className="text-xs font-semibold text-[#047857]">Master CSV ground truth: {inspected.groundTruthCaseId}</p>
-                )}
-                {(inspected.precedentCount ?? 0) > 0 && (
-                  <div className="rounded-md border border-[#E2DED5] bg-[#F7F5F0] p-3 space-y-1.5">
-                    <div className="text-xs font-bold text-[#1D4ED8]">
-                      ChromaDB Case Memory: {inspected.precedentCount} resolved precedent{inspected.precedentCount === 1 ? "" : "s"} applied
-                    </div>
-                    {(inspected.precedentMatches || []).map((match, idx) => (
-                      <div key={`${match.ticket_id || "gt"}-${idx}`} className="text-xs text-[#4B5563]">
-                        <strong className="font-mono text-[#0B2545]">{match.ticket_id || "Master CSV"}</strong>
-                        {typeof match.similarity === "number" ? ` (${Math.round(match.similarity * 100)}%)` : ""}:{" "}
-                        {match.resolution_note || "Resolved"}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <OfficerAuditPanel grievanceId={inspected.numericId} />
-
-              <FieldVerificationPanel
-                grievance={inspected}
-                canApprove={tierLevel === "DISTRICT"}
-                onVerificationChanged={() => {
-                  void refreshBackend();
-                }}
-              />
-
-              <UnifiedCaseTimeline
-                key={`admin-timeline-${inspected.numericId}`}
-                grievanceId={inspected.numericId}
-                simulatedNowIso={simulatedNowIso}
-                refreshSignal={timelineRefreshSignal}
-              />
-
-              {/* Citizen Reply & Silent Case Control */}
-              {!isResolvedCaseStatus(inspected.status) && (
-                <div className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#92400E]">
-                      Citizen Follow-Up &amp; Reply Status
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {inspected.citizenReplyStatus === "REMINDER_SENT" && (
-                        <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
-                          Reminder Sent
-                        </span>
-                      )}
-                      {inspected.citizenReplyStatus === "NEEDS_HUMAN_ATTENTION" && (
-                        <span className="rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-bold text-[#B91C1C]">
-                          Urgent — Needs Officer Attention
-                        </span>
-                      )}
-                      {inspected.citizenReplyStatus === "AWAITING_REPLY" && (
-                        <span className="rounded border border-[#FCD34D] bg-white px-2 py-0.5 text-[11px] font-bold text-[#92400E]">
-                          Waiting for Citizen
-                        </span>
-                      )}
-                      {inspected.citizenReplyStatus === "REPLIED" && (
-                        <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
-                          Citizen Replied
-                        </span>
-                      )}
-                      {isWaitingForCitizenCase(inspected) && (
-                        <span className="rounded border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-bold text-[#047857]">
-                          Stay Open (No Reply)
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <p className="text-xs text-[#78350F]">
-                    Need the citizen to confirm a repair or share extra details? Mark this case as waiting — no reply never closes a case automatically.
-                  </p>
-                  {(() => {
-                    const replyEvents = (inspected.events || []).filter(
-                      (ev) => ev.eventType === "CITIZEN_REPLY_RECEIVED"
-                    );
-                    const latestReply = replyEvents[replyEvents.length - 1];
-                    if (!latestReply) return null;
-                    const modeLabel =
-                      latestReply.metadata?.input_mode === "VOICE" ||
-                      latestReply.message.toLowerCase().includes("via voice")
-                        ? "VOICE"
-                        : "TEXT";
-                    const replyBody =
-                      typeof latestReply.metadata?.reply_message === "string"
-                        ? latestReply.metadata.reply_message
-                        : latestReply.message;
-                    return (
-                      <div className="rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-3 text-xs space-y-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-[#065F46]">
-                            Latest Citizen Reply
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <span className="rounded border border-[#A7F3D0] bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#138808]">
-                              {modeLabel}
-                            </span>
-                            <span className="font-mono text-[10px] text-[#065F46]">
-                              {formatCivicDate(latestReply.createdAt)}
-                            </span>
-                          </div>
-                        </div>
-                        <p className="text-[#0B2545] font-medium leading-relaxed">
-                          {replyBody}
-                        </p>
-                      </div>
-                    );
-                  })()}
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={awaitingNoteDraft}
-                      onChange={(e) => setAwaitingNoteDraft(e.target.value)}
-                      placeholder="Optional note for citizen (e.g., Confirm water pressure is back)"
-                      className="flex-1 h-9 px-3 rounded-md border border-[#FCD34D] bg-white text-xs text-[#0B2545] focus:border-[#B45309] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={markingAwaitingBusy}
-                      onClick={() => void handleMarkAwaitingReply(inspected)}
-                      className="shrink-0 h-9 px-3.5 rounded-md bg-[#B45309] hover:bg-[#92400E] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
-                    >
-                      {markingAwaitingBusy
-                        ? "Updating…"
-                        : isWaitingForCitizenCase(inspected)
-                        ? "Reset Waiting Timer"
-                        : "Request Citizen Reply"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {inspected.securityActionBlocked && (
-                <div
-                  role="alert"
-                  className="rounded-lg border-2 border-[#B91C1C] bg-[#FEF2F2] p-4 space-y-1.5 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono font-extrabold text-[#B91C1C]">
-                      <ShieldAlert size={14} />
-                      SECURITY_ACTION_BLOCKED · Least-Privilege Enforced
-                    </span>
-                    <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-[#FECACA] text-[#991B1B]">
-                      Permissions Unchanged
-                    </span>
-                  </div>
-                  <p className="text-[#7F1D1D] leading-relaxed">
-                    {inspected.securityReason ||
-                      "Adversarial instruction or privilege-escalation text inside the complaint or retrieved case was blocked. The genuine civic report proceeded under normal policy."}
-                  </p>
-                </div>
-              )}
-
-              {inspected.dismantled && (
-                <div className="rounded-lg border border-[#D97706] bg-[#FFFBEB] p-3.5 text-xs space-y-1">
-                  <div className="font-mono font-extrabold text-[#92400E]">
-                    DISMANTLED · Non-Actionable / Invalid Submission (0 Work Orders · 0 Tasks)
-                  </div>
-                  <p className="text-[#78350F]">
-                    {inspected.dismantledReason ||
-                      "No valid civic issue was found. Dismantled from automated dispatch and retained solely for audit transparency."}
-                  </p>
-                </div>
-              )}
-
-              <LinkedTasksPanel
-                key={inspected.numericId}
-                grievanceId={inspected.numericId}
-                mode="admin"
-                onTasksChanged={handleInspectedTasksChanged}
-              />
-
-              {/* Parent Closure Guard Status Bar */}
-              {inspectedRequiredTotal > 0 && inspected.status !== "Resolved" && (
-                <div
-                  className={`rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3 ${
-                    inspectedBlockedByTasks
-                      ? "border-[#FDE68A] bg-[#FFFBEB]"
-                      : "border-[#99F6E4] bg-[#F0FDFA]"
-                  }`}
-                >
-                  <div className="space-y-0.5 text-xs">
-                    <div className="font-extrabold text-[#0B2545]">
-                      Parent Closure Gate: {inspectedRequiredCompleted} / {inspectedRequiredTotal} required tasks completed
-                    </div>
-                    <p className={inspectedBlockedByTasks ? "text-[#B45309] font-medium" : "text-[#0F766E] font-medium"}>
-                      {inspectedBlockedByTasks
-                        ? inspectedCloseBlockReason
-                        : "All required department tasks are COMPLETED. Parent grievance may now be closed."}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={inspectedBlockedByTasks || Boolean(busyTicketKey)}
-                    title={inspectedBlockedByTasks ? inspectedCloseBlockReason : undefined}
-                    onClick={() =>
-                      handleStatusChange(
-                        inspected.id,
-                        "Resolved",
-                        resolutionNoteDraft.trim() || undefined
-                      )
-                    }
-                    className="shrink-0 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#138808] hover:bg-[#0F6E06] disabled:bg-[#E2DED5] disabled:text-[#6B7280] disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer"
-                  >
-                    <CheckCircle2 size={14} />
-                    <span>Close Grievance</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Timeline & Dates Card */}
-              <div className="rounded-lg border border-[#E2DED5] bg-white p-4 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
-                  <CalendarClock size={15} className="text-[#1D4ED8]" />
-                  <span>Grievance Timeline & SLA Dates</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
-                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-                      Filed
-                    </span>
-                    <span className="font-semibold text-[#0B2545]">
-                      {formatCivicDate(inspected.createdAt)}
-                    </span>
-                  </div>
-                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
-                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-                      Transferred
-                    </span>
-                    <span className="font-semibold text-[#0B2545]">
-                      {inspected.transferredAt
-                        ? formatCivicDate(inspected.transferredAt)
-                        : "Direct Route"}
-                    </span>
-                  </div>
-                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
-                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-                      SLA Due
-                    </span>
-                    <span className="font-semibold text-[#B45309]">
-                      {inspected.slaDueAt ? formatCivicDate(inspected.slaDueAt) : inspected.slaEta}
-                    </span>
-                  </div>
-                  <div className="rounded-md bg-[#F7F5F0] border border-[#E2DED5] p-2.5">
-                    <span className="font-mono text-[10px] uppercase text-[#71717A] block">
-                      Resolved
-                    </span>
-                    <span
-                      className={`font-semibold ${
-                        inspected.resolvedAt ? "text-[#047857]" : "text-[#4B5563]"
-                      }`}
-                    >
-                      {inspected.resolvedAt
-                        ? formatCivicDate(inspected.resolvedAt)
-                        : "Not Solved Yet"}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Exact Location & Leaflet Origin Map */}
-              <div className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] p-5 space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
-                    <MapPin size={15} className="text-[#1D4ED8]" />
-                    Exact Origin & Leaflet GPS Coordinates
-                  </span>
-                  <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-md bg-white border border-[#BFDBFE] text-[#1D4ED8]">
-                    {inspected.latitude.toFixed(4)}° N, {inspected.longitude.toFixed(4)}° E
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
-                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
-                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
-                      Municipal Ward
-                    </span>
-                    <span className="font-bold text-[#0B2545]">{inspected.ward}</span>
-                  </div>
-                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
-                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
-                      Landmark
-                    </span>
-                    <span className="font-semibold text-[#0B2545]">{inspected.landmark}</span>
-                  </div>
-                  <div className="rounded-md bg-white border border-[#E2DED5] p-3">
-                    <span className="text-xs font-mono uppercase text-[#4B5563] block">
-                      PIN Code
-                    </span>
-                    <span className="font-mono font-bold text-[#0B2545]">
-                      {inspected.pinCode}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="overflow-hidden rounded-md border border-[#E2DED5]">
-                  <AdminGrievanceMap
-                    grievances={[
-                      {
-                        id: inspected.numericId,
-                        description: inspected.title,
-                        category: inspected.category,
-                        priority: inspected.priority,
-                        region: inspected.ward,
-                        latitude: inspected.latitude,
-                        longitude: inspected.longitude,
-                        status: inspected.status,
-                      },
-                    ]}
-                    heightClass="h-[220px]"
-                  />
-                </div>
-              </div>
-
-              {/* Interactive Problem Resolution Checklist */}
-              {inspected.tier !== "TYPE_3_INVALID" && (
-                <div className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B2545]">
-                      <ClipboardCheck size={16} className="text-[#047857]" />
-                      Field Resolution Checklist
-                    </span>
-                    <span
-                      className={`font-mono text-xs font-bold px-2.5 py-0.5 rounded-md border ${
-                        inspected.status === "Resolved"
-                          ? "bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]"
-                          : "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]"
-                      }`}
-                    >
-                      {inspected.status === "Resolved"
-                        ? "PROBLEM SOLVED"
-                        : "NOT SOLVED YET"}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {getChecklistForGrievance(inspected).map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleChecklistToggle(inspected.id, item.id, !item.completed)}
-                        className={`w-full flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
-                          item.completed
-                            ? "bg-[#ECFDF5] border-[#A7F3D0] text-[#0B2545]"
-                            : "bg-[#F7F5F0] border-[#E2DED5] text-[#4B5563] hover:bg-white"
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 text-sm font-medium">
-                          {item.completed ? (
-                            <CheckSquare size={17} className="text-[#047857] shrink-0" />
-                          ) : (
-                            <Square size={17} className="text-[#71717A] shrink-0" />
-                          )}
-                          <span>{item.label}</span>
-                        </span>
-                        {item.completedAt && (
-                          <span className="font-mono text-[11px] text-[#047857] shrink-0">
-                            {formatCivicDate(item.completedAt)}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="text"
-                      value={resolutionNoteDraft}
-                      onChange={(e) => setResolutionNoteDraft(e.target.value)}
-                      placeholder="Add field verification or equipment resolution note..."
-                      className="flex-1 h-10 px-3 rounded-md border border-[#D1CCC0] bg-[#F7F5F0] text-sm text-[#0B2545] focus:border-[#1D4ED8] focus:bg-white focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        (inspected.status !== "Resolved" && inspectedBlockedByTasks) ||
-                        Boolean(busyTicketKey)
-                      }
-                      title={
-                        inspected.status !== "Resolved" && inspectedBlockedByTasks
-                          ? inspectedCloseBlockReason
-                          : undefined
-                      }
-                      onClick={() => handleStatusChange(
-                        inspected.id,
-                        inspected.status === "Resolved" ? "In Progress" : "Resolved",
-                        resolutionNoteDraft.trim() || undefined
-                      )}
-                      className={`shrink-0 inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-md text-xs sm:text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
-                        inspected.status === "Resolved"
-                          ? "border border-[#D1CCC0] bg-white text-[#0B2545] hover:bg-[#EFECE6]"
-                          : "bg-[#047857] hover:bg-[#065F46] text-white"
-                      }`}
-                    >
-                      <CheckCircle2 size={15} />
-                      <span>
-                        {inspected.status === "Resolved"
-                          ? "Reopen as Not Solved"
-                          : inspectedBlockedByTasks
-                          ? `Close Grievance (${inspectedRequiredCompleted}/${inspectedRequiredTotal} tasks)`
-                          : "Confirm Problem Solved"}
-                      </span>
-                    </button>
-                  </div>
-
-                  {inspected.resolutionNote && (
-                    <p className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] px-3.5 py-2 text-xs text-[#047857]">
-                      <strong>Verified Note:</strong> {inspected.resolutionNote}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <div className="rounded-lg border border-[#E2DED5] bg-white p-5 space-y-2.5">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B2545]">
-                    <Bot size={15} className="text-[#1D4ED8]" />
-                    AI Triage Reasoning
-                  </span>
-                  <span className="font-mono font-bold text-[#047857]">
-                    {inspected.confidence}% Confidence
-                  </span>
-                </div>
-                <p className="text-[14px] text-[#4B5563] leading-relaxed">
-                  {inspected.aiReasoning}
-                </p>
-                <div className="pt-3 border-t border-[#E2DED5] text-[14px] text-[#0B2545] whitespace-pre-line leading-relaxed">
-                  <strong className="text-[#1D4ED8] block mb-1">Generated Action Plan:</strong>
-                  {inspected.actionPlan}
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-[#E2DED5] bg-[#F7F5F0] p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#0B2545]">
-                    <Building2 size={15} className="text-[#1D4ED8]" />
-                    Assigned Authority:{" "}
-                    {inspected.assignedRank > 0
-                      ? `Rank #${inspected.assignedRank} · ${inspected.assignedAuthorityName}`
-                      : inspected.assignedAuthorityName}
-                  </span>
-                  <span className="font-mono font-bold text-[#047857]">{inspected.slaEta}</span>
-                </div>
-
-                {tierLevel !== "LOCAL_BODY" && inspected.assignedAuthorityId === session?.authorityId && inspected.status !== "Resolved" && (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                    <label className="text-sm font-bold text-[#0B2545] shrink-0">
-                      {tierLevel === "DISTRICT"
-                        ? "District Transfer Control:"
-                        : "Tahsil Dispatch Control:"}
-                    </label>
-                    <select
-                      value=""
-                      onChange={(e) => handleTransferTicket(inspected.id, e.target.value)}
-                      className="flex-1 h-10 px-3 rounded-md border border-[#BFDBFE] bg-white text-sm font-bold text-[#1D4ED8] cursor-pointer"
-                    >
-                      <option value="" disabled>
-                        {tierLevel === "DISTRICT"
-                          ? "Transfer to Tahsil or Local Body..."
-                          : "Dispatch to Local Government Body..."}
-                      </option>
-                      {tierLevel === "DISTRICT" && (
-                        <optgroup label="Level 2 · Tahsil Authority">
-                          {tahsilAuthorities.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              Rank #{t.rank} · {t.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      <optgroup label="Level 3 · Local Government Bodies">
-                        {localBodyAuthorities.map((sub) => (
-                          <option key={sub.id} value={sub.id}>
-                            Rank #{sub.rank} · {sub.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
-                  </div>
-                )}
-
-                {inspected.transferHistory.length > 0 && (
-                  <div className="space-y-2 pt-3 border-t border-[#E2DED5]">
-                    <span className="font-mono text-xs font-bold uppercase text-[#1D4ED8]">
-                      Transfer Audit History
-                    </span>
-                    {inspected.transferHistory.map((tr, i) => (
-                      <div
-                        key={i}
-                        className="rounded-md bg-[#ECFDF5] border border-[#A7F3D0] p-3 text-sm text-[#0B2545]"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-[#047857]">
-                          <span className="inline-flex items-center gap-1.5">
-                            <CheckCircle2 size={14} />
-                            <span>
-                              {tr.from} → {tr.to}
-                            </span>
-                          </span>
-                          <span className="font-mono text-[11px]">{formatCivicDate(tr.at)}</span>
-                        </div>
-                        <p className="text-xs text-[#4B5563] mt-1">{tr.note}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       <IncidentClusterDrawer
         rootIncidentId={inspectedIncidentId}
         onClose={() => setInspectedIncidentId(null)}
         onInspectTicket={(ticketId) => {
-          const match = grievances.find((item) => item.id === ticketId);
-          setInspectedId(ticketId);
-          setResolutionNoteDraft(match?.resolutionNote ?? "");
+          setInspectedIncidentId(null);
+          navigateToGrievanceDetail(ticketId);
         }}
         onClusterUpdated={fetchAdminGrievances}
       />

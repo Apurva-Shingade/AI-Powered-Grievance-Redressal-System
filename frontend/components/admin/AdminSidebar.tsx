@@ -127,7 +127,9 @@ export default function AdminSidebar({ session }: { session: AdminSession }) {
               const Icon = item.icon;
               const active =
                 item.url === "/admin"
-                  ? pathname === "/admin" || pathname === "/admin/dashboard"
+                  ? pathname === "/admin" ||
+                    pathname === "/admin/dashboard" ||
+                    pathname.startsWith("/admin/grievances/")
                   : pathname === item.url;
               return (
                 <SidebarMenuItem key={item.url}>

@@ -32,9 +32,12 @@ FOLLOW_UPS = {
 
 _LOCATION_PATTERNS = (
     re.compile(r"\b(?:near|at|in|outside|opposite|behind|ward|area|village|locality|colony|street|road|lane|sector)\s+[\w\u0900-\u097f-]+", re.I),
-    re.compile(r"\b[\w\u0900-\u097f-]+\s+(?:lane|road|street|nagar|chowk|colony|ward|sector)\b", re.I),
-    re.compile(r"(?:के पास|में|के सामने|के पीछे|वार्ड|इलाके|गांव|गाँव|गली)\s*[\w\u0900-\u097f-]+", re.I),
-    re.compile(r"(?:जवळ|मध्ये|समोर|मागे|वॉर्ड|परिसरात|गाव|रस्ता)\s*[\w\u0900-\u097f-]+", re.I),
+    re.compile(r"\b[\w\u0900-\u097f-]+\s+(?:lane|road|street|nagar|chowk|colony|ward|sector|marg|gali|chawk)\b", re.I),
+    re.compile(r"(?:के पास|में|के सामने|के पीछे|वार्ड|इलाके|गांव|गाँव|गली|मोहल्ले|रोड|चौक|नगर)\s*[\w\u0900-\u097f-]+", re.I),
+    re.compile(r"(?:जवळ|मध्ये|समोर|मागे|वॉर्ड|प्रभाग|परिसरात|गाव|रस्ता|चौक|नगर|गल्ली)\s*[\w\u0900-\u097f-]+", re.I),
+    # Postposition-after-noun patterns used naturally in Marathi & Hindi (e.g., "वजिराबाद चौकाजवळ", "स्टेशन रोडवर", "वार्ड 4 में")
+    re.compile(r"[\u0900-\u097fA-Za-z0-9]{2,}(?:चौकाजवळ|रोडवर|रस्त्यावर|प्रभागात|परिसरात|नगरमध्ये|गल्लीत|जवळ|समोर|मागे|मध्ये|वर)\b", re.I),
+    re.compile(r"[\u0900-\u097fA-Za-z0-9]{2,}\s+(?:में|पर|के\s*पास|के\s*सामने|रोड|चौक|नगर|गली|मोहल्ले|इलाके)", re.I),
 )
 _GENERIC_LOCATION_WORDS = {
     "my", "our", "the", "this", "that", "locality", "area", "place", "since",
