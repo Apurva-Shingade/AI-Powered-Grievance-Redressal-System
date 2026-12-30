@@ -198,6 +198,22 @@ export default function UnifiedCaseTimeline({
             >
               {badgeMeta.label}
             </Badge>
+            {timeline.priority && (
+              <Badge
+                variant="outline"
+                className={`text-[11px] font-bold ${
+                  timeline.priority === "Critical"
+                    ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                    : timeline.priority === "High"
+                    ? "border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]"
+                    : timeline.priority === "Medium"
+                    ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
+                    : "border-[#E4E4E7] bg-[#F4F4F5] text-[#52525B]"
+                }`}
+              >
+                Severity: {timeline.priority}
+              </Badge>
+            )}
             {timeline.reopenCount > 0 && (
               <Badge
                 variant="outline"

@@ -1297,7 +1297,8 @@ export type EscalationTriggerType =
   | "MISSED_DEADLINE"
   | "SENIOR_DEADLINE_MISSED"
   | "SLA_MISSED"
-  | "SENIOR_SLA_MISSED";
+  | "SENIOR_SLA_MISSED"
+  | "SIMILAR_REPORT_SEVERITY";
 
 export interface EscalationHistoryItem {
   id: number;
@@ -1489,6 +1490,7 @@ export interface UnifiedGrievanceTimeline {
   title: string;
   description: string;
   category?: string;
+  priority?: string;
   ward?: string;
   status: string;
   escalationLevel: number;

@@ -39,6 +39,199 @@ ROLE_DEADLINE_HOURS: dict[int, int] = {
     2: 24,
     3: 12,
 }
+SEVERITY_LADDER: tuple[str, ...] = ("None", "Low", "Medium", "High", "Critical")
+SEVERITY_RANK: dict[str, int] = {name: idx for idx, name in enumerate(SEVERITY_LADDER)}
+
+
+def next_severity_level(current: Optional[str]) -> tuple[str, str, bool]:
+    """Advance complaint severity/priority strictly by one level (`None -> Low -> Medium -> High -> Critical`)."""
+    cleaned = (current or "Medium").strip().title()
+    if cleaned not in SEVERITY_RANK:
+        cleaned = "Medium"
+    idx = SEVERITY_RANK[cleaned]
+    if idx >= len(SEVERITY_LADDER) - 1:
+        return cleaned, cleaned, False
+    return cleaned, SEVERITY_LADDER[idx + 1], True
+
+
+def escalate_severity_for_similar_report(
+    db: Session,
+    *,
+    root_incident: models.RootIncident,
+    new_grievance: models.Grievance,
+    actor: str = "AI_SYSTEM",
+) -> dict[str, Any]:
+    """Escalate cluster severity by one level when another distinct citizen files a similar complaint."""
+    members = (
+        db.query(models.IncidentMembership)
+        .options(
+            joinedload(models.IncidentMembership.grievance).joinedload(models.Grievance.triage)
+        )
+        .filter(models.IncidentMembership.root_incident_id == root_incident.id)
+        .order_by(models.IncidentMembership.created_at.asc(), models.IncidentMembership.id.asc())
+        .all()
+    )
+    linked_grievances = [m.grievance for m in members if m.grievance is not None]
+    prior_grievances = [g for g in linked_grievances if g.id != new_grievance.id]
+    if not prior_grievances and root_incident.root_grievance and root_incident.root_grievance.id != new_grievance.id:
+        prior_grievances = [root_incident.root_grievance]
+        linked_grievances.insert(0, root_incident.root_grievance)
+
+    prior_user_ids = {g.user_id for g in prior_grievances if g.user_id is not None}
+    distinct_user_ids = set(prior_user_ids)
+    if new_grievance.user_id is not None:
+        distinct_user_ids.add(new_grievance.user_id)
+
+    # Only escalate when a DIFFERENT user submits a similar complaint (same-user retries do not inflate severity).
+    if new_grievance.user_id is None or new_grievance.user_id in prior_user_ids:
+        return {
+            "escalated": False,
+            "skipped_reason": "same_user",
+            "previous_priority": new_grievance.priority or "Medium",
+            "new_priority": new_grievance.priority or "Medium",
+            "distinct_reporters_count": len(distinct_user_ids),
+            "trigger_key": None,
+        }
+
+    root_grievance = root_incident.root_grievance or (prior_grievances[0] if prior_grievances else new_grievance)
+    root_ticket_code = format_ticket_code(root_grievance.id)
+    new_ticket_code = format_ticket_code(new_grievance.id)
+    incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
+    trigger_key = f"{root_ticket_code}:SIMILAR_REPORT:{new_ticket_code}"[:120]
+
+    existing = (
+        db.query(models.EscalationHistory)
+        .filter(models.EscalationHistory.trigger_key == trigger_key)
+        .first()
+    )
+    if existing is not None:
+        return {
+            "escalated": False,
+            "skipped_reason": "already_processed",
+            "previous_priority": new_grievance.priority or "Medium",
+            "new_priority": root_grievance.priority or new_grievance.priority or "Medium",
+            "distinct_reporters_count": len(distinct_user_ids),
+            "trigger_key": trigger_key,
+        }
+
+    # Base the bump on the highest severity currently in the cluster.
+    highest_current = "Medium"
+    highest_rank = -1
+    for g in prior_grievances or [new_grievance]:
+        candidate = (g.priority or "Medium").strip().title()
+        cand_rank = SEVERITY_RANK.get(candidate, SEVERITY_RANK["Medium"])
+        if cand_rank > highest_rank:
+            highest_rank = cand_rank
+            highest_current = candidate if candidate in SEVERITY_RANK else "Medium"
+
+    prev_priority, new_priority, changed = next_severity_level(highest_current)
+    now = datetime.utcnow()
+
+    affected = list({g.id: g for g in [*prior_grievances, new_grievance]}.values())
+    for item in affected:
+        item.priority = new_priority
+
+    reason = (
+        f"Another citizen submitted a similar complaint ({new_ticket_code}) in incident {incident_code} "
+        f"({len(distinct_user_ids)} distinct reporters). Severity escalated by one level: "
+        f"{prev_priority} → {new_priority}."
+        if changed
+        else (
+            f"Another citizen submitted a similar complaint ({new_ticket_code}) in incident {incident_code} "
+            f"({len(distinct_user_ids)} distinct reporters). Severity already at maximum ({new_priority})."
+        )
+    )
+
+    from_level = SEVERITY_RANK.get(prev_priority, 2)
+    to_level = SEVERITY_RANK.get(new_priority, from_level)
+    deadline_ref = root_grievance.current_sla_deadline or (
+        root_grievance.triage.sla_due_at if root_grievance.triage else None
+    )
+
+    history_row = models.EscalationHistory(
+        grievance_id=root_grievance.id,
+        trigger_key=trigger_key,
+        trigger_type="SIMILAR_REPORT_SEVERITY",
+        from_level=int(from_level),
+        to_level=int(to_level),
+        from_owner=f"Severity: {prev_priority}",
+        to_owner=f"Severity: {new_priority}",
+        previous_deadline=deadline_ref,
+        new_deadline=deadline_ref,
+        reason=reason,
+        notification_status="SENT_LOGGED",
+        notification_logged=True,
+        triggered_at=now,
+    )
+    db.add(history_row)
+
+    # Notify the assigned officer (without exposing the second citizen's personal identity).
+    officer_email = (
+        root_grievance.current_owner_email
+        or (
+            root_grievance.triage.authority.contact_email
+            if root_grievance.triage and root_grievance.triage.authority
+            else None
+        )
+        or "duty.officer@nanded.gov.in"
+    )
+    _log_owner_notification(
+        db,
+        grievance_id=root_grievance.id,
+        recipient_email=officer_email,
+        recipient_role=root_grievance.owner_role or "DUTY_OFFICER",
+        subject=(
+            f"[{root_ticket_code}] Severity Escalated ({prev_priority} → {new_priority}) — Corroborated Report"
+            if changed
+            else f"[{root_ticket_code}] Additional Citizen Report Linked (Severity: {new_priority})"
+        ),
+        preview=reason,
+        timestamp=now,
+    )
+
+    db.add(
+        models.GrievanceAction(
+            grievance_id=root_grievance.id,
+            actor=actor,
+            action="SEVERITY_ESCALATED_BY_DUPLICATE",
+            details={
+                "trigger_key": trigger_key,
+                "incident_code": incident_code,
+                "linked_ticket_id": new_ticket_code,
+                "previous_priority": prev_priority,
+                "new_priority": new_priority,
+                "severity_changed": changed,
+                "distinct_reporters_count": len(distinct_user_ids),
+            },
+            created_at=now,
+        )
+    )
+
+    trace_url = _record_escalation_telemetry(
+        db,
+        grievance=root_grievance,
+        trigger_key=trigger_key,
+        trigger_type="SIMILAR_REPORT_SEVERITY",
+        from_level=int(from_level),
+        to_level=int(to_level),
+        previous_status=root_grievance.status,
+        new_status=root_grievance.status,
+        authority_id=(root_grievance.triage.assigned_authority_id if root_grievance.triage else None),
+        reason=reason,
+        simulated_clock_used=False,
+        actor="AI_SYSTEM",
+    )
+    db.flush()
+
+    return {
+        "escalated": changed,
+        "previous_priority": prev_priority,
+        "new_priority": new_priority,
+        "distinct_reporters_count": len(distinct_user_ids),
+        "trigger_key": trigger_key,
+        "reason": reason,
+        "langfuse_trace_url": trace_url,
+    }
 SENIOR_INTERVENTION_STATUS = "NEEDS_SENIOR_INTERVENTION"
 RESOLVED_STATUSES = {"Resolved", "RESOLVED", "Closed", "CLOSED"}
 _CLIENT_TRIGGER_CLEAN_RE = re.compile(r"[^A-Za-z0-9._:-]+")
@@ -1057,8 +1250,23 @@ def get_unified_grievance_timeline(
     ref_now = _naive_utc(simulated_now) or datetime.utcnow()
     original_age_hours = round(max(0.0, (ref_now - original_created).total_seconds() / 3600.0), 2)
 
-    history_rows = sorted(
-        list(grievance.escalation_history or []),
+    history_rows = list(grievance.escalation_history or [])
+    if grievance.incident_membership and grievance.incident_membership.root_incident:
+        root_g = grievance.incident_membership.root_incident.root_grievance
+        if root_g and root_g.id != grievance.id:
+            root_sev_rows = (
+                db.query(models.EscalationHistory)
+                .filter(
+                    models.EscalationHistory.grievance_id == root_g.id,
+                    models.EscalationHistory.trigger_type == "SIMILAR_REPORT_SEVERITY",
+                )
+                .all()
+            )
+            seen_keys = {row.trigger_key for row in history_rows}
+            for row in root_sev_rows:
+                if row.trigger_key not in seen_keys:
+                    history_rows.append(row)
+    history_rows.sort(
         key=lambda row: (_naive_utc(row.triggered_at) or original_created, row.id),
     )
     notifications = (
@@ -1141,29 +1349,48 @@ def get_unified_grievance_timeline(
             hist.to_level >= 3 and hist.from_level >= 3 and grievance.human_intervention_required
         )
         to_role_name = ROLE_LABELS.get(LEVEL_TO_ROLE.get(int(hist.to_level), "SENIOR_OFFICER"), "Senior Officer")
-        if hist.trigger_type == "CITIZEN_DISPUTE":
+        if hist.trigger_type == "SIMILAR_REPORT_SEVERITY":
+            title = f"Severity Escalated · {hist.from_owner} → {hist.to_owner}"
+            tone = "danger" if "Critical" in str(hist.to_owner) else "warning"
+            subtitle = "Triggered by a similar complaint from another citizen"
+            node_actor = "Duplicate Clustering Guard"
+            prev_dl = None
+            new_dl = None
+        elif hist.trigger_type == "CITIZEN_DISPUTE":
             title = f"Step {idx} · Reopened by Citizen — Escalated to {to_role_name}"
             tone = "warning"
+            subtitle = f"Handed from {hist.from_owner} to {hist.to_owner}"
+            node_actor = "Citizen"
+            prev_dl = hist.previous_deadline
+            new_dl = hist.new_deadline
         elif hist.trigger_type in {"SENIOR_DEADLINE_MISSED", "SENIOR_SLA_MISSED"}:
             title = "Urgent · Senior Officer Deadline Missed — Needs District Collector Intervention"
             tone = "danger"
+            subtitle = f"Handed from {hist.from_owner} to {hist.to_owner}"
+            node_actor = "Deadline Monitor"
+            prev_dl = hist.previous_deadline
+            new_dl = hist.new_deadline
         else:
             title = f"Step {idx} · Deadline Missed — Escalated to {to_role_name}"
             tone = "warning" if hist.to_level == 2 else "danger"
+            subtitle = f"Handed from {hist.from_owner} to {hist.to_owner}"
+            node_actor = "Deadline Monitor"
+            prev_dl = hist.previous_deadline
+            new_dl = hist.new_deadline
 
         timeline_nodes.append(
             {
                 "node_id": f"esc-{hist.id}",
                 "node_type": "HUMAN_INTERVENTION" if is_human_flag else "ESCALATION",
                 "title": title,
-                "subtitle": f"Handed from {hist.from_owner} to {hist.to_owner}",
+                "subtitle": subtitle,
                 "description": hist.reason,
-                "actor": "Citizen" if hist.trigger_type == "CITIZEN_DISPUTE" else "Deadline Monitor",
+                "actor": node_actor,
                 "timestamp": _naive_utc(hist.triggered_at) or original_created,
                 "level": int(hist.to_level),
                 "owner_label": hist.to_owner,
-                "previous_deadline": hist.previous_deadline,
-                "new_deadline": hist.new_deadline,
+                "previous_deadline": prev_dl,
+                "new_deadline": new_dl,
                 "notification_status": hist.notification_status,
                 "trigger_key": hist.trigger_key,
                 "badge_tone": tone,
@@ -1207,6 +1434,7 @@ def get_unified_grievance_timeline(
         "title": (triage.title if triage else None) or grievance.description[:90],
         "description": grievance.description,
         "category": grievance.category,
+        "priority": grievance.priority or "Medium",
         "ward": (triage.ward if triage else None) or grievance.region,
         "status": grievance.status,
         "escalation_level": int(grievance.escalation_level or 1),

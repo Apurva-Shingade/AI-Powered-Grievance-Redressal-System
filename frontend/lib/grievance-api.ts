@@ -2434,6 +2434,7 @@ interface ApiUnifiedTimelineResponse {
   title: string;
   description: string;
   category?: string | null;
+  priority?: string | null;
   ward?: string | null;
   status: string;
   escalation_level: number;
@@ -2636,6 +2637,7 @@ export async function fetchUnifiedGrievanceTimeline(
     title: data.title,
     description: data.description,
     category: data.category || undefined,
+    priority: data.priority || undefined,
     ward: data.ward || undefined,
     status: data.status,
     escalationLevel: Number(data.escalation_level ?? 1),

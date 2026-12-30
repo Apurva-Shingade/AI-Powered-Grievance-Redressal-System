@@ -1158,6 +1158,7 @@ EscalationTriggerType = Literal[
     "SENIOR_DEADLINE_MISSED",
     "SLA_MISSED",
     "SENIOR_SLA_MISSED",
+    "SIMILAR_REPORT_SEVERITY",
 ]
 CitizenReplyStatusLiteral = Literal[
     "NONE",
@@ -1340,6 +1341,7 @@ class UnifiedCaseTimelineResponse(BaseModel):
     title: str
     description: str
     category: Optional[str] = None
+    priority: Optional[str] = None
     ward: Optional[str] = None
     status: str
     escalation_level: int

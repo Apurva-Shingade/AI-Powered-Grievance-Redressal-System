@@ -497,6 +497,131 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             orig_ts,
         )
 
+    def test_04_similar_complaint_by_other_user_escalates_severity_by_one_level(self) -> None:
+        from unittest.mock import patch
+        from app.services.incident_service import format_ticket_code as fmt_code
+
+        with SessionLocal() as db:
+            third_citizen = models.User(
+                name="Vikram Joshi",
+                email="vikram.third@example.test",
+                password_hash=auth_utils.hash_password("CitizenPass#2026"),
+                role=models.UserRole.user,
+            )
+            fourth_citizen = models.User(
+                name="Meena Shinde",
+                email="meena.fourth@example.test",
+                password_hash=auth_utils.hash_password("CitizenPass#2026"),
+                role=models.UserRole.user,
+            )
+            db.add_all([third_citizen, fourth_citizen])
+            db.commit()
+            db.refresh(third_citizen)
+            db.refresh(fourth_citizen)
+            tok3 = auth_utils.create_access_token({"sub": third_citizen.email, "user_id": third_citizen.id, "role": "user"})
+            tok4 = auth_utils.create_access_token({"sub": fourth_citizen.email, "user_id": fourth_citizen.id, "role": "user"})
+
+        payload_common = {
+            "description": "Large pothole near Shivaji Nagar bus stop causing accidents every evening",
+            "ward": "Shivaji Nagar",
+            "region": "Shivaji Nagar",
+            "latitude": 19.1555,
+            "longitude": 77.3111,
+            "source": "Web Portal",
+            "language": "en",
+        }
+        with patch("app.main.seed_mock_grievance_history_if_empty", return_value=0):
+            # 1) Citizen A files initial report -> Medium
+            r1 = self.client.post(
+                "/grievances",
+                headers={"Authorization": f"Bearer {self.citizen_token}"},
+                json=payload_common,
+            )
+            self.assertEqual(r1.status_code, 201, r1.text)
+            g1 = r1.json()
+            self.assertEqual(g1["priority"], "Medium")
+            inc_id = g1["root_incident_id"]
+
+            # 2) Same Citizen A files duplicate -> severity stays Medium (no self-inflation)
+            r1_dup = self.client.post(
+                "/grievances",
+                headers={"Authorization": f"Bearer {self.citizen_token}"},
+                json={**payload_common, "description": "Large pothole near Shivaji Nagar bus stop causing accidents"},
+            )
+            self.assertEqual(r1_dup.status_code, 201, r1_dup.text)
+            self.assertEqual(r1_dup.json()["root_incident_id"], inc_id)
+            self.assertEqual(r1_dup.json()["priority"], "Medium")
+
+            # 3) Citizen B (different user) files similar report -> Medium -> High
+            r2 = self.client.post(
+                "/grievances",
+                headers={"Authorization": f"Bearer {self.other_citizen_token}"},
+                json={**payload_common, "description": "Big pothole near Shivaji Nagar bus stop causing evening accidents"},
+            )
+            self.assertEqual(r2.status_code, 201, r2.text)
+            g2 = r2.json()
+            self.assertEqual(g2["root_incident_id"], inc_id)
+            self.assertEqual(g2["priority"], "High")
+
+            # Original ticket A is also escalated to High
+            g1_check = self.client.get(
+                f"/grievance/{g1['id']}",
+                headers={"Authorization": f"Bearer {self.citizen_token}"},
+            ).json()
+            self.assertEqual(g1_check["priority"], "High")
+
+            # 4) Citizen C (third distinct user) files similar report -> High -> Critical
+            r3 = self.client.post(
+                "/grievances",
+                headers={"Authorization": f"Bearer {tok3}"},
+                json={**payload_common, "description": "Large pothole near Shivaji Nagar bus stop causing accidents daily"},
+            )
+            self.assertEqual(r3.status_code, 201, r3.text)
+            self.assertEqual(r3.json()["root_incident_id"], inc_id)
+            self.assertEqual(r3.json()["priority"], "Critical")
+
+            # 5) Citizen D (fourth distinct user) -> stays capped at Critical
+            r4 = self.client.post(
+                "/grievances",
+                headers={"Authorization": f"Bearer {tok4}"},
+                json={**payload_common, "description": "Huge pothole near Shivaji Nagar bus stop causing accidents"},
+            )
+            self.assertEqual(r4.status_code, 201, r4.text)
+            self.assertEqual(r4.json()["root_incident_id"], inc_id)
+            self.assertEqual(r4.json()["priority"], "Critical")
+
+            # Unified timeline on Citizen A's ticket records both escalations + notifications (PII-redacted)
+            tl = self.client.get(
+                f"/api/grievances/{fmt_code(g1['id'])}/timeline",
+                headers={"Authorization": f"Bearer {self.citizen_token}"},
+            )
+            self.assertEqual(tl.status_code, 200, tl.text)
+            tl_body = tl.json()
+            self.assertEqual(tl_body["priority"], "Critical")
+            sev_events = [
+                h for h in tl_body["escalation_history"]
+                if h["trigger_type"] == "SIMILAR_REPORT_SEVERITY"
+            ]
+            self.assertGreaterEqual(len(sev_events), 2)
+            self.assertEqual(sev_events[0]["from_owner"], "Severity: Medium")
+            self.assertEqual(sev_events[0]["to_owner"], "Severity: High")
+            self.assertEqual(sev_events[1]["from_owner"], "Severity: High")
+            self.assertEqual(sev_events[1]["to_owner"], "Severity: Critical")
+            # Second citizen's personal identity is not exposed in the audit summary
+            self.assertNotIn("Sneha Kulkarni", tl.text)
+            self.assertNotIn("sneha.outsider@example.test", tl.text)
+
+            # Second citizen also sees the severity escalation in their timeline
+            tl2 = self.client.get(
+                f"/api/grievances/{fmt_code(g2['id'])}/timeline",
+                headers={"Authorization": f"Bearer {self.other_citizen_token}"},
+            )
+            self.assertEqual(tl2.status_code, 200, tl2.text)
+            self.assertEqual(tl2.json()["priority"], "Critical")
+            self.assertTrue(
+                any(h["trigger_type"] == "SIMILAR_REPORT_SEVERITY" for h in tl2.json()["escalation_history"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

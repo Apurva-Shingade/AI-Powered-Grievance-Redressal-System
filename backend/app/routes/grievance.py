@@ -22,7 +22,10 @@ from app.core.turnstile import verify_turnstile_token
 from app.db import models, schemas
 from app.db.connection import SessionLocal, get_db
 from app.services.analytics_service import invalidate_analytics_cache
-from app.services.escalation_engine import ensure_grievance_escalation_defaults
+from app.services.escalation_engine import (
+    ensure_grievance_escalation_defaults,
+    escalate_severity_for_similar_report,
+)
 from app.services.authority_service import get_cached_public_authorities
 from app.services.case_memory_service import find_precedents, index_case, index_incident, sanitize_case_text
 from app.services.field_verification import analyze_citizen_before_photo
@@ -1047,7 +1050,17 @@ def _process_grievance_submission(
                     details={"authority_id": authority_id, "work_order_id": work_order_id},
                 )
             )
+        severity_escalation_meta: Optional[dict] = None
         if duplicate:
+            severity_escalation_meta = escalate_severity_for_similar_report(
+                db,
+                root_incident=root_incident,
+                new_grievance=grievance,
+                actor=AI_ACTOR,
+            )
+            if severity_escalation_meta.get("new_priority"):
+                triage["priority"] = severity_escalation_meta["new_priority"]
+                grievance.priority = severity_escalation_meta["new_priority"]
             incident_code = root_incident.incident_code or format_incident_code(root_incident.id)
             actions.append(models.GrievanceAction(
                 grievance_id=grievance.id,
@@ -1064,6 +1077,10 @@ def _process_grievance_submission(
                     "geo_match_mode": duplicate["geo_match_mode"],
                     "matched_factors": duplicate["factors"],
                     "work_order_reused": root_incident.work_order_id or (incident_root.triage.work_order_id if incident_root.triage else None),
+                    "severity_escalated": bool(severity_escalation_meta.get("escalated")),
+                    "previous_priority": severity_escalation_meta.get("previous_priority"),
+                    "new_priority": severity_escalation_meta.get("new_priority"),
+                    "distinct_reporters_count": severity_escalation_meta.get("distinct_reporters_count"),
                 },
             ))
 
@@ -1259,7 +1276,12 @@ def _process_grievance_submission(
                 "duration_ms": cluster_total_ms,
                 "status": "SUCCESS",
                 "summary": (
-                    f"Linked {ticket_id} to active incident {incident_code_val} via {', '.join(duplicate.get('factors') or ['cluster'])}."
+                    f"Linked {ticket_id} to active incident {incident_code_val} via {', '.join(duplicate.get('factors') or ['cluster'])}"
+                    + (
+                        f" · Severity escalated {severity_escalation_meta['previous_priority']} -> {severity_escalation_meta['new_priority']}."
+                        if severity_escalation_meta and severity_escalation_meta.get("escalated")
+                        else "."
+                    )
                     if duplicate
                     else f"Opened root incident {incident_code_val} (no active duplicate within configured 72h / 1.0km window)."
                 ),
