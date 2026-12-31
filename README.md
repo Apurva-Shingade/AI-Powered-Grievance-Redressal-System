@@ -26,7 +26,7 @@ msedcl.body@nanded.gov.in
 MSEDCL_ADMIN_PASSWORD=msedcl123  
 
  
-# AI-Powered Grievance Redressal System (IGRS)
+#LokVani Ai
 
 **A Next-Generation Citizen Grievance Redressal Platform powered by AI, NLP, and Predictive Analytics**
 
