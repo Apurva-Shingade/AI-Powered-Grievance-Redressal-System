@@ -129,6 +129,7 @@ export default function CitizenDashboardWorkspace() {
   const [disputeReason, setDisputeReason] = useState("");
   const [disputeNotice, setDisputeNotice] = useState("");
   const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [citizenSimDate, setCitizenSimDate] = useState<string>("");
   const [citizenReplyBusy, setCitizenReplyBusy] = useState(false);
   const [citizenReplyNotice, setCitizenReplyNotice] = useState("");
   const [v4DescDraft, setV4DescDraft] = useState("");
@@ -342,8 +343,12 @@ export default function CitizenDashboardWorkspace() {
     setDisputeNotice("");
     setReopeningId(grievanceId);
     try {
+      const simulatedIso = citizenSimDate
+        ? new Date(`${citizenSimDate}T12:00:00Z`).toISOString()
+        : undefined;
       const result = await disputeGrievanceApi(grievance.numericId, {
         reason: trimmedReason,
+        simulatedNow: simulatedIso,
       });
       replaceCachedGrievance({
         ...grievance,
@@ -362,7 +367,9 @@ export default function CitizenDashboardWorkspace() {
       await fetchMyGrievances().catch(() => null);
       setDisputeReason("");
       setDisputeNotice(
-        "Reopened under the same reference number — your earlier evidence and history are preserved."
+        `Reopened under ${grievance.id} — direct access transferred to District Authority, escalated to Level ${result.escalationLevel} (${result.ownerRole})${
+          citizenSimDate ? ` using simulated date ${citizenSimDate}` : ""
+        }. Earlier evidence and history are preserved.`
       );
       setStatusTab("ALL");
       setTimelineRefreshSignal((n) => n + 1);
@@ -1387,6 +1394,11 @@ export default function CitizenDashboardWorkspace() {
                       <UnifiedCaseTimeline
                         key={`timeline-${selectedGrievance.numericId}`}
                         grievanceId={selectedGrievance.numericId}
+                        simulatedNowIso={
+                          citizenSimDate
+                            ? new Date(`${citizenSimDate}T12:00:00Z`).toISOString()
+                            : undefined
+                        }
                         refreshSignal={timelineRefreshSignal}
                       />
                     </SectionDropdown>
@@ -1456,14 +1468,49 @@ export default function CitizenDashboardWorkspace() {
                             </p>
                           )}
                           <p className="caption-5 text-[#991B1B]">
-                            Give your exact reopen reason by <strong>Audio / Voice</strong> (Marathi, Hindi, or English) or <strong>Text</strong>. This keeps the same {selectedGrievance.id} ID, original filing date, evidence, and previous deadlines, and escalates the case to{" "}
-                            <strong>
-                              {(selectedGrievance.escalationLevel ?? 1) <= 1
-                                ? "Tahsil Supervisor (Level 2)"
-                                : "District Collector (Level 3)"}
-                            </strong>
-                            .
+                            Give your exact reopen reason by <strong>Audio / Voice</strong> (Marathi, Hindi, or English) or <strong>Text</strong>. Direct access moves immediately to the <strong>District Authority</strong> (even if previously held by PWD or a lower department), keeping the same {selectedGrievance.id} ID, original filing date, evidence, and previous deadlines.
                           </p>
+                        </div>
+
+                        {/* Simulated Calendar for Extension 07 Demo Check */}
+                        <div className="rounded-md border border-[#FECACA] bg-white p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <label htmlFor="citizen-sim-date" className="font-mono font-bold text-[#0B2545] text-[11px]">
+                            Simulated Clock Calendar:
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              id="citizen-sim-date"
+                              type="date"
+                              value={citizenSimDate}
+                              onChange={(e) => setCitizenSimDate(e.target.value)}
+                              className="h-8 rounded border border-[#D1CCC0] bg-[#F7F5F0] px-2 font-mono text-[11px] text-[#0B2545]"
+                            />
+                            {[1, 2, 3].map((days) => (
+                              <button
+                                key={days}
+                                type="button"
+                                onClick={() => {
+                                  const base = citizenSimDate
+                                    ? new Date(`${citizenSimDate}T12:00:00Z`)
+                                    : new Date();
+                                  base.setUTCDate(base.getUTCDate() + days);
+                                  setCitizenSimDate(base.toISOString().slice(0, 10));
+                                }}
+                                className="h-8 px-2 rounded border border-[#D1CCC0] bg-[#F7F5F0] hover:bg-[#EFECE6] font-mono text-[10px] font-bold text-[#0B2545] cursor-pointer"
+                              >
+                                +{days}d
+                              </button>
+                            ))}
+                            {citizenSimDate && (
+                              <button
+                                type="button"
+                                onClick={() => setCitizenSimDate("")}
+                                className="h-8 px-2 rounded border border-[#FECACA] bg-[#FEF2F2] font-mono text-[10px] font-bold text-[#B91C1C] cursor-pointer"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button

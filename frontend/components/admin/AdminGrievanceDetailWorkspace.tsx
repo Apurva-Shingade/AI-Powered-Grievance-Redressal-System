@@ -32,6 +32,8 @@ import SectionDropdown from "@/components/ui/SectionDropdown";
 import { useAdminSession } from "@/lib/admin-auth";
 import { extractApiError } from "@/lib/api";
 import {
+  disputeGrievanceApi,
+  evaluateSlaEscalationsApi,
   fetchAdminGrievanceById,
   fetchAdminGrievances,
   fetchAuthorities,
@@ -163,6 +165,16 @@ export default function AdminGrievanceDetailWorkspace({
   const [tasksBundle, setTasksBundle] = useState<GrievanceTasksBundle | null>(null);
   const [inspectedIncidentId, setInspectedIncidentId] = useState<string | null>(null);
   const [timelineRefreshSignal, setTimelineRefreshSignal] = useState(0);
+  const [simDateInput, setSimDateInput] = useState<string>(() =>
+    simulatedNowIso ? simulatedNowIso.slice(0, 10) : ""
+  );
+  const [adminReopenReason, setAdminReopenReason] = useState("");
+  const [simBusy, setSimBusy] = useState(false);
+  const [simNotice, setSimNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  const effectiveSimNowIso = simDateInput
+    ? new Date(`${simDateInput}T12:00:00Z`).toISOString()
+    : simulatedNowIso;
 
   const inspected =
     fetchedGrievance &&
@@ -1081,8 +1093,169 @@ export default function AdminGrievanceDetailWorkspace({
             </SectionDropdown>
           )}
 
+          {/* Simulated Clock Calendar: Reopen Case (Direct District Access) & Escalation Ladder Check */}
+          <section className="rounded-lg border border-[#FDE68A] bg-[#FFFBEB] p-4 space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#0B2545] flex items-center gap-1.5">
+                  <CalendarClock size={15} className="text-[#B45309]" />
+                  <span>Reopen Case &amp; Simulated Deadline Clock</span>
+                </h3>
+                <p className="text-[11px] text-[#78350F]">
+                  Reopening a PWD or lower-department ticket transfers direct access to <strong>District Authority</strong> and escalates one ladder level. Advance the calendar to simulate missed deadlines.
+                </p>
+              </div>
+              <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-[#FDE68A] text-[#92400E]">
+                Level {inspected.escalationLevel ?? 1} · {inspected.ownerRole || "DUTY_OFFICER"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label htmlFor="admin-sim-date" className="font-mono font-bold text-[#0B2545]">
+                Simulated Date:
+              </label>
+              <input
+                id="admin-sim-date"
+                type="date"
+                value={simDateInput}
+                onChange={(e) => setSimDateInput(e.target.value)}
+                className="h-9 rounded border border-[#D1CCC0] bg-white px-2.5 font-mono text-xs text-[#0B2545]"
+              />
+              {[1, 2, 3].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => {
+                    const base = simDateInput
+                      ? new Date(`${simDateInput}T12:00:00Z`)
+                      : new Date();
+                    base.setUTCDate(base.getUTCDate() + days);
+                    setSimDateInput(base.toISOString().slice(0, 10));
+                  }}
+                  className="h-9 px-2.5 rounded border border-[#D1CCC0] bg-white hover:bg-[#EFECE6] font-mono text-xs font-bold text-[#0B2545] cursor-pointer"
+                >
+                  +{days}d
+                </button>
+              ))}
+              {simDateInput && (
+                <button
+                  type="button"
+                  onClick={() => setSimDateInput("")}
+                  className="h-9 px-2.5 rounded border border-[#FECACA] bg-[#FEF2F2] font-mono text-xs font-bold text-[#B91C1C] cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={simBusy}
+                onClick={async () => {
+                  setSimBusy(true);
+                  setSimNotice(null);
+                  try {
+                    const res = await evaluateSlaEscalationsApi({
+                      grievanceId: inspected.id,
+                      simulatedNow: effectiveSimNowIso || undefined,
+                    });
+                    setSimNotice({
+                      kind: "ok",
+                      text:
+                        res.escalatedCount > 0
+                          ? `Simulated check escalated ${res.escalatedCount} step(s)` +
+                            (res.humanInterventionCount > 0
+                              ? ` · Flagged for human intervention!`
+                              : ".")
+                          : "No overdue deadline at the selected simulated date (or trigger already processed once).",
+                    });
+                    await loadGrievanceData(true);
+                    setTimelineRefreshSignal((n) => n + 1);
+                  } catch (err) {
+                    setSimNotice({
+                      kind: "err",
+                      text: extractApiError(err, "Could not evaluate SLA deadlines."),
+                    });
+                  } finally {
+                    setSimBusy(false);
+                  }
+                }}
+                className="ml-auto h-9 px-3.5 rounded-md bg-[#0B2545] hover:bg-[#133B6B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {simBusy ? "Checking…" : "Check Missed Deadlines"}
+              </button>
+            </div>
+
+            {isResolvedCaseStatus(inspected.status) && (
+              <div className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-[#FDE68A]">
+                <input
+                  type="text"
+                  value={adminReopenReason}
+                  onChange={(e) => setAdminReopenReason(e.target.value)}
+                  placeholder="Dispute / reopen reason (e.g., Issue returned after PWD repair)"
+                  className="flex-1 h-9 rounded-md border border-[#FECACA] bg-white px-3 text-xs text-[#0B2545] focus:border-[#B91C1C] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={simBusy}
+                  onClick={async () => {
+                    const reasonText = adminReopenReason.trim();
+                    if (reasonText.length < 3) {
+                      setSimNotice({
+                        kind: "err",
+                        text: "Enter at least 3 characters describing why this case is being reopened.",
+                      });
+                      return;
+                    }
+                    setSimBusy(true);
+                    setSimNotice(null);
+                    try {
+                      const res = await disputeGrievanceApi(inspected.numericId, {
+                        reason: reasonText,
+                        simulatedNow: effectiveSimNowIso || undefined,
+                      });
+                      setAdminReopenReason("");
+                      setSimNotice({
+                        kind: "ok",
+                        text: `${res.grievanceId} reopened → Level ${res.escalationLevel} (${res.ownerRole}). Direct access granted to District Authority.`,
+                      });
+                      await loadGrievanceData(true);
+                      setTimelineRefreshSignal((n) => n + 1);
+                    } catch (err) {
+                      setSimNotice({
+                        kind: "err",
+                        text: extractApiError(err, "Could not reopen case."),
+                      });
+                    } finally {
+                      setSimBusy(false);
+                    }
+                  }}
+                  className="shrink-0 h-9 px-3.5 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {simBusy ? "Reopening…" : "Reopen Case → District Access"}
+                </button>
+              </div>
+            )}
+
+            {simNotice && (
+              <div
+                role="status"
+                className={`rounded border px-3 py-2 text-xs font-semibold ${
+                  simNotice.kind === "ok"
+                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                    : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                }`}
+              >
+                {simNotice.text}
+              </div>
+            )}
+          </section>
+
           <SectionDropdown
-            defaultOpen={false}
+            key={`admin-tl-dd-${inspected.numericId}-${inspected.reopenCount ?? 0}-${inspected.escalationLevel ?? 1}`}
+            defaultOpen={Boolean(
+              (inspected.reopenCount ?? 0) > 0 ||
+                (inspected.escalationLevel ?? 1) > 1 ||
+                inspected.humanInterventionRequired
+            )}
             icon={<CalendarClock size={15} className="text-[#0B2545]" />}
             title="Unified Case History & Escalation Timeline"
             subtitle="Complete chronological ledger of events, deadlines, policy migrations, and escalations."
@@ -1091,7 +1264,7 @@ export default function AdminGrievanceDetailWorkspace({
             <UnifiedCaseTimeline
               key={`admin-timeline-${inspected.numericId}`}
               grievanceId={inspected.numericId}
-              simulatedNowIso={simulatedNowIso}
+              simulatedNowIso={effectiveSimNowIso}
               refreshSignal={timelineRefreshSignal}
             />
           </SectionDropdown>

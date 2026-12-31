@@ -771,6 +771,24 @@ def dispute_resolution(
     to_role, to_name, to_email, target_auth_id = _resolve_owner_for_level(db, grievance, to_level)
     to_owner_label = _format_owner_label(to_role, to_name)
 
+    # Rule: Whenever a complaint held by PWD or any lower department is reopened,
+    # grant direct access immediately to the District Authority while preserving
+    # the L1 -> L2 (Supervisor) -> L3 (Senior Officer) escalation ladder.
+    triage = grievance.triage
+    previous_authority_id = triage.assigned_authority_id if triage else None
+    district_auth = (
+        db.query(models.Authority)
+        .filter(models.Authority.id == "auth-district-collector", models.Authority.active.is_(True))
+        .first()
+        or db.query(models.Authority)
+        .filter(models.Authority.is_apex.is_(True), models.Authority.active.is_(True))
+        .first()
+    )
+    direct_district_access = False
+    if district_auth is not None and previous_authority_id != district_auth.id:
+        target_auth_id = district_auth.id
+        direct_district_access = True
+
     grievance.status = next_status
     grievance.reopen_count = next_reopen_count
     grievance.escalation_level = to_level
@@ -783,7 +801,6 @@ def dispute_resolution(
         grievance.citizen_reply_status = "REPLIED"
         grievance.awaiting_reply_since = None
 
-    triage = grievance.triage
     if triage:
         triage.resolved_at = None
         triage.solved_by_local_body = False
@@ -844,7 +861,13 @@ def dispute_resolution(
             message=(
                 f"Citizen reported issue not fixed on {ticket_code} (reopened #{next_reopen_count}). "
                 f"Moved to {role_plain} with a {deadline_hours}-hour deadline "
-                f"({new_deadline.strftime('%d %b %Y, %H:%M')}). Reason: {cleaned_reason}"
+                f"({new_deadline.strftime('%d %b %Y, %H:%M')}). "
+                + (
+                    "Direct case access transferred immediately to District Authority. "
+                    if direct_district_access
+                    else ""
+                )
+                + f"Reason: {cleaned_reason}"
             ),
             event_metadata={
                 "trigger_key": trigger_key,
@@ -853,6 +876,9 @@ def dispute_resolution(
                 "to_level": to_level,
                 "from_owner": from_owner,
                 "to_owner": to_owner_label,
+                "previous_authority_id": previous_authority_id,
+                "new_authority_id": target_auth_id,
+                "direct_district_access_granted": direct_district_access,
                 "previous_deadline": previous_deadline.isoformat() if previous_deadline else None,
                 "new_deadline": new_deadline.isoformat(),
                 "notification_status": "SENT_LOGGED",

@@ -272,6 +272,8 @@ class EscalationLadderAndSimulatedClockTests(unittest.TestCase):
             self.assertEqual(len(row.escalation_history), 1)
             notifs = db.query(models.NotificationLog).filter_by(grievance_id=gid).all()
             self.assertEqual(len(notifs), 1)
+            # Reopening a lower-department ticket grants direct District Authority access immediately
+            self.assertEqual(row.triage.assigned_authority_id, "auth-district-collector")
 
     def test_02_simulated_sla_ladder_strict_step_and_human_intervention_ceiling(self) -> None:
         base_now = datetime.utcnow().replace(microsecond=0)
